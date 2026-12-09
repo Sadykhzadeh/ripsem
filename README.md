@@ -206,7 +206,7 @@ too; such a setting rewrites the file as UTF-8.
 
 `status` also reports how far the index has drifted from the files. Hits carry
 the line range their file had when it was indexed, so `tree: out of date: 3
-changed, 1 new` tells you when a result may no longer point at the right lines.
+changed, 1 new, 1 gone` tells you when a result may no longer point at the right lines.
 Drift is measured the way the incremental index finds changes, so it counts
 exactly what a rebuild would touch. The JSON carries it as `index.drift`
 (`added`/`modified`/`removed`). `built:` says when the index file was last
@@ -384,6 +384,11 @@ script is found only by a query that names the file: `callers sh` lists the
 commands called `sh`, not every script that ends in `.sh`, as `callers run.sh`
 lists the scripts called `run.sh`.
 
+A lookup that finds no call says why. A name the index declares but nothing
+calls points to `ripsem symbol` for its declarations; a name with no
+declaration either is usually misspelt. `-q` exits 1 in both cases and `--json`
+prints `[]`.
+
 The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
@@ -394,7 +399,6 @@ not narrowed to any type. Find those by the name alone, or with grep.
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
 of `search`. Its results come back as structured `calls`.
-
 
 ## Exit codes
 
@@ -408,8 +412,8 @@ of `search`. Its results come back as structured `calls`.
 
 ## JSON output
 
-`search`, `similar`, `outline`, `symbol` and `status` print one JSON document
-with `--json`. The tables below list every field with its type and meaning. A test
+`search`, `similar`, `outline`, `symbol`, `callers` and `status` print one JSON
+document with `--json`. The tables below list every field with its type and meaning. A test
 runs each command on a small repository and fails when the fields in a table
 and the keys the command prints differ, so the tables stay true.
 
@@ -473,6 +477,22 @@ An array of the declarations with the name, in path and line order:
 | `symbol` | string | The declaration's qualified name, such as `Session::refresh`. |
 | `start_line` | number | The first line of the declaration, 1-based. |
 | `end_line` | number | The last line of the declaration, 1-based and inclusive. |
+
+### `callers`
+
+An array of the calls, in path and line order, or with `--count-by-file` the
+table of `search --count-by-file`, or with `-l` an array of paths:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | The file, relative to the root. |
+| `line` | number | The line of the called name, 1-based. |
+| `column` | number | The column of the called name, 1-based. |
+| `callee` | string | The name called. |
+| `qualifier` | array of strings | The receiver or path the call was written with, outermost first; empty for a bare call. |
+| `kind` | string or null | The kind of the declaration the call sits in; `null` outside any. |
+| `symbol` | string or null | The name of that declaration, such as `Session::refresh`; `null` outside any. |
+| `snippet` | string | The line of the call, trimmed. |
 
 ### `status`
 
@@ -771,6 +791,12 @@ the index takes in, and says how many it left out and why. A file is left out wh
 least 8 KiB with lines averaging 4 KiB or more), or larger than `max_file_kb`,
 or when `skip_generated` treats it as machine-written. A symbolic link is not
 followed, so the file it points to is indexed under its own path only.
+
+**A run says it skipped something.** `warning: skipped ...` names the first
+three paths the walk could not read, with a count for each kind: files that
+could not be opened, directories that could not be listed (shown with a trailing
+`/`), and files whose names are not valid UTF-8, which the index cannot store.
+The rest of the tree is indexed and the exit status is unchanged.
 
 **A result points at the wrong lines.** The file changed after it was indexed.
 `ripsem search` updates the index before it searches, and `ripsem watch` or a

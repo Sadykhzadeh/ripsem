@@ -1175,6 +1175,7 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
     if cfg!(feature = "treesitter") {
         cases.push(("### `outline`", &["outline", "src/retry.rs", "--json"]));
         cases.push(("### `symbol`", &["symbol", "retry_on_failure", "--json"]));
+        cases.push(("### `callers`", &["callers", "is_empty", "--json"]));
     }
     for (heading, args) in cases {
         let out = ripsem(&dir.path, args);
