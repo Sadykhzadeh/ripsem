@@ -94,6 +94,8 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("ruby", "call") => named_call(node, "method", "receiver", text),
+        // The callee is the first child; its arguments and a trailing lambda follow.
+        ("kotlin", "call_expression") => callee(node.named_child(0)?, text),
         ("php", "function_call_expression") => callee(node.child_by_field_name("function")?, text),
         ("php", "member_call_expression" | "nullsafe_member_call_expression") => {
             php_method(node, "object", text)
@@ -260,6 +262,8 @@ fn is_name(node: &Node) -> bool {
             | "constant"
             | "variable_name"
             | "relative_scope"
+            | "this_expression"
+            | "super_expression"
     )
 }
 
@@ -293,6 +297,13 @@ fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
     // chain through: in `File.read(path).strip` the receiver names no path.
     if node.kind() == "call" && node.child_by_field_name("arguments").is_some() {
         return None;
+    }
+    // Kotlin's grammar names no fields: the receiver comes first, the name last.
+    if node.kind() == "navigation_expression" {
+        let mut cursor = node.walk();
+        let mut named = node.named_children(&mut cursor);
+        let receiver = named.next()?;
+        return Some((Some(receiver), named.last()?));
     }
     let mut bare = None;
     for (kind, receiver, name) in MEMBERS {
@@ -645,6 +656,44 @@ mod tests {
                 "App::Util::run 19:16 in fn boot",
                 "deep 27:9 in fn outer::inner",
                 "shallow 29:5 in fn outer",
+            ]
+        );
+    }
+
+    #[test]
+    fn kotlin_functions_members_safe_calls_and_trailing_lambdas() {
+        let src = "package app\n\
+                   \n\
+                   class Store {\n\
+                   \x20   // load(x) in a comment\n\
+                   \x20   fun load(path: String): String {\n\
+                   \x20       val text = readText(path)\n\
+                   \x20       val note = \"call save(path)\"\n\
+                   \x20       return Parser(text).parse(this.cache.get(path)) + wrap(trim(text))\n\
+                   \x20   }\n\
+                   }\n\
+                   \n\
+                   object Boot {\n\
+                   \x20   fun run(s: Store?) {\n\
+                   \x20       s?.load(\"x\")\n\
+                   \x20       fun inner() { deep() }\n\
+                   \x20       listOf(1).map { it.toString() }\n\
+                   \x20   }\n\
+                   }\n";
+        assert_eq!(
+            sites("Store.kt", src),
+            [
+                "readText 6:20 in fn Store::load",
+                "Parser 8:16 in fn Store::load",
+                "parse 8:29 in fn Store::load",
+                "this::cache::get 8:46 in fn Store::load",
+                "wrap 8:59 in fn Store::load",
+                "trim 8:64 in fn Store::load",
+                "s::load 14:12 in fn Boot::run",
+                "deep 15:23 in fn Boot::run::inner",
+                "listOf 16:9 in fn Boot::run",
+                "map 16:19 in fn Boot::run",
+                "it::toString 16:28 in fn Boot::run",
             ]
         );
     }

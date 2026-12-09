@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem callers` and `find_callers` read Kotlin: function calls, member and
+  safe calls (`a.b()`, `a?.b()`), constructors and calls with a trailing lambda.
+  A name in a string or a comment is no call.
 - `ripsem callers` and `find_callers` read PHP: function calls, `$o->name()`,
   `$o?->name()`, `Class::name()` and `new Class(...)`, with the namespace
   written before a class kept as its qualifier. A name in a string or a comment
