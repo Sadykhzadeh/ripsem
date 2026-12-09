@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem uninstall <agent>` removes the server entry and the note that `install`
+  added, and nothing else: other servers, comments and the layout of the file
+  stay as they were, and a file or directory that `install` created and that
+  holds nothing else is deleted. It takes `--dry-run`, like `install`.
 - `ripsem install --dry-run` says which files it would add the server entry and
   the note to, and writes nothing, not even `.ripsem/config.toml`.
 - `multilingual-e5-small` embeds code as `passage: …` and `nomic-embed-text-v1.5`

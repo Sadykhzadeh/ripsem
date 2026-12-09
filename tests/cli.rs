@@ -3844,3 +3844,34 @@ fn install_dry_run_says_what_it_would_write_in_either_flag_position() {
         assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn uninstall_takes_out_what_install_put_in_and_says_so() {
+    let dir = TempDir::new();
+    dir.write("CLAUDE.md", "# Project\n");
+    assert!(
+        ripsem(&dir.path, &["install", "claude-code"])
+            .status
+            .success()
+    );
+
+    let planned = ripsem(&dir.path, &["uninstall", "claude-code", "--dry-run"]);
+    assert!(planned.status.success(), "{}", stderr(&planned));
+    let said = stdout(&planned);
+    assert!(said.contains("would remove ripsem from"), "{said}");
+    assert!(said.contains("would delete"), "{said}");
+    assert!(dir.path.join(".mcp.json").exists());
+
+    let done = ripsem(&dir.path, &["uninstall", "claude-code"]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(stdout(&done).contains("removed ripsem from"));
+    assert!(!dir.path.join(".mcp.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path.join("CLAUDE.md")).unwrap(),
+        "# Project\n"
+    );
+
+    let again = ripsem(&dir.path, &["uninstall", "claude-code"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert!(stdout(&again).contains("nothing to remove"));
+}
