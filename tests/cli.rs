@@ -432,10 +432,7 @@ fn in_can_be_repeated_and_the_mcp_fields_take_a_list() {
     for d in ["a", "b", "c"] {
         dir.write(
             &format!("{d}/x.rs"),
-            "fn shared(user: &str) -> bool {
-    verify_password(user)
-}
-",
+            "fn shared(user: &str) -> bool {\n    verify_password(user)\n}\n",
         );
     }
     assert!(ripsem(&dir.path, &["init"]).status.success());
