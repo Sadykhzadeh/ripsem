@@ -422,6 +422,74 @@ fn find_similar_reports_the_copy_of_a_place_over_stdio() {
     );
 }
 
+/// `similar --in DIR` keeps the hits under a directory, and so does the
+/// `within` argument of `find_similar`, whose `path` names the place to look
+/// from and so cannot name the directory too.
+#[test]
+fn find_similar_takes_within_as_similar_takes_in() {
+    let dir = repository_with_a_copied_check();
+    dir.write(
+        "lib/signup.rs",
+        "fn signup(user: &str, pass: &str) -> bool {\n    verify_password(user, pass)\n}\n",
+    );
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let on_the_command_line = |within: &str| {
+        stdout(&ripsem(
+            &dir.path,
+            &["similar", "src/login.rs", "--in", within, "-l"],
+        ))
+    };
+    assert_eq!(on_the_command_line("lib"), "lib/signup.rs\n");
+    assert_eq!(on_the_command_line("src"), "src/signup.rs\n");
+
+    let call = |id: u32, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"find_similar","arguments":{{"path":"src/login.rs"{arguments}}}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, r#","within":"lib""#),
+        call(2, r#","within":"src""#),
+        call(3, r#","within":".""#),
+        call(4, r#","within":3"#),
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/list"}"#.to_string(),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    let responses = mcp_over_stdio(&dir.path, &messages);
+    let paths = |i: usize| -> Vec<String> {
+        let result = &responses[i]["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let mut paths: Vec<String> = result["structuredContent"]["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["path"].as_str().unwrap().to_string())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+    assert_eq!(paths(0), ["lib/signup.rs"]);
+    assert_eq!(paths(1), ["src/signup.rs"]);
+    assert_eq!(paths(2), ["lib/signup.rs", "src/signup.rs"]);
+    assert_eq!(responses[3]["result"]["isError"], true);
+    assert!(
+        tool_text(&responses[3]).contains("'within' must be a string"),
+        "{}",
+        tool_text(&responses[3])
+    );
+    let tool = responses[4]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "find_similar")
+        .unwrap();
+    assert_eq!(
+        tool["inputSchema"]["properties"]["within"]["type"],
+        "string"
+    );
+}
+
 /// Errors come back as tool errors in the CLI's own words, so an agent can
 /// correct the call.
 #[test]
@@ -1390,6 +1458,102 @@ fn symbol_finds_a_name_in_every_file_of_the_index() {
         "{}",
         stderr(&none)
     );
+}
+
+/// `symbol -q` prints nothing and says by its exit status whether a declaration
+/// was found, as `search -q` does for a hit, so a script can branch on it.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_quiet_exits_by_whether_a_declaration_is_found() {
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn refresh() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let found = ripsem(&dir.path, &["symbol", "refresh", "-q"]);
+    assert_eq!(found.status.code(), Some(0), "{}", stderr(&found));
+    assert_eq!(stdout(&found), "");
+    assert_eq!(stderr(&found), "");
+
+    let none = ripsem(&dir.path, &["symbol", "missing", "--quiet"]);
+    assert_eq!(none.status.code(), Some(1));
+    assert_eq!(stdout(&none), "");
+    assert_eq!(stderr(&none), "");
+
+    let filtered = ripsem(&dir.path, &["symbol", "refresh", "-q", "--lang", "py"]);
+    assert_eq!(filtered.status.code(), Some(1));
+
+    let with_json = ripsem(&dir.path, &["symbol", "refresh", "-q", "--json"]);
+    assert_eq!(with_json.status.code(), Some(2));
+}
+
+/// `symbol --vimgrep` prints one `path:line:column:text` line per declaration,
+/// as `search --vimgrep` does for a hit, for an editor to load into a quickfix
+/// list and jump to a definition.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_vimgrep_prints_one_line_per_declaration_for_an_editor() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {\n    id: u32,\n}\n\nimpl Session {\n    fn refresh(&mut self) {\n        self.id += 1;\n    }\n}\n",
+    );
+    dir.write("src/cache.rs", "fn refresh() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let found = ripsem(&dir.path, &["symbol", "refresh", "--vimgrep"]);
+    assert!(found.status.success(), "{}", stderr(&found));
+    assert_eq!(
+        stdout(&found),
+        "src/auth.rs:6:1:fn Session::refresh\nsrc/cache.rs:1:1:fn refresh\n"
+    );
+
+    let none = ripsem(&dir.path, &["symbol", "missing", "--vimgrep"]);
+    assert!(none.status.success(), "{}", stderr(&none));
+    assert_eq!(stdout(&none), "");
+
+    for other in ["--json", "-q"] {
+        let refused = ripsem(&dir.path, &["symbol", "refresh", "--vimgrep", other]);
+        assert_eq!(refused.status.code(), Some(2), "{other}");
+    }
+}
+
+/// `symbol -l` lists each file that declares the name once, and `-0` ends each
+/// path with a NUL byte, as `search -l -0` does, for `xargs -0`.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_lists_the_files_that_declare_a_name() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&mut self) {}\n}\n\nfn refresh() {}\n",
+    );
+    dir.write("src/cache.rs", "fn refresh() {}\n");
+    dir.write("src/other.rs", "fn other() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let files = ripsem(&dir.path, &["symbol", "refresh", "-l"]);
+    assert!(files.status.success(), "{}", stderr(&files));
+    assert_eq!(stdout(&files), "src/auth.rs\nsrc/cache.rs\n");
+
+    let null = ripsem(&dir.path, &["symbol", "refresh", "-l", "-0"]);
+    assert_eq!(null.stdout, b"src/auth.rs\0src/cache.rs\0");
+
+    let none = ripsem(&dir.path, &["symbol", "missing", "-l"]);
+    assert!(none.status.success(), "{}", stderr(&none));
+    assert_eq!(stdout(&none), "");
+
+    let alone = ripsem(&dir.path, &["symbol", "refresh", "-0"]);
+    assert_eq!(alone.status.code(), Some(2));
+    for other in ["--json", "--vimgrep", "-q"] {
+        let refused = ripsem(&dir.path, &["symbol", "refresh", "-l", other]);
+        assert_eq!(refused.status.code(), Some(2), "{other}");
+    }
 }
 
 /// A declaration inside a module is named after it, and a name that is the end
@@ -3766,6 +3930,82 @@ fn find_callers_returns_the_calls_over_stdio() {
         "{}",
         text(3)
     );
+}
+
+/// `callers load app web` takes several paths, and so does the MCP `path`
+/// argument of `find_callers`, as a list; a lone string works as before, and a
+/// list that holds the whole repository restricts nothing, as on the command line.
+#[test]
+#[cfg(feature = "treesitter")]
+fn find_callers_takes_a_list_of_paths_as_the_command_line_does() {
+    let dir = repository_with_calls();
+    let call = |id: u32, path: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"find_callers","arguments":{{"name":"load","path":{path}}}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, r#"["app","web"]"#),
+        call(2, r#""src""#),
+        call(3, r#"["app","."]"#),
+        call(4, r#"[]"#),
+        call(5, r#"["app",7]"#),
+        call(6, r#"{"a":1}"#),
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#.to_string(),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    let responses = mcp_over_stdio(&dir.path, &messages);
+    let files = |i: usize| -> Vec<String> {
+        let result = &responses[i]["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let mut files: Vec<String> = result["structuredContent"]["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["path"].as_str().unwrap().to_string())
+            .collect();
+        files.dedup();
+        files
+    };
+    let on_the_command_line = stdout(&ripsem(&dir.path, &["callers", "load", "app", "web", "-l"]));
+    assert_eq!(
+        on_the_command_line.lines().collect::<Vec<_>>(),
+        ["app/handlers.py", "web/app.js"]
+    );
+    assert_eq!(files(0), ["app/handlers.py", "web/app.js"]);
+    assert_eq!(files(1), ["src/main.rs", "src/store.rs"]);
+    let everywhere = [
+        "app/handlers.py",
+        "src/main.rs",
+        "src/store.rs",
+        "web/app.js",
+    ];
+    assert_eq!(files(2), everywhere);
+    assert_eq!(files(3), everywhere);
+
+    let text = |i: usize| {
+        responses[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(responses[4]["result"]["isError"], true);
+    assert!(text(4).contains("'path' must hold strings"), "{}", text(4));
+    assert_eq!(responses[5]["result"]["isError"], true);
+    assert!(
+        text(5).contains("'path' must be a string or an array of strings"),
+        "{}",
+        text(5)
+    );
+    let tool = responses[6]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "find_callers")
+        .unwrap();
+    let path = &tool["inputSchema"]["properties"]["path"];
+    assert_eq!(path["type"], json!(["string", "array"]), "{path}");
+    assert_eq!(path["items"], json!({ "type": "string" }), "{path}");
 }
 
 #[test]

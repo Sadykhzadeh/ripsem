@@ -94,8 +94,64 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("ruby", "call") => named_call(node, "method", "receiver", text),
+        // A command is a call by the word it runs; a command named by a
+        // variable, a quoted string or a substitution names nothing here.
+        ("bash", "command") => {
+            let name = node.child_by_field_name("name")?;
+            let word = name.named_child(0).filter(|w| w.kind() == "word")?;
+            (name.named_child_count() == 1).then_some((word, Vec::new()))
+        }
+        ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("scala", "instance_expression") => {
+            let mut cursor = node.walk();
+            let class = node
+                .named_children(&mut cursor)
+                .find(|c| matches!(c.kind(), "type_identifier" | "generic_type"))?;
+            callee(class, text)
+        }
+        // The callee is the first child; its arguments and a trailing lambda follow.
+        ("kotlin", "call_expression") => callee(node.named_child(0)?, text),
+        ("php", "function_call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("php", "member_call_expression" | "nullsafe_member_call_expression") => {
+            php_method(node, "object", text)
+        }
+        ("php", "scoped_call_expression") => php_method(node, "scope", text),
+        ("php", "object_creation_expression") => {
+            let mut cursor = node.walk();
+            let class = node
+                .named_children(&mut cursor)
+                .find(|c| matches!(c.kind(), "name" | "qualified_name"))?;
+            callee(class, text)
+        }
         _ => None,
     }
+}
+
+/// A PHP method call `$o->name()`, `$o?->name()` or `Class::name()`. A method
+/// named by a variable, as in `$o->$name()`, names no method and is no call here.
+fn php_method<'t>(node: &Node<'t>, receiver: &str, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let name = node
+        .child_by_field_name("name")
+        .filter(|n| n.kind() == "name")?;
+    Some((name, qualifier(node.child_by_field_name(receiver), text)))
+}
+
+/// PHP's `\App\Store` or `App\Store`: the last name is the callee and the names
+/// before it are the namespace.
+fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let mut names = Vec::new();
+    let mut pending = vec![*node];
+    while let Some(at) = pending.pop() {
+        if at.kind() == "name" {
+            names.push(at);
+            continue;
+        }
+        let mut cursor = at.walk();
+        pending.extend(at.named_children(&mut cursor));
+    }
+    names.sort_by_key(Node::start_byte);
+    let last = names.pop()?;
+    Some((last, names.iter().map(|n| name_text(n, text)).collect()))
 }
 
 /// A call whose name and receiver are fields of the call node itself, as Java's
@@ -149,6 +205,9 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     if is_name(&node) {
         return Some((node, Vec::new()));
     }
+    if node.kind() == "qualified_name" {
+        return qualified_name(&node, text);
+    }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
         return None;
@@ -166,6 +225,11 @@ fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
     let node = unwrap(*node);
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
+    }
+    if node.kind() == "qualified_name" {
+        let (name, mut segments) = qualified_name(&node, text)?;
+        segments.push(name_text(&name, text));
+        return Some(segments);
     }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
@@ -205,7 +269,16 @@ fn is_name(node: &Node) -> bool {
     let leaf = kind.ends_with("identifier") && !scoped;
     leaf || matches!(
         kind,
-        "self" | "this" | "super" | "crate" | "name" | "constant" | "variable_name"
+        "self"
+            | "this"
+            | "super"
+            | "crate"
+            | "name"
+            | "constant"
+            | "variable_name"
+            | "relative_scope"
+            | "this_expression"
+            | "super_expression"
     )
 }
 
@@ -219,7 +292,8 @@ fn name_text(node: &Node, text: &str) -> String {
 /// field names. A kind can appear with different fields in different grammars
 /// (C's `field_expression` names its receiver `argument`, Rust's `value`).
 fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
-    const MEMBERS: [(&str, &str, &str); 13] = [
+    const MEMBERS: [(&str, &str, &str); 14] = [
+        ("nullsafe_member_access_expression", "object", "name"),
         ("scoped_identifier", "path", "name"),
         ("field_expression", "value", "field"),
         ("field_expression", "argument", "field"),
@@ -238,6 +312,13 @@ fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
     // chain through: in `File.read(path).strip` the receiver names no path.
     if node.kind() == "call" && node.child_by_field_name("arguments").is_some() {
         return None;
+    }
+    // Kotlin's grammar names no fields: the receiver comes first, the name last.
+    if node.kind() == "navigation_expression" {
+        let mut cursor = node.walk();
+        let mut named = node.named_children(&mut cursor);
+        let receiver = named.next()?;
+        return Some((Some(receiver), named.last()?));
     }
     let mut bare = None;
     for (kind, receiver, name) in MEMBERS {
@@ -542,6 +623,220 @@ mod tests {
                 "load 8:5 in fn Store::open",
             ]
         );
+    }
+
+    #[test]
+    fn php_functions_methods_statics_and_constructors() {
+        let src = "<?php\n\
+                   namespace App;\n\
+                   \n\
+                   class Store\n\
+                   {\n\
+                   \x20   // load($x) in a comment\n\
+                   \x20   public function load(string $path): string\n\
+                   \x20   {\n\
+                   \x20       $text = file_get_contents($path);\n\
+                   \x20       $note = \"call save($path)\";\n\
+                   \x20       return (new Parser($text))->parse($this->cache->get($path)) . self::wrap(trim($text));\n\
+                   \x20   }\n\
+                   }\n\
+                   \n\
+                   function boot()\n\
+                   {\n\
+                   \x20   $s = new \\App\\Store();\n\
+                   \x20   $s?->load('x');\n\
+                   \x20   \\App\\Util::run();\n\
+                   \x20   $s->$dyn();\n\
+                   }\n\
+                   \n\
+                   function outer()\n\
+                   {\n\
+                   \x20   function inner()\n\
+                   \x20   {\n\
+                   \x20       deep();\n\
+                   \x20   }\n\
+                   \x20   shallow();\n\
+                   }\n";
+        assert_eq!(
+            sites("Store.php", src),
+            [
+                "file_get_contents 9:17 in fn Store::load",
+                "Parser 11:21 in fn Store::load",
+                "parse 11:37 in fn Store::load",
+                "this::cache::get 11:57 in fn Store::load",
+                "self::wrap 11:77 in fn Store::load",
+                "trim 11:82 in fn Store::load",
+                "App::Store 17:19 in fn boot",
+                "s::load 18:10 in fn boot",
+                "App::Util::run 19:16 in fn boot",
+                "deep 27:9 in fn outer::inner",
+                "shallow 29:5 in fn outer",
+            ]
+        );
+    }
+
+    #[test]
+    fn kotlin_functions_members_safe_calls_and_trailing_lambdas() {
+        let src = "package app\n\
+                   \n\
+                   class Store {\n\
+                   \x20   // load(x) in a comment\n\
+                   \x20   fun load(path: String): String {\n\
+                   \x20       val text = readText(path)\n\
+                   \x20       val note = \"call save(path)\"\n\
+                   \x20       return Parser(text).parse(this.cache.get(path)) + wrap(trim(text))\n\
+                   \x20   }\n\
+                   }\n\
+                   \n\
+                   object Boot {\n\
+                   \x20   fun run(s: Store?) {\n\
+                   \x20       s?.load(\"x\")\n\
+                   \x20       fun inner() { deep() }\n\
+                   \x20       listOf(1).map { it.toString() }\n\
+                   \x20   }\n\
+                   }\n";
+        assert_eq!(
+            sites("Store.kt", src),
+            [
+                "readText 6:20 in fn Store::load",
+                "Parser 8:16 in fn Store::load",
+                "parse 8:29 in fn Store::load",
+                "this::cache::get 8:46 in fn Store::load",
+                "wrap 8:59 in fn Store::load",
+                "trim 8:64 in fn Store::load",
+                "s::load 14:12 in fn Boot::run",
+                "deep 15:23 in fn Boot::run::inner",
+                "listOf 16:9 in fn Boot::run",
+                "map 16:19 in fn Boot::run",
+                "it::toString 16:28 in fn Boot::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn scala_methods_members_constructors_and_type_arguments() {
+        let src = "package app\n\
+                   \n\
+                   class Store {\n\
+                   \x20 // load(x) in a comment\n\
+                   \x20 def load(path: String): String = {\n\
+                   \x20   val text = readText(path)\n\
+                   \x20   val note = \"call save(path)\"\n\
+                   \x20   new Parser(text).parse(this.cache.get(path)) + wrap(trim(text))\n\
+                   \x20 }\n\
+                   }\n\
+                   \n\
+                   object Boot {\n\
+                   \x20 def run(s: Store): Unit = {\n\
+                   \x20   def inner(): Unit = deep()\n\
+                   \x20   s.load(\"x\")\n\
+                   \x20   List(1).map(x => x.toString)\n\
+                   \x20   parse[Int](\"1\")\n\
+                   \x20 }\n\
+                   }\n";
+        assert_eq!(
+            sites("Store.scala", src),
+            [
+                "readText 6:16 in fn Store::load",
+                "Parser 8:9 in fn Store::load",
+                "parse 8:22 in fn Store::load",
+                "this::cache::get 8:39 in fn Store::load",
+                "wrap 8:52 in fn Store::load",
+                "trim 8:57 in fn Store::load",
+                "deep 14:25 in fn Boot::run::inner",
+                "s::load 15:7 in fn Boot::run",
+                "List 16:5 in fn Boot::run",
+                "map 16:13 in fn Boot::run",
+                "parse 17:5 in fn Boot::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_commands_pipelines_substitutions_and_nested_functions() {
+        let src = "#!/usr/bin/env bash\n\
+                   # deploy x in a comment\n\
+                   \n\
+                   build() {\n\
+                   \x20 local out=\"$(date +%s)\"\n\
+                   \x20 echo \"call save now\"\n\
+                   \x20 compile \"$1\" | tee log.txt\n\
+                   \x20 nested() { inner_step; }\n\
+                   \x20 nested\n\
+                   }\n\
+                   \n\
+                   if check; then\n\
+                   \x20 build one\n\
+                   \x20 $dyn arg\n\
+                   \x20 \"$other\" arg\n\
+                   fi\n\
+                   cat <<EOF\n\
+                   run_hidden now\n\
+                   EOF\n";
+        assert_eq!(
+            sites("deploy.sh", src),
+            [
+                "date 5:16 in fn build",
+                "echo 6:3 in fn build",
+                "compile 7:3 in fn build",
+                "tee 7:18 in fn build",
+                "inner_step 8:14 in fn build::nested",
+                "nested 9:3 in fn build",
+                "check 12:4 in -",
+                "build 13:3 in -",
+                "cat 17:1 in -",
+            ]
+        );
+    }
+
+    /// A file cut off mid-statement, as one is while it is being typed, still
+    /// gives the call written whole before the cut, and reading it does not fail.
+    #[test]
+    fn a_file_cut_off_mid_statement_keeps_the_calls_before_the_cut() {
+        let cut = [
+            ("a.rs", "fn a() {\n    load(1);\n}\nfn b() {\n    load(\n"),
+            ("a.py", "def a():\n    load(1)\n\ndef b():\n    load(\n"),
+            (
+                "a.js",
+                "function a() {\n  load(1);\n}\nfunction b() {\n  load(\n",
+            ),
+            (
+                "a.ts",
+                "function a() {\n  load(1);\n}\nfunction b() {\n  load(\n",
+            ),
+            (
+                "a.go",
+                "package p\n\nfunc a() {\n\tload(1)\n}\n\nfunc b() {\n\tload(\n",
+            ),
+            (
+                "A.java",
+                "class A {\n  void a() {\n    load(1);\n  }\n  void b() {\n    load(\n",
+            ),
+            (
+                "A.cs",
+                "class A {\n  void a() {\n    load(1);\n  }\n  void b() {\n    load(\n",
+            ),
+            ("a.c", "void a() {\n  load(1);\n}\nvoid b() {\n  load(\n"),
+            ("a.cpp", "void a() {\n  load(1);\n}\nvoid b() {\n  load(\n"),
+            ("a.rb", "def a\n  load(1)\nend\ndef b\n  load(\n"),
+            (
+                "a.php",
+                "<?php\nfunction a() {\n  load(1);\n}\nfunction b() {\n  load(\n",
+            ),
+            ("a.kt", "fun a() {\n    load(1)\n}\nfun b() {\n    load(\n"),
+            (
+                "a.scala",
+                "object A {\n  def a() = {\n    load(1)\n  }\n  def b() = {\n    load(\n",
+            ),
+            ("a.sh", "a() {\n  load 1\n}\nb() {\n  load \"\n"),
+        ];
+        for (file, src) in cut {
+            let found = sites(file, src);
+            assert!(
+                found.first().is_some_and(|site| site.starts_with("load ")),
+                "{file}: {found:?}"
+            );
+        }
     }
 
     #[test]

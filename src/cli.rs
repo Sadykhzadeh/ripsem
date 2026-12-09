@@ -371,9 +371,28 @@ pub struct SymbolOpts {
     /// as `search --since` does.
     #[arg(long, value_name = "REV")]
     since: Option<String>,
-    /// Print the declarations as JSON.
+    /// Print the declarations as JSON. Cannot be combined with `-q`.
     #[arg(long)]
     json: bool,
+    /// Print nothing. The exit status says whether a declaration is found: 0
+    /// when one is, 1 when none is, so a script can branch on it as with
+    /// `search -q`. Cannot be combined with `--json`.
+    #[arg(short = 'q', long, conflicts_with = "json")]
+    quiet: bool,
+    /// One `path:line:column:text` line per declaration, as `search --vimgrep`
+    /// prints a hit: column is 1, and text is the declaration's kind and name.
+    /// Vim loads it with `:cexpr system('ripsem symbol --vimgrep refresh')`.
+    /// Cannot be combined with `--json` or `-q`.
+    #[arg(long, conflicts_with_all = ["json", "quiet"])]
+    vimgrep: bool,
+    /// List each file that declares the name once, instead of the declarations.
+    /// Cannot be combined with `--json`, `--vimgrep` or `-q`.
+    #[arg(short = 'l', long, conflicts_with_all = ["json", "quiet", "vimgrep"])]
+    files_with_matches: bool,
+    /// With `-l`, end each path with a NUL byte instead of a line break, for
+    /// `xargs -0`, as `search -0` does. Requires `-l`.
+    #[arg(short = '0', long = "null", requires = "files_with_matches")]
+    null: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -1304,12 +1323,48 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
     )?;
     pipeline::build_first_index(&config)?;
     let found = pipeline::definitions(&config, name.trim(), scope.as_ref())?;
+    if opts.quiet {
+        std::process::exit(i32::from(found.is_empty()));
+    }
     if opts.json {
         let rows: Vec<Value> = found
             .iter()
             .map(|(path, d)| definition_row(path, d))
             .collect();
         out!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if opts.vimgrep {
+        for (path, d) in &found {
+            out!(
+                "{}:{}:1:{}",
+                printable(path),
+                d.start_line,
+                printable(&d.symbol.label())
+            );
+        }
+        return Ok(());
+    }
+    if opts.files_with_matches {
+        let mut seen = std::collections::HashSet::new();
+        let paths: Vec<&str> = found
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .filter(|path| seen.insert(*path))
+            .collect();
+        if opts.null {
+            let bytes: Vec<u8> = paths
+                .iter()
+                .flat_map(|path| path.bytes().chain(std::iter::once(0)))
+                .collect();
+            if let Err(e) = std::io::stdout().write_all(&bytes) {
+                stdout_failed(&e);
+            }
+        } else {
+            for path in paths {
+                out!("{}", printable(path));
+            }
+        }
         return Ok(());
     }
     if found.is_empty() {

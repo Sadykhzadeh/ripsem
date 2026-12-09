@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- `ripsem symbol -l` lists each file that declares a name once, and `-0` ends
+  each path with a NUL byte for `xargs -0`, as `search -l -0` does.
+- `ripsem symbol --vimgrep` prints each declaration as `path:line:column:text`,
+  as `search --vimgrep` does for a hit, so an editor can load the definitions of
+  a name into its quickfix list.
+- `ripsem symbol -q` prints nothing and exits 0 when a declaration is found and
+  1 when none is, as `search -q` does for a hit.
+- The MCP `find_similar` tool takes `within`, a directory to keep the results
+  under, as `ripsem similar --in` does. It is not called `path`, which names
+  the place to look from.
+- The MCP `find_callers` tool takes `path` as a list of directories as well as
+  one string, as `ripsem callers` takes several paths. A list that holds the
+  whole repository (`.`) restricts nothing, as on the command line.
+- `ripsem callers` and `find_callers` read Bash: a command run by its name is a
+  call, in a pipeline, in a `$(...)` substitution and inside a function. A name
+  in a string, a comment or a heredoc is no call, and neither is a command
+  named by a variable.
+- `ripsem callers` and `find_callers` read Scala: `f(x)`, `a.b(x)`, calls with
+  type arguments and `new Class(...)`. A method used without arguments, as in
+  `xs.size`, and an infix call, as in `a max b`, have no call syntax and are not
+  found.
+- `ripsem callers` and `find_callers` read Kotlin: function calls, member and
+  safe calls (`a.b()`, `a?.b()`), constructors and calls with a trailing lambda.
+  A name in a string or a comment is no call.
+- `ripsem callers` and `find_callers` read PHP: function calls, `$o->name()`,
+  `$o?->name()`, `Class::name()` and `new Class(...)`, with the namespace
+  written before a class kept as its qualifier. A name in a string or a comment
+  is no call, and neither is a method named by a variable.
 - The MCP `find_callers` tool takes `since`, as `search`, `find_similar` and
   `symbol` do and as `ripsem callers --since` already did: only the calls in
   files that differ from a git revision.

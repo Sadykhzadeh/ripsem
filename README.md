@@ -350,7 +350,12 @@ and the declaration, as a search prints a hit's header. The tree is read again
 first, as `search` does, and no model runs unless a changed file has to be
 embedded again. `--json` prints
 the array described under [JSON output](#json-output). A name that no file
-declares prints nothing and exits 0, with a line on stderr saying so. `--in`,
+declares prints nothing and exits 0, with a line on stderr saying so; with `-q`
+nothing is printed at all and the exit status is 0 when a declaration is found
+and 1 when none is. `--vimgrep` prints `path:line:column:text` for an editor's
+quickfix list, as `search --vimgrep` does, with the column 1 and the kind and
+name as the text. `-l` lists each file that declares the name once, and with
+`-0` ends each path with a NUL byte for `xargs -0`, as `search -l -0` does. `--in`,
 `-t`/`--lang`, `-g`/`--glob` and `--since` keep only the declarations in files
 that `search` would keep with the same filters, so `ripsem symbol refresh --in
 src --lang rust` names the Rust definitions under `src`.
@@ -364,8 +369,9 @@ is not one. It walks the files the index holds, after updating the index as
 (`--json`, `--vimgrep`, `-l`, `-0`, `--count-by-file`, `-q`, `-k` and
 `--offset`), and so are `--lang`, `-g` and `--in`. `--min-score` and `-e` are
 refused, since no call is ranked. Rust, Python, JavaScript, TypeScript, Go,
-Java, C#, C, C++ and Ruby are read. PHP, Kotlin, Scala and Bash are not yet:
-their call nodes were not checked against the grammar.
+Java, C#, C, C++, Ruby, PHP, Kotlin, Scala and Bash are read. In Bash a call is
+a command run by its name, so `callers deploy` finds `deploy` as a function
+call and as a program; a command named by a variable is not found.
 
 The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
@@ -375,7 +381,7 @@ match `Index::load`, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type. Find those by the name alone, or with grep.
 
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
-an optional `path`, and the `lang`, `glob`, `limit`, `offset` and `since` arguments
+an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
 of `search`. Its results come back as structured `calls`.
 
 
@@ -385,7 +391,7 @@ of `search`. Its results come back as structured `calls`.
   given.
 - `1`: the command failed while running, such as a missing index, a regex or
   glob that does not parse, or a path outside the repository. A `-q` search
-  with no hit left also exits 1.
+  with no hit left, and a `-q` symbol or callers lookup that finds nothing, also exit 1.
 - `2`: the command line was not accepted, such as an unknown flag or a value
   out of range. The usage message goes to stderr.
 
@@ -599,7 +605,8 @@ what is expected, so the agent can correct the call.
 The `find_similar` tool is `ripsem similar` for the agent: a `path`, and
 optionally `line` and `end_line` (the whole file when `line` is absent), returns
 the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
-`glob`, `regex` and `since` as `search` takes them. Its errors are the CLI's
+`glob`, `regex` and `since` as `search` takes them, and `within`, a directory
+to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
 messages, such as a file that is not in the index or a line past its end.
 
 The `outline` tool is `ripsem outline` for MCP clients: a `path` to one file

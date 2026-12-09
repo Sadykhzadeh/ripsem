@@ -502,6 +502,10 @@ fn similar_schema() -> Value {
             "type": "integer",
             "minimum": 1,
             "description": "Last line of that place, inclusive, with `line`. Default: the same as `line`."
+        },
+        "within": {
+            "type": "string",
+            "description": "Optional subdirectory (relative to the repo) to limit the results to, e.g. 'src/embed'."
         }
     });
     for key in [
@@ -787,8 +791,9 @@ fn callers_schema() -> Value {
             "description": "The function or method to find the calls of, such as 'load'. A qualifier narrows it: 'Index::load' or 'module.load'. Matched by name, not by type."
         },
         "path": {
-            "type": "string",
-            "description": "Optional subdirectory (relative to the repo) to limit the search to, e.g. 'src/embed'."
+            "type": ["string", "array"],
+            "items": { "type": "string" },
+            "description": "Optional subdirectories (relative to the repo) to limit the search to, e.g. 'src/embed' or ['src/embed', 'src/index']."
         }
     });
     for key in ["lang", "glob", "limit", "offset", "since"] {
@@ -898,10 +903,14 @@ fn parse_callers(
         Some(other) => bail!("'name' must be a string, not {other}"),
     };
     let query = crate::callers::Query::parse(raw)?;
-    let prefix = match given("path") {
-        None => None,
-        Some(Value::String(p)) => scope_prefix(p, root)?,
-        Some(other) => bail!("'path' must be a string, not {other}"),
+    let prefixes: Vec<Option<String>> = strings("path", given("path"))?
+        .iter()
+        .map(|p| scope_prefix(p, root))
+        .collect::<Result<_>>()?;
+    // A path that is the whole repository (`.`) is no restriction at all.
+    let prefixes: Vec<String> = match prefixes.iter().all(Option::is_some) {
+        true => prefixes.into_iter().flatten().collect(),
+        false => Vec::new(),
     };
     let filters = filters(&given)?;
     let scope = scope_of(
@@ -911,7 +920,7 @@ fn parse_callers(
         &filters.globs,
         filters.since.as_deref(),
     )?;
-    Ok((query, filters, prefix.into_iter().collect(), scope))
+    Ok((query, filters, prefixes, scope))
 }
 
 /// What one page of call sites answers: a line per call, where the next page
@@ -994,10 +1003,11 @@ struct Similar {
     scope: Option<Scope>,
 }
 
-const SIMILAR_ARGUMENTS: [&str; 10] = [
+const SIMILAR_ARGUMENTS: [&str; 11] = [
     "path",
     "line",
     "end_line",
+    "within",
     "lang",
     "glob",
     "regex",
@@ -1016,7 +1026,7 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         .find(|k| !SIMILAR_ARGUMENTS.contains(&k.as_str()))
     {
         bail!(
-            "unknown argument '{name}'; the arguments are path, line, end_line, lang, glob, regex, limit, offset, min_score and since"
+            "unknown argument '{name}'; the arguments are path, line, end_line, within, lang, glob, regex, limit, offset, min_score and since"
         );
     }
     let given = |name: &str| args.get(name).filter(|v| !v.is_null());
@@ -1047,10 +1057,15 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
             Some(crate::cli::line_range(&raw, first, last)?)
         }
     };
+    let within = match given("within") {
+        None => None,
+        Some(Value::String(dir)) => scope_prefix(dir, root)?,
+        Some(other) => bail!("'within' must be a string, not {other}"),
+    };
     let filters = filters(&given)?;
     let scope = scope_of(
         root,
-        None,
+        within.as_deref(),
         &filters.langs,
         &filters.globs,
         filters.since.as_deref(),
