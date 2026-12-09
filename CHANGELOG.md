@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A directory the walk cannot open is now named in the `warning: skipped ...`
+  line, counted apart from unreadable files, where it was skipped silently. A
+  file whose name is not valid UTF-8 is reported as that, not as an unreadable
+  file. Exit codes are unchanged.
 - In Bash, `callers sh` lists only the commands called `sh`. The scripts found by
   their file name (`./run.sh`, `bash run.sh`) answer a query that names the
   file, such as `run.sh`, and not the bare extension. A bare word is for

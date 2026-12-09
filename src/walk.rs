@@ -185,38 +185,79 @@ fn is_minified(bytes: &[u8]) -> bool {
 /// order, with its [`FileStat`]. Nothing is read: the size and time come from
 /// the directory listing, which on Windows costs no system call.
 pub fn list(config: &Config) -> Result<Vec<(PathBuf, FileStat)>> {
-    let mut files = walk_files(config, true, config.max_file_kb.saturating_mul(1024))?;
+    Ok(list_with_dirs(config)?.0)
+}
+
+/// The files a walk found and the directories it could not open.
+pub type Listing = (Vec<(PathBuf, FileStat)>, Vec<PathBuf>);
+
+/// [`list`] and the directories the walk could not open, whose files it never
+/// saw, in path order.
+pub fn list_with_dirs(config: &Config) -> Result<Listing> {
+    let (mut files, dirs) = walk_listing(config, true, config.max_file_kb.saturating_mul(1024))?;
     // An empty file has nothing to index; `tally` counts it as blank.
     files.retain(|(_, stat)| stat.size > 0);
-    Ok(files)
+    Ok((files, dirs))
 }
 
 /// [`list`] with the exclude patterns and the size limit applied only when asked
 /// for, so [`tally`] can see what each rule takes out.
 fn walk_files(config: &Config, patterns: bool, max_bytes: u64) -> Result<Vec<(PathBuf, FileStat)>> {
+    Ok(walk_listing(config, patterns, max_bytes)?.0)
+}
+
+/// [`walk_files`] and the directories that could not be read.
+fn walk_listing(config: &Config, patterns: bool, max_bytes: u64) -> Result<Listing> {
     let mut builder = builder(config, patterns)?;
     // Pruned during the walk so it never descends into `.git`.
     let root = config.root.clone();
     builder.filter_entry(move |entry| !is_internal(entry.path(), &root));
     let (sender, receiver) = std::sync::mpsc::channel();
+    let (shut_sender, shut_receiver) = std::sync::mpsc::channel();
     builder.build_parallel().run(|| {
         let sender = sender.clone();
+        let shut = shut_sender.clone();
         Box::new(move |result| {
-            if let Ok(entry) = result
-                && entry.file_type().is_some_and(|t| t.is_file())
-                && let Ok(meta) = entry.metadata()
-                && meta.len() <= max_bytes
-            {
-                let _ = sender.send((entry.into_path(), FileStat::of(&meta)));
+            match result {
+                Ok(entry) => {
+                    if entry.file_type().is_some_and(|t| t.is_file())
+                        && let Ok(meta) = entry.metadata()
+                        && meta.len() <= max_bytes
+                    {
+                        let _ = sender.send((entry.into_path(), FileStat::of(&meta)));
+                    }
+                }
+                // A directory that cannot be opened. Other walk errors, such as a
+                // link that loops, are not a lost directory.
+                Err(error) => {
+                    if let Some(path) = unopened_dir(&error) {
+                        let _ = shut.send(path);
+                    }
+                }
             }
             WalkState::Continue
         })
     });
     drop(sender);
+    drop(shut_sender);
     // Threads finish in any order; the index lists files in one.
     let mut candidates: Vec<(PathBuf, FileStat)> = receiver.into_iter().collect();
     sort_by_path(&mut candidates);
-    Ok(candidates)
+    let mut dirs: Vec<PathBuf> = shut_receiver.into_iter().collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    Ok((candidates, dirs))
+}
+
+/// The directory a walk error says could not be read, when it says one.
+fn unopened_dir(error: &ignore::Error) -> Option<PathBuf> {
+    match error {
+        ignore::Error::WithDepth { err, .. } => unopened_dir(err),
+        ignore::Error::WithPath { path, err } if err.io_error().is_some() && path.is_dir() => {
+            Some(path.clone())
+        }
+        _ => None,
+    }
 }
 
 /// Orders files the way `Path`'s own ordering does, component by component, so

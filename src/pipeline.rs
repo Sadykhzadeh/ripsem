@@ -30,9 +30,10 @@ pub struct IndexStats {
     /// Chunks the model embedded. A changed file keeps the vectors of the
     /// chunks whose text it still holds.
     pub vectors: usize,
-    /// Paths, relative to the root and sorted, of files the walk could not
-    /// read. They are left out of the index and not recorded in it.
-    pub unreadable: Vec<String>,
+    /// Paths, relative to the root and sorted, the walk could not read: files,
+    /// directories, and files whose names are not valid UTF-8. They are left
+    /// out of the index and not recorded in it.
+    pub unreadable: Vec<Skipped>,
     /// Why the index that was on disk could not be read, when it was built
     /// again from the files instead of being updated.
     pub rebuilt: Option<String>,
@@ -122,7 +123,25 @@ pub struct Page {
     pub stale: Vec<String>,
     /// Files the index refresh before the answer could not read, relative to
     /// the root and sorted. Only the command line names them.
-    pub unreadable: Vec<String>,
+    pub unreadable: Vec<Skipped>,
+}
+
+/// A path a run left out because it could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Skipped {
+    pub path: String,
+    pub why: SkipReason,
+}
+
+/// Why a path was left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SkipReason {
+    /// The file could not be opened or read.
+    File,
+    /// The directory could not be opened, so its files were never seen.
+    Directory,
+    /// The name is not valid UTF-8, which the index cannot store.
+    Name,
 }
 
 impl Page {
@@ -254,7 +273,7 @@ fn index_and_keep(
     let started = fingerprint::now();
     // The walk waits on the disk and the decode on one core, so they overlap.
     let (listed, loaded) = rayon::join(
-        || walk::list(config),
+        || walk::list_with_dirs(config),
         || match !force && config.index_path().exists() {
             true => Some(Index::load(&config.index_path())),
             false => None,
@@ -266,11 +285,17 @@ fn index_and_keep(
         None => (None, None),
     };
     let chunking = chunk::Chunking::of(config);
+    let (listed, shut) = listed?;
     let Walked {
         files,
         mut empties,
-        unreadable,
-    } = scan(config, listed?, prev.as_ref(), started, rehash);
+        mut unreadable,
+    } = scan(config, listed, prev.as_ref(), started, rehash);
+    unreadable.extend(shut.iter().map(|dir| Skipped {
+        path: relative(&config.root, dir),
+        why: SkipReason::Directory,
+    }));
+    unreadable.sort_unstable();
     if let Some(index) = &mut prev
         && index.dims == dims
         && index.built_for(config.backend, &config.model)
@@ -565,7 +590,7 @@ type Hashed = (std::path::PathBuf, u64, FileStat);
 struct Walked {
     files: Vec<Hashed>,
     empties: Vec<Empty>,
-    unreadable: Vec<String>,
+    unreadable: Vec<Skipped>,
 }
 
 /// Hashes the listed files, except those the previous index already knows at
@@ -609,12 +634,15 @@ fn scan(
         .map(|(path, hash, stat)| (path.as_str(), (*hash, *stat)))
         .collect();
 
-    let scanned: Vec<Result<Result<Hashed, Empty>, String>> = listed
+    let scanned: Vec<Result<Result<Hashed, Empty>, Skipped>> = listed
         .into_par_iter()
         .map_init(Vec::new, |buffer, (path, stat)| {
             let rel = relative(&config.root, &path);
             if !walk::utf8_below(&config.root, &path) {
-                return Err(rel);
+                return Err(Skipped {
+                    path: rel,
+                    why: SkipReason::Name,
+                });
             }
             let reread = rehash.contains(&rel);
             if let Some(&(hash, stored)) = known.get(rel.as_str())
@@ -632,7 +660,10 @@ fn scan(
             match walk::read_hashed(&path, buffer) {
                 walk::Sniffed::Text(hash) => Ok(Ok((path, hash, stat.settled(started)))),
                 walk::Sniffed::Binary => Ok(Err((rel, 0, stat.settled(started)))),
-                walk::Sniffed::Unreadable => Err(rel),
+                walk::Sniffed::Unreadable => Err(Skipped {
+                    path: rel,
+                    why: SkipReason::File,
+                }),
             }
         })
         .collect();
@@ -645,7 +676,7 @@ fn scan(
         match found {
             Ok(Ok(file)) => walked.files.push(file),
             Ok(Err(empty)) => walked.empties.push(empty),
-            Err(rel) => walked.unreadable.push(rel),
+            Err(skipped) => walked.unreadable.push(skipped),
         }
     }
     walked.unreadable.sort_unstable();
@@ -2101,7 +2132,7 @@ pub fn rebuilt_line(reason: &str) -> String {
 /// time moved. A failure, such as a read-only checkout, leaves the search to
 /// the index as it is. Returns the index it ended with, when it has one that
 /// matches the file. The files in `rehash` are read whatever their stat.
-fn refresh(config: &Config, rehash: &[String]) -> (Option<Index>, Vec<String>) {
+fn refresh(config: &Config, rehash: &[String]) -> (Option<Index>, Vec<Skipped>) {
     match index_and_keep(config, false, rehash, Pace::default()) {
         Ok((stats, index)) => {
             if let Some(reason) = &stats.rebuilt {

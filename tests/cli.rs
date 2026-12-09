@@ -3496,13 +3496,63 @@ fn a_file_whose_name_is_not_utf8_is_skipped_and_named() {
     let index = ripsem(&dir.path, &["index"]);
     assert!(index.status.success(), "{}", stderr(&index));
     assert!(
-        stderr(&index).contains("skipped 1 unreadable file: src/caf"),
+        stderr(&index).contains("skipped 1 file whose name is not valid UTF-8: src/caf"),
         "{}",
         stderr(&index)
     );
     let found = ripsem(&dir.path, &["search", "authenticate"]);
     assert!(stdout(&found).contains("src/auth.rs"), "{}", stdout(&found));
     assert!(!stdout(&found).contains("latin_name"), "{}", stdout(&found));
+}
+
+/// A directory the walk cannot open is left out of the index, and the run says
+/// so in the line that names skipped files, counted apart from them.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_named_with_the_skipped_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    dir.write(
+        "src/keep.rs",
+        "fn keep() {}
+",
+    );
+    dir.write(
+        "locked/inner.rs",
+        "fn inner() {}
+",
+    );
+    dir.write(
+        "src/locked.rs",
+        "fn locked() {}
+",
+    );
+    let shut = dir.path.join("locked");
+    let file = dir.path.join("src/locked.rs");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let restore = || {
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    if std::fs::read_dir(&shut).is_ok() {
+        restore();
+        return;
+    }
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+
+    let out = ripsem(&dir.path, &["index"]);
+    restore();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "warning: skipped 1 unreadable file, 1 unreadable directory: locked/, src/locked.rs"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(stderr(&out).matches("skipped").count(), 1);
 }
 
 /// A file can carry terminal control sequences. The text a search prints shows
