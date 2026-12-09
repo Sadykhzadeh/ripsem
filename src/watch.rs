@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -54,7 +54,7 @@ pub fn spawn(config: Config) {
 /// `strict` ends the watch when the first index fails, as a command run by hand
 /// should, where a server answering an agent keeps watching and retries on the
 /// next change, as it does after any later failure.
-fn keep_current(mut config: Config, strict: bool, report: impl Fn(String)) -> Result<()> {
+fn keep_current(config: Config, strict: bool, report: impl Fn(String)) -> Result<()> {
     // Watching starts first, so an edit made while the first index is built
     // still reaches it.
     let (tx, rx) = channel();
@@ -67,7 +67,31 @@ fn keep_current(mut config: Config, strict: bool, report: impl Fn(String)) -> Re
         notify::Config::default().with_follow_symlinks(false),
     )?;
     let recursive = watch_tree(&mut watcher, &config.root, &report);
+    follow(config, strict, &report, &rx, |paths| {
+        // Directories made since the watch began get their own watches when
+        // the watch is one directory at a time.
+        if !recursive {
+            for path in paths {
+                if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+                    watch_directories(&mut watcher, path, &report);
+                }
+            }
+        }
+    })
+}
 
+/// The index, then the index again after each burst of `events` that reaches a
+/// file it keeps, until the events end. `watch_new` is given the paths of each
+/// burst before it is indexed. The events come from the caller, so a test can
+/// send them without a watcher of the operating system, whose number the
+/// system limits for every process of the user together.
+fn follow(
+    mut config: Config,
+    strict: bool,
+    report: impl Fn(String),
+    events: &Receiver<notify::Result<notify::Event>>,
+    mut watch_new: impl FnMut(&[PathBuf]),
+) -> Result<()> {
     match index(&config) {
         Ok(stats) => {
             if let Some(reason) = &stats.rebuilt {
@@ -83,22 +107,14 @@ fn keep_current(mut config: Config, strict: bool, report: impl Fn(String)) -> Re
         Err(e) => report(format!("indexing failed, still watching: {e:#}")),
     }
 
-    while let Ok(first) = rx.recv() {
+    while let Ok(first) = events.recv() {
         let mut burst = Burst::default();
         burst.add(first);
         std::thread::sleep(Duration::from_millis(300));
-        while let Ok(more) = rx.try_recv() {
+        while let Ok(more) = events.try_recv() {
             burst.add(more);
         }
-        // Directories made since the watch began get their own watches when
-        // the watch is one directory at a time.
-        if !recursive {
-            for path in &burst.paths {
-                if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-                    watch_directories(&mut watcher, path, &report);
-                }
-            }
-        }
+        watch_new(&burst.paths);
         // `ripsem model set` and a rebuild may have happened since the last
         // burst. Indexing under the old settings would overwrite that index.
         match Config::load_again(&config.root, &config) {
@@ -336,11 +352,21 @@ mod tests {
         // A rename cannot replace a directory, so saving the index fails.
         std::fs::create_dir(config.index_path()).unwrap();
 
+        // The events are sent by hand: a watcher of the operating system needs
+        // one of the few inotify instances the system gives all of a user's
+        // processes, and a test run beside others can find none left.
         let (tx, reports) = channel();
+        let (events, incoming) = channel();
         std::thread::spawn(move || {
-            let _ = keep_current(config, false, |line| {
-                let _ = tx.send(line);
-            });
+            let _ = follow(
+                config,
+                false,
+                |line| {
+                    let _ = tx.send(line);
+                },
+                &incoming,
+                |_| {},
+            );
         });
         let wait = Duration::from_secs(20);
         let first = reports.recv_timeout(wait).expect("a report of the failure");
@@ -348,6 +374,11 @@ mod tests {
 
         std::fs::remove_dir(dir.path().join(".ripsem/index.bin")).unwrap();
         dir.write("b.rs", "fn b() {}\n");
+        events
+            .send(Ok(
+                Event::new(EventKind::Create(CreateKind::File)).add_path(dir.path().join("b.rs"))
+            ))
+            .unwrap();
         let next = reports.recv_timeout(wait).expect("a report of the reindex");
         assert!(next.starts_with("reindexed"), "{next}");
         assert!(dir.path().join(".ripsem/index.bin").is_file());
