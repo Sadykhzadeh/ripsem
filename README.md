@@ -354,7 +354,8 @@ declares prints nothing and exits 0, with a line on stderr saying so; with `-q`
 nothing is printed at all and the exit status is 0 when a declaration is found
 and 1 when none is. `--vimgrep` prints `path:line:column:text` for an editor's
 quickfix list, as `search --vimgrep` does, with the column 1 and the kind and
-name as the text. `--in`,
+name as the text. `-l` lists each file that declares the name once, and with
+`-0` ends each path with a NUL byte for `xargs -0`, as `search -l -0` does. `--in`,
 `-t`/`--lang`, `-g`/`--glob` and `--since` keep only the declarations in files
 that `search` would keep with the same filters, so `ripsem symbol refresh --in
 src --lang rust` names the Rust definitions under `src`.

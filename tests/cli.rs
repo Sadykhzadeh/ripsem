@@ -1521,6 +1521,41 @@ fn symbol_vimgrep_prints_one_line_per_declaration_for_an_editor() {
     }
 }
 
+/// `symbol -l` lists each file that declares the name once, and `-0` ends each
+/// path with a NUL byte, as `search -l -0` does, for `xargs -0`.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_lists_the_files_that_declare_a_name() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&mut self) {}\n}\n\nfn refresh() {}\n",
+    );
+    dir.write("src/cache.rs", "fn refresh() {}\n");
+    dir.write("src/other.rs", "fn other() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let files = ripsem(&dir.path, &["symbol", "refresh", "-l"]);
+    assert!(files.status.success(), "{}", stderr(&files));
+    assert_eq!(stdout(&files), "src/auth.rs\nsrc/cache.rs\n");
+
+    let null = ripsem(&dir.path, &["symbol", "refresh", "-l", "-0"]);
+    assert_eq!(null.stdout, b"src/auth.rs\0src/cache.rs\0");
+
+    let none = ripsem(&dir.path, &["symbol", "missing", "-l"]);
+    assert!(none.status.success(), "{}", stderr(&none));
+    assert_eq!(stdout(&none), "");
+
+    let alone = ripsem(&dir.path, &["symbol", "refresh", "-0"]);
+    assert_eq!(alone.status.code(), Some(2));
+    for other in ["--json", "--vimgrep", "-q"] {
+        let refused = ripsem(&dir.path, &["symbol", "refresh", "-l", other]);
+        assert_eq!(refused.status.code(), Some(2), "{other}");
+    }
+}
+
 /// A declaration inside a module is named after it, and a name that is the end
 /// of that one finds it.
 #[cfg(feature = "treesitter")]

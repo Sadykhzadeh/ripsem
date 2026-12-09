@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ripsem symbol -l` lists each file that declares a name once, and `-0` ends
+  each path with a NUL byte for `xargs -0`, as `search -l -0` does.
 - `ripsem symbol --vimgrep` prints each declaration as `path:line:column:text`,
   as `search --vimgrep` does for a hit, so an editor can load the definitions of
   a name into its quickfix list.

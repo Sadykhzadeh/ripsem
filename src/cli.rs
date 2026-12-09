@@ -385,6 +385,14 @@ pub struct SymbolOpts {
     /// Cannot be combined with `--json` or `-q`.
     #[arg(long, conflicts_with_all = ["json", "quiet"])]
     vimgrep: bool,
+    /// List each file that declares the name once, instead of the declarations.
+    /// Cannot be combined with `--json`, `--vimgrep` or `-q`.
+    #[arg(short = 'l', long, conflicts_with_all = ["json", "quiet", "vimgrep"])]
+    files_with_matches: bool,
+    /// With `-l`, end each path with a NUL byte instead of a line break, for
+    /// `xargs -0`, as `search -0` does. Requires `-l`.
+    #[arg(short = '0', long = "null", requires = "files_with_matches")]
+    null: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -1334,6 +1342,28 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
                 d.start_line,
                 printable(&d.symbol.label())
             );
+        }
+        return Ok(());
+    }
+    if opts.files_with_matches {
+        let mut seen = std::collections::HashSet::new();
+        let paths: Vec<&str> = found
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .filter(|path| seen.insert(*path))
+            .collect();
+        if opts.null {
+            let bytes: Vec<u8> = paths
+                .iter()
+                .flat_map(|path| path.bytes().chain(std::iter::once(0)))
+                .collect();
+            if let Err(e) = std::io::stdout().write_all(&bytes) {
+                stdout_failed(&e);
+            }
+        } else {
+            for path in paths {
+                out!("{}", printable(path));
+            }
         }
         return Ok(());
     }
