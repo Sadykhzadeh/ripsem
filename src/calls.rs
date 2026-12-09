@@ -94,6 +94,14 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("ruby", "call") => named_call(node, "method", "receiver", text),
+        ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("scala", "instance_expression") => {
+            let mut cursor = node.walk();
+            let class = node
+                .named_children(&mut cursor)
+                .find(|c| matches!(c.kind(), "type_identifier" | "generic_type"))?;
+            callee(class, text)
+        }
         // The callee is the first child; its arguments and a trailing lambda follow.
         ("kotlin", "call_expression") => callee(node.named_child(0)?, text),
         ("php", "function_call_expression") => callee(node.child_by_field_name("function")?, text),
@@ -694,6 +702,45 @@ mod tests {
                 "listOf 16:9 in fn Boot::run",
                 "map 16:19 in fn Boot::run",
                 "it::toString 16:28 in fn Boot::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn scala_methods_members_constructors_and_type_arguments() {
+        let src = "package app\n\
+                   \n\
+                   class Store {\n\
+                   \x20 // load(x) in a comment\n\
+                   \x20 def load(path: String): String = {\n\
+                   \x20   val text = readText(path)\n\
+                   \x20   val note = \"call save(path)\"\n\
+                   \x20   new Parser(text).parse(this.cache.get(path)) + wrap(trim(text))\n\
+                   \x20 }\n\
+                   }\n\
+                   \n\
+                   object Boot {\n\
+                   \x20 def run(s: Store): Unit = {\n\
+                   \x20   def inner(): Unit = deep()\n\
+                   \x20   s.load(\"x\")\n\
+                   \x20   List(1).map(x => x.toString)\n\
+                   \x20   parse[Int](\"1\")\n\
+                   \x20 }\n\
+                   }\n";
+        assert_eq!(
+            sites("Store.scala", src),
+            [
+                "readText 6:16 in fn Store::load",
+                "Parser 8:9 in fn Store::load",
+                "parse 8:22 in fn Store::load",
+                "this::cache::get 8:39 in fn Store::load",
+                "wrap 8:52 in fn Store::load",
+                "trim 8:57 in fn Store::load",
+                "deep 14:25 in fn Boot::run::inner",
+                "s::load 15:7 in fn Boot::run",
+                "List 16:5 in fn Boot::run",
+                "map 16:13 in fn Boot::run",
+                "parse 17:5 in fn Boot::run",
             ]
         );
     }

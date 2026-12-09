@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` and `find_callers` read Scala: `f(x)`, `a.b(x)`, calls with
+  type arguments and `new Class(...)`. A method used without arguments, as in
+  `xs.size`, and an infix call, as in `a max b`, have no call syntax and are not
+  found.
 - `ripsem callers` and `find_callers` read Kotlin: function calls, member and
   safe calls (`a.b()`, `a?.b()`), constructors and calls with a trailing lambda.
   A name in a string or a comment is no call.
