@@ -3977,7 +3977,43 @@ fn callers_takes_paths_and_reports_nothing_with_the_search_exit_codes() {
     assert_eq!(some.status.code(), Some(0));
     let plain = ripsem(&dir.path, &["callers", "nothing_calls_this"]);
     assert!(plain.status.success());
-    assert_eq!(stdout(&plain).trim(), "no matches");
+    assert_eq!(
+        stdout(&plain).trim(),
+        "no calls of nothing_calls_this found, and no declaration named nothing_calls_this in the index; check the spelling"
+    );
+
+    // A name that is declared and never called says so and points to `symbol`,
+    // and exits as the other lookups do: 1 with -q, 0 without.
+    let declared = ripsem(&dir.path, &["callers", "save"]);
+    assert!(declared.status.success());
+    assert_eq!(
+        stdout(&declared).trim(),
+        "no calls of save found, but save is declared 1 time in the index; `ripsem symbol save` shows where"
+    );
+    // A qualified name is told by the name the declarations carry, which is the
+    // one `symbol` takes, and a path that holds no call changes nothing.
+    let qualified = ripsem(&dir.path, &["callers", "store.save", "src/main.rs"]);
+    assert_eq!(
+        stdout(&qualified).trim(),
+        "no calls of store.save found, but save is declared 1 time in the index; `ripsem symbol save` shows where"
+    );
+    let quiet = ripsem(&dir.path, &["callers", "save", "-q"]);
+    assert_eq!(quiet.status.code(), Some(1));
+    assert_eq!(
+        ripsem(&dir.path, &["symbol", "save", "-q"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        ripsem(&dir.path, &["symbol", "nothing_calls_this", "-q"])
+            .status
+            .code(),
+        Some(1)
+    );
+    // Machine output stays an empty list in both cases.
+    for name in ["save", "nothing_calls_this"] {
+        let json = stdout(&ripsem(&dir.path, &["callers", name, "--json"]));
+        assert_eq!(json.trim(), "[]", "{name}");
+    }
 }
 
 #[test]
@@ -4074,6 +4110,8 @@ fn find_callers_returns_the_calls_over_stdio() {
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","path":"src"}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"Index::"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","min_score":0.5}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"save"}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"nothing_calls_this"}}}"#,
         ],
     );
     let tool = &responses[0]["result"]["tools"][5];
@@ -4119,6 +4157,22 @@ fn find_callers_returns_the_calls_over_stdio() {
         "{}",
         text(3)
     );
+    // A name that is declared and never called is told from one that is not there.
+    assert_eq!(
+        text(4),
+        "No calls of save found, but save is declared 1 time in the index; the symbol tool shows where."
+    );
+    assert_eq!(
+        text(5),
+        "No calls of nothing_calls_this found, and no declaration named nothing_calls_this in the index."
+    );
+    for i in [4, 5] {
+        assert_eq!(responses[i]["result"]["isError"], false);
+        assert_eq!(
+            responses[i]["result"]["structuredContent"]["calls"],
+            json!([])
+        );
+    }
 }
 
 /// `callers load app web` takes several paths, and so does the MCP `path`

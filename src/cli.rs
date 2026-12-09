@@ -1533,7 +1533,29 @@ fn cmd_callers(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> 
         scope.as_ref(),
         &prefixes,
     )?;
+    let plain =
+        !(opts.quiet || opts.json || opts.vimgrep || opts.files_with_matches || opts.count_by_file);
+    if plain && page.hits.is_empty() && opts.offset == 0 {
+        out!("{}", no_calls_message(&query, page.declared));
+        return Ok(());
+    }
     show_places(page.hits, page.more, opts, context_lines(opts), &[])
+}
+
+/// What a `callers` lookup with no call says. A name the index declares but
+/// nothing calls is told from one it has never seen.
+#[cfg(feature = "treesitter")]
+pub(crate) fn no_calls_message(query: &crate::callers::Query, declared: usize) -> String {
+    let (name, callee) = (printable(&query.raw), printable(&query.callee));
+    match declared {
+        0 => format!(
+            "no calls of {name} found, and no declaration named {callee} in the index; check the spelling"
+        ),
+        n => format!(
+            "no calls of {name} found, but {callee} is declared {} in the index; `ripsem symbol {callee}` shows where",
+            plural(n, "time")
+        ),
+    }
 }
 
 #[cfg(not(feature = "treesitter"))]

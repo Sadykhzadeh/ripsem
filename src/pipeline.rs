@@ -1483,9 +1483,14 @@ impl Searcher {
         let names: Vec<&str> = files.into_iter().collect();
         let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
+        let declared = match found.is_empty() && offset == 0 {
+            true => definitions_of(&self.index, &query.callee, scope).map_or(0, |all| all.len()),
+            false => 0,
+        };
         Ok(CallPage {
             more: found.len() > end,
             hits: found.into_iter().skip(offset).take(limit).collect(),
+            declared,
         })
     }
 
@@ -1916,6 +1921,10 @@ pub fn search_answer(
 pub struct CallPage {
     pub hits: Vec<crate::callers::Found>,
     pub more: bool,
+    /// When the first page has no call: how many declarations of the name the
+    /// index holds under the scope, wherever the paths asked about are, so a name that is never called can be told from one
+    /// that does not exist. Zero otherwise.
+    pub declared: usize,
 }
 
 /// The call sites of `query` in the files the index holds, read the way

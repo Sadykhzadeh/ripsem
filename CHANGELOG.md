@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` and `find_callers` with no call now say whether the name is
+  declared in the index (and point to `symbol`) or not there at all, in place of
+  `no matches` and `No calls found.`. Exit codes, `-q` and the JSON output are
+  unchanged.
 - A directory the walk cannot open is now named in the `warning: skipped ...`
   line, counted apart from unreadable files, where it was skipped silently. A
   file whose name is not valid UTF-8 is reported as that, not as an unreadable

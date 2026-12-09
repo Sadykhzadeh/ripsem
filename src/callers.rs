@@ -15,6 +15,8 @@ use crate::walk;
 /// receiver or path ends in `Index`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
+    /// The name as it was asked for, for messages.
+    pub raw: String,
     pub callee: String,
     pub qualifier: Vec<String>,
 }
@@ -40,7 +42,11 @@ impl Query {
         }
         let callee = segments.pop().unwrap_or_default().to_string();
         let qualifier = segments.into_iter().map(str::to_string).collect();
-        Ok(Query { callee, qualifier })
+        Ok(Query {
+            raw: raw.trim().to_string(),
+            callee,
+            qualifier,
+        })
     }
 
     /// Whether a call site is one the query names. The site's qualifier must
