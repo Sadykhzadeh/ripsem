@@ -381,7 +381,9 @@ pub struct SymbolOpts {
     #[arg(short = 'q', long, conflicts_with = "json")]
     quiet: bool,
     /// One `path:line:column:text` line per declaration, as `search --vimgrep`
-    /// prints a hit: column is 1, and text is the declaration's kind and name.
+    /// prints a hit: column is where the declared name starts on the declaration's
+    /// first line (1 when it is not there), and text is the declaration's kind and
+    /// name.
     /// Vim loads it with `:cexpr system('ripsem symbol --vimgrep refresh')`.
     /// Cannot be combined with `--json` or `-q`.
     #[arg(long, conflicts_with_all = ["json", "quiet"])]
@@ -1336,9 +1338,22 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         return Ok(());
     }
     if opts.vimgrep {
+        let mut file: Option<(&str, String)> = None;
         for (path, d) in &found {
+            // The index keeps the lines of a declaration, not where its name
+            // is: the column is the name's first whole-word match on its first
+            // line, and 1 when that line does not hold it.
+            if file.as_ref().is_none_or(|(held, _)| held != path) {
+                let bytes = std::fs::read(config.root.join(path)).unwrap_or_default();
+                file = Some((path, walk::decode_text(&bytes).into_owned()));
+            }
+            let line = file
+                .as_ref()
+                .and_then(|(_, text)| text.lines().nth(d.start_line - 1))
+                .unwrap_or_default();
+            let column = name_column(line, d.symbol.leaf());
             out!(
-                "{}:{}:1:{}",
+                "{}:{}:{column}:{}",
                 printable(path),
                 d.start_line,
                 printable(&d.symbol.label())
@@ -1384,6 +1399,22 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The 1-based byte column of the first whole-word `name` in `line`, or 1.
+fn name_column(line: &str, name: &str) -> usize {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(at) = line[from..].find(name).map(|at| at + from) {
+        let end = at + name.len();
+        let before = line[..at].chars().next_back().is_some_and(word);
+        let after = line[end..].chars().next().is_some_and(word);
+        if !before && !after {
+            return at + 1;
+        }
+        from = end;
+    }
+    1
 }
 
 /// One declaration as `outline --json` and the MCP `outline` tool print it.
@@ -2447,6 +2478,18 @@ fn add_member(text: &str, object: &str, key: &str, value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declared_name_is_found_as_a_whole_word_on_its_line() {
+        assert_eq!(
+            name_column("    pub fn refresh(&mut self) {", "refresh"),
+            12
+        );
+        assert_eq!(name_column("fn refresh_all() { refresh() }", "refresh"), 20);
+        assert_eq!(name_column("#[derive(Debug)]", "refresh"), 1);
+        assert_eq!(name_column("fn run(run: u32) {}", "run"), 4);
+        assert_eq!(name_column("", "run"), 1);
+    }
 
     #[test]
     fn counts_one_in_the_singular() {

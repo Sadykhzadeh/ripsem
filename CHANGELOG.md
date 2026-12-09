@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem symbol --vimgrep` gives the column of the declared name when it is on
+  the declaration's first line, instead of always 1. The index keeps lines, not
+  columns, so the column is read from the file's line.
 - `ripsem callers` finds infix calls by name in Scala and Kotlin: `a max b` and
   `a shl b` are calls of `max` and `shl`. An operator written as a symbol, such
   as `+`, is not read as a call.

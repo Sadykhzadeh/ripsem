@@ -1604,7 +1604,7 @@ fn symbol_vimgrep_prints_one_line_per_declaration_for_an_editor() {
     assert!(found.status.success(), "{}", stderr(&found));
     assert_eq!(
         stdout(&found),
-        "src/auth.rs:6:1:fn Session::refresh\nsrc/cache.rs:1:1:fn refresh\n"
+        "src/auth.rs:6:8:fn Session::refresh\nsrc/cache.rs:1:4:fn refresh\n"
     );
 
     let none = ripsem(&dir.path, &["symbol", "missing", "--vimgrep"]);
