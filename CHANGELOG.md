@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ripsem callers` takes a hyphen inside a name, so `callers apt-get` and
+  `callers my-script.sh` can be asked. A name still cannot start or end with one.
 - `ripsem outline --vimgrep` prints each declaration as `path:line:column:text`,
   and `outline -q` exits 0 when the file has a declaration and 1 when it has
   none, as `symbol` does.

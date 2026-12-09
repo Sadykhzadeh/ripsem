@@ -929,6 +929,31 @@ mod tests {
         assert_eq!(lines, [2, 3, 4, 5, 11]);
     }
 
+    /// A command or script with a hyphen in its name can be asked for.
+    #[test]
+    fn bash_names_with_hyphens_are_found() {
+        let src = "apt-get install x\n./my-script.sh now\nsudo apt-get -y update\n";
+        let spec = crate::lang::detect(Path::new("a.sh")).unwrap();
+        let lines_of = |name: &str| -> Vec<usize> {
+            let query = crate::callers::Query::parse(name).unwrap();
+            call_sites(src, &spec)
+                .iter()
+                .filter(|site| query.matches(site))
+                .map(|site| site.line)
+                .collect()
+        };
+        assert_eq!(lines_of("apt-get"), [1]);
+        assert_eq!(lines_of("my-script.sh"), [2]);
+        // A hyphenated name finds nothing in a language whose names have none.
+        let rust = crate::lang::detect(Path::new("a.rs")).unwrap();
+        let query = crate::callers::Query::parse("apt-get").unwrap();
+        assert!(
+            call_sites("fn f() { apt_get(1); aptget(2); }", &rust)
+                .iter()
+                .all(|site| !query.matches(site))
+        );
+    }
+
     /// A file cut off mid-statement, as one is while it is being typed, still
     /// gives the call written whole before the cut, and reading it does not fail.
     #[test]

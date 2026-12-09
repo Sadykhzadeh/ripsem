@@ -28,9 +28,13 @@ impl Query {
             .flat_map(|part| part.split('.'))
             .map(str::trim)
             .collect();
-        let well_formed = segments
-            .iter()
-            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
+        let well_formed = segments.iter().all(|s| {
+            !s.is_empty()
+                && !s.starts_with('-')
+                && !s.ends_with('-')
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        });
         if !well_formed {
             bail!("'{raw}' is not a function name; give a name such as load or Index::load");
         }
@@ -128,6 +132,22 @@ mod tests {
                 "open".to_string()
             )
         );
+    }
+
+    #[test]
+    fn a_hyphen_may_sit_inside_a_name_but_not_at_its_ends() {
+        let parsed = |raw: &str| {
+            let q = Query::parse(raw).unwrap();
+            (q.qualifier, q.callee)
+        };
+        assert_eq!(parsed("apt-get"), (vec![], "apt-get".to_string()));
+        assert_eq!(
+            parsed("my-script.sh"),
+            (vec!["my-script".to_string()], "sh".to_string())
+        );
+        for raw in ["-x", "x-", "a.-b", "a-.b", "-", "a::-b"] {
+            assert!(Query::parse(raw).is_err(), "{raw}");
+        }
     }
 
     #[test]
