@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` and `find_callers` read PHP: function calls, `$o->name()`,
+  `$o?->name()`, `Class::name()` and `new Class(...)`, with the namespace
+  written before a class kept as its qualifier. A name in a string or a comment
+  is no call, and neither is a method named by a variable.
 - The MCP `find_callers` tool takes `since`, as `search`, `find_similar` and
   `symbol` do and as `ripsem callers --since` already did: only the calls in
   files that differ from a git revision.

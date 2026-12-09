@@ -94,8 +94,47 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("ruby", "call") => named_call(node, "method", "receiver", text),
+        ("php", "function_call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("php", "member_call_expression" | "nullsafe_member_call_expression") => {
+            php_method(node, "object", text)
+        }
+        ("php", "scoped_call_expression") => php_method(node, "scope", text),
+        ("php", "object_creation_expression") => {
+            let mut cursor = node.walk();
+            let class = node
+                .named_children(&mut cursor)
+                .find(|c| matches!(c.kind(), "name" | "qualified_name"))?;
+            callee(class, text)
+        }
         _ => None,
     }
+}
+
+/// A PHP method call `$o->name()`, `$o?->name()` or `Class::name()`. A method
+/// named by a variable, as in `$o->$name()`, names no method and is no call here.
+fn php_method<'t>(node: &Node<'t>, receiver: &str, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let name = node
+        .child_by_field_name("name")
+        .filter(|n| n.kind() == "name")?;
+    Some((name, qualifier(node.child_by_field_name(receiver), text)))
+}
+
+/// PHP's `\App\Store` or `App\Store`: the last name is the callee and the names
+/// before it are the namespace.
+fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let mut names = Vec::new();
+    let mut pending = vec![*node];
+    while let Some(at) = pending.pop() {
+        if at.kind() == "name" {
+            names.push(at);
+            continue;
+        }
+        let mut cursor = at.walk();
+        pending.extend(at.named_children(&mut cursor));
+    }
+    names.sort_by_key(Node::start_byte);
+    let last = names.pop()?;
+    Some((last, names.iter().map(|n| name_text(n, text)).collect()))
 }
 
 /// A call whose name and receiver are fields of the call node itself, as Java's
@@ -149,6 +188,9 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     if is_name(&node) {
         return Some((node, Vec::new()));
     }
+    if node.kind() == "qualified_name" {
+        return qualified_name(&node, text);
+    }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
         return None;
@@ -166,6 +208,11 @@ fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
     let node = unwrap(*node);
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
+    }
+    if node.kind() == "qualified_name" {
+        let (name, mut segments) = qualified_name(&node, text)?;
+        segments.push(name_text(&name, text));
+        return Some(segments);
     }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
@@ -205,7 +252,14 @@ fn is_name(node: &Node) -> bool {
     let leaf = kind.ends_with("identifier") && !scoped;
     leaf || matches!(
         kind,
-        "self" | "this" | "super" | "crate" | "name" | "constant" | "variable_name"
+        "self"
+            | "this"
+            | "super"
+            | "crate"
+            | "name"
+            | "constant"
+            | "variable_name"
+            | "relative_scope"
     )
 }
 
@@ -219,7 +273,8 @@ fn name_text(node: &Node, text: &str) -> String {
 /// field names. A kind can appear with different fields in different grammars
 /// (C's `field_expression` names its receiver `argument`, Rust's `value`).
 fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
-    const MEMBERS: [(&str, &str, &str); 13] = [
+    const MEMBERS: [(&str, &str, &str); 14] = [
+        ("nullsafe_member_access_expression", "object", "name"),
         ("scoped_identifier", "path", "name"),
         ("field_expression", "value", "field"),
         ("field_expression", "argument", "field"),
@@ -540,6 +595,56 @@ mod tests {
                 "File::read 4:10 in fn Store::load",
                 "strip 4:21 in fn Store::load",
                 "load 8:5 in fn Store::open",
+            ]
+        );
+    }
+
+    #[test]
+    fn php_functions_methods_statics_and_constructors() {
+        let src = "<?php\n\
+                   namespace App;\n\
+                   \n\
+                   class Store\n\
+                   {\n\
+                   \x20   // load($x) in a comment\n\
+                   \x20   public function load(string $path): string\n\
+                   \x20   {\n\
+                   \x20       $text = file_get_contents($path);\n\
+                   \x20       $note = \"call save($path)\";\n\
+                   \x20       return (new Parser($text))->parse($this->cache->get($path)) . self::wrap(trim($text));\n\
+                   \x20   }\n\
+                   }\n\
+                   \n\
+                   function boot()\n\
+                   {\n\
+                   \x20   $s = new \\App\\Store();\n\
+                   \x20   $s?->load('x');\n\
+                   \x20   \\App\\Util::run();\n\
+                   \x20   $s->$dyn();\n\
+                   }\n\
+                   \n\
+                   function outer()\n\
+                   {\n\
+                   \x20   function inner()\n\
+                   \x20   {\n\
+                   \x20       deep();\n\
+                   \x20   }\n\
+                   \x20   shallow();\n\
+                   }\n";
+        assert_eq!(
+            sites("Store.php", src),
+            [
+                "file_get_contents 9:17 in fn Store::load",
+                "Parser 11:21 in fn Store::load",
+                "parse 11:37 in fn Store::load",
+                "this::cache::get 11:57 in fn Store::load",
+                "self::wrap 11:77 in fn Store::load",
+                "trim 11:82 in fn Store::load",
+                "App::Store 17:19 in fn boot",
+                "s::load 18:10 in fn boot",
+                "App::Util::run 19:16 in fn boot",
+                "deep 27:9 in fn outer::inner",
+                "shallow 29:5 in fn outer",
             ]
         );
     }
