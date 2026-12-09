@@ -350,7 +350,9 @@ and the declaration, as a search prints a hit's header. The tree is read again
 first, as `search` does, and no model runs unless a changed file has to be
 embedded again. `--json` prints
 the array described under [JSON output](#json-output). A name that no file
-declares prints nothing and exits 0, with a line on stderr saying so. `--in`,
+declares prints nothing and exits 0, with a line on stderr saying so; with `-q`
+nothing is printed at all and the exit status is 0 when a declaration is found
+and 1 when none is. `--in`,
 `-t`/`--lang`, `-g`/`--glob` and `--since` keep only the declarations in files
 that `search` would keep with the same filters, so `ripsem symbol refresh --in
 src --lang rust` names the Rust definitions under `src`.
@@ -386,7 +388,7 @@ of `search`. Its results come back as structured `calls`.
   given.
 - `1`: the command failed while running, such as a missing index, a regex or
   glob that does not parse, or a path outside the repository. A `-q` search
-  with no hit left also exits 1.
+  with no hit left, and a `-q` symbol or callers lookup that finds nothing, also exit 1.
 - `2`: the command line was not accepted, such as an unknown flag or a value
   out of range. The usage message goes to stderr.
 

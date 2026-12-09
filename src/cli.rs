@@ -371,9 +371,14 @@ pub struct SymbolOpts {
     /// as `search --since` does.
     #[arg(long, value_name = "REV")]
     since: Option<String>,
-    /// Print the declarations as JSON.
+    /// Print the declarations as JSON. Cannot be combined with `-q`.
     #[arg(long)]
     json: bool,
+    /// Print nothing. The exit status says whether a declaration is found: 0
+    /// when one is, 1 when none is, so a script can branch on it as with
+    /// `search -q`. Cannot be combined with `--json`.
+    #[arg(short = 'q', long, conflicts_with = "json")]
+    quiet: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -1304,6 +1309,9 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
     )?;
     pipeline::build_first_index(&config)?;
     let found = pipeline::definitions(&config, name.trim(), scope.as_ref())?;
+    if opts.quiet {
+        std::process::exit(i32::from(found.is_empty()));
+    }
     if opts.json {
         let rows: Vec<Value> = found
             .iter()

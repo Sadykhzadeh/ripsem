@@ -1460,6 +1460,34 @@ fn symbol_finds_a_name_in_every_file_of_the_index() {
     );
 }
 
+/// `symbol -q` prints nothing and says by its exit status whether a declaration
+/// was found, as `search -q` does for a hit, so a script can branch on it.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_quiet_exits_by_whether_a_declaration_is_found() {
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn refresh() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let found = ripsem(&dir.path, &["symbol", "refresh", "-q"]);
+    assert_eq!(found.status.code(), Some(0), "{}", stderr(&found));
+    assert_eq!(stdout(&found), "");
+    assert_eq!(stderr(&found), "");
+
+    let none = ripsem(&dir.path, &["symbol", "missing", "--quiet"]);
+    assert_eq!(none.status.code(), Some(1));
+    assert_eq!(stdout(&none), "");
+    assert_eq!(stderr(&none), "");
+
+    let filtered = ripsem(&dir.path, &["symbol", "refresh", "-q", "--lang", "py"]);
+    assert_eq!(filtered.status.code(), Some(1));
+
+    let with_json = ripsem(&dir.path, &["symbol", "refresh", "-q", "--json"]);
+    assert_eq!(with_json.status.code(), Some(2));
+}
+
 /// A declaration inside a module is named after it, and a name that is the end
 /// of that one finds it.
 #[cfg(feature = "treesitter")]

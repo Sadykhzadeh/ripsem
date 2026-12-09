@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ripsem symbol -q` prints nothing and exits 0 when a declaration is found and
+  1 when none is, as `search -q` does for a hit.
 - The MCP `find_similar` tool takes `within`, a directory to keep the results
   under, as `ripsem similar --in` does. It is not called `path`, which names
   the place to look from.
