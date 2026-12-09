@@ -125,6 +125,16 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
                 })?;
             (first.id() == node.id()).then_some((*node, Vec::new()))
         }
+        // `a max b`: an operator that is a name is a method called on the left.
+        ("scala", "infix_expression") => {
+            let operator = node.child_by_field_name("operator")?;
+            (operator.kind() == "identifier")
+                .then(|| (operator, qualifier(node.child_by_field_name("left"), text)))
+        }
+        ("kotlin", "infix_expression") => {
+            let operator = node.named_child(1).filter(|o| o.kind() == "identifier")?;
+            Some((operator, qualifier(node.named_child(0), text)))
+        }
         ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("scala", "instance_expression") => {
             let mut cursor = node.walk();
@@ -828,6 +838,47 @@ mod tests {
                 "check 12:4 in -",
                 "build 13:3 in -",
                 "cat 17:1 in -",
+            ]
+        );
+    }
+
+    /// A Scala operator that is a name, as in `a max b`, is a method call; a
+    /// symbol such as `+` is not read as one.
+    #[test]
+    fn scala_infix_calls_by_name_but_not_by_symbol() {
+        let src = "object A {\n\
+                   \x20 def f(a: Int, b: Int) = {\n\
+                   \x20   val m = a max b\n\
+                   \x20   val s = a + b\n\
+                   \x20   val r = xs.toList map g\n\
+                   \x20   1 to 10\n\
+                   \x20 }\n\
+                   }\n";
+        assert_eq!(
+            sites("A.scala", src),
+            [
+                "a::max 3:15 in fn A::f",
+                "xs::toList::map 5:23 in fn A::f",
+                "to 6:7 in fn A::f",
+            ]
+        );
+    }
+
+    /// A Kotlin infix function, as in `a shl b`, is a call; an operator is not.
+    #[test]
+    fn kotlin_infix_calls_by_name_but_not_by_symbol() {
+        let src = "fun f(a: Int, b: Int) {\n\
+                   \x20   val m = a shl b\n\
+                   \x20   val s = a + b\n\
+                   \x20   val p = 1 to 2\n\
+                   \x20   val q = xs.size max 3\n\
+                   }\n";
+        assert_eq!(
+            sites("a.kt", src),
+            [
+                "a::shl 2:15 in fn f",
+                "to 4:15 in fn f",
+                "xs::size::max 5:21 in fn f",
             ]
         );
     }

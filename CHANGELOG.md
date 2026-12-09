@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem callers` finds infix calls by name in Scala and Kotlin: `a max b` and
+  `a shl b` are calls of `max` and `shl`. An operator written as a symbol, such
+  as `+`, is not read as a call.
 - In Bash, `ripsem callers run.sh` finds the scripts run as `./run.sh`,
   `bash run.sh`, `sh ./x/run.sh`, `source run.sh` and `. run.sh`: the file name of
   the word is the callee. `run.sh.bak` and a quoted `"run.sh"` are not matches.
@@ -28,8 +31,7 @@
   named by a variable.
 - `ripsem callers` and `find_callers` read Scala: `f(x)`, `a.b(x)`, calls with
   type arguments and `new Class(...)`. A method used without arguments, as in
-  `xs.size`, and an infix call, as in `a max b`, have no call syntax and are not
-  found.
+  `xs.size`, has no call syntax and is not found.
 - `ripsem callers` and `find_callers` read Kotlin: function calls, member and
   safe calls (`a.b()`, `a?.b()`), constructors and calls with a trailing lambda.
   A name in a string or a comment is no call.
