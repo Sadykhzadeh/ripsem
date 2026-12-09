@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In Bash, `ripsem callers run.sh` finds the scripts run as `./run.sh`,
+  `bash run.sh`, `sh ./x/run.sh`, `source run.sh` and `. run.sh`: the file name of
+  the word is the callee. `run.sh.bak` and a quoted `"run.sh"` are not matches.
 - `--in` can be given more than once in `search`, `similar` and `symbol`: a hit
   counts when it lies under any of the directories. The MCP `path` of `search`
   and `symbol` and the `within` of `find_similar` take a list as well as a

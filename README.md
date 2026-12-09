@@ -372,7 +372,10 @@ is not one. It walks the files the index holds, after updating the index as
 refused, since no call is ranked. Rust, Python, JavaScript, TypeScript, Go,
 Java, C#, C, C++, Ruby, PHP, Kotlin, Scala and Bash are read. In Bash a call is
 a command run by its name, so `callers deploy` finds `deploy` as a function
-call and as a program; a command named by a variable is not found.
+call and as a program; a command named by a variable is not found. A script run
+by a path, by a shell or by `source` is found by its file name: `bash run.sh`,
+`sh ./x/run.sh`, `./run.sh`, `source lib.sh` and `. lib.sh` are all calls of
+`run.sh` or `lib.sh`, while `run.sh.bak` and a quoted `"run.sh"` are not.
 
 The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
