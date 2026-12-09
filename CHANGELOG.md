@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem outline --vimgrep` prints each declaration as `path:line:column:text`,
+  and `outline -q` exits 0 when the file has a declaration and 1 when it has
+  none, as `symbol` does.
 - `ripsem symbol --vimgrep` gives the column of the declared name when it is on
   the declaration's first line, instead of always 1. The index keeps lines, not
   columns, so the column is read from the file's line.

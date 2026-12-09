@@ -119,6 +119,49 @@ fn commands_find_the_index_from_a_subdirectory() {
     assert!(!below.join(".ripsem").exists());
 }
 
+/// `outline --vimgrep` prints `path:line:column:text` for an editor's quickfix
+/// list, and `-q` exits by whether the file has a declaration, as `symbol` does.
+#[cfg(feature = "treesitter")]
+#[test]
+fn outline_takes_vimgrep_and_quiet_as_symbol_does() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "fn verify(p: &str) -> bool {\n    !p.is_empty()\n}\n\nimpl Session {\n    fn refresh(&mut self) {}\n}\n",
+    );
+    dir.write("src/notes.rs", "// only a comment\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let vim = ripsem(&dir.path, &["outline", "src/auth.rs", "--vimgrep"]);
+    assert!(vim.status.success(), "{}", stderr(&vim));
+    assert_eq!(
+        stdout(&vim),
+        "src/auth.rs:1:4:fn verify\nsrc/auth.rs:5:6:impl Session\nsrc/auth.rs:6:8:fn Session::refresh\n"
+    );
+
+    let some = ripsem(&dir.path, &["outline", "src/auth.rs", "-q"]);
+    assert_eq!(some.status.code(), Some(0), "{}", stderr(&some));
+    assert_eq!(stdout(&some), "");
+    let none = ripsem(&dir.path, &["outline", "src/notes.rs", "--quiet"]);
+    assert_eq!(none.status.code(), Some(1), "{}", stderr(&none));
+    assert_eq!(stdout(&none), "");
+    let silent = ripsem(&dir.path, &["outline", "src/notes.rs", "--vimgrep"]);
+    assert!(silent.status.success(), "{}", stderr(&silent));
+    assert_eq!(stdout(&silent), "");
+
+    for other in [
+        &["--json", "-q"][..],
+        &["--json", "--vimgrep"],
+        &["-q", "--vimgrep"],
+    ] {
+        let mut args = vec!["outline", "src/auth.rs"];
+        args.extend(other);
+        assert_eq!(ripsem(&dir.path, &args).status.code(), Some(2), "{other:?}");
+    }
+}
+
 #[cfg(feature = "treesitter")]
 #[test]
 fn outline_lists_the_declarations_of_a_file_in_order() {

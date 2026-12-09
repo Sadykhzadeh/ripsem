@@ -137,9 +137,19 @@ pub enum Command {
     Outline {
         /// The file, relative to the current directory.
         file: String,
-        /// Print the declarations as JSON.
+        /// Print the declarations as JSON. Cannot be combined with `-q` or
+        /// `--vimgrep`.
         #[arg(long)]
         json: bool,
+        /// Print nothing. The exit status says whether the file has a
+        /// declaration: 0 when it has, 1 when it has none. Cannot be combined
+        /// with `--json` or `--vimgrep`.
+        #[arg(short = 'q', long, conflicts_with_all = ["json", "vimgrep"])]
+        quiet: bool,
+        /// One `path:line:column:text` line per declaration, as `symbol
+        /// --vimgrep` prints them. Cannot be combined with `--json` or `-q`.
+        #[arg(long, conflicts_with_all = ["json", "quiet"])]
+        vimgrep: bool,
     },
     /// Find where a declaration with this name is defined.
     ///
@@ -523,7 +533,12 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Index { force, dry_run } => cmd_index(&root, force, dry_run),
         Command::Search { query, opts } => cmd_search(&root, &query, &opts),
         Command::Similar { target, opts } => cmd_similar(&root, &target, &opts),
-        Command::Outline { file, json } => cmd_outline(&root, &file, json),
+        Command::Outline {
+            file,
+            json,
+            quiet,
+            vimgrep,
+        } => cmd_outline(&root, &file, json, quiet, vimgrep),
         Command::Symbol { name, opts } => cmd_symbol(&root, &name, &opts),
         Command::Callers { name, paths, opts } => cmd_callers(&root, &name, &paths, &opts),
         Command::Watch => watch::run(load_config(&root)?),
@@ -1273,7 +1288,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     Ok(())
 }
 
-fn cmd_outline(root: &Path, raw: &str, as_json: bool) -> Result<()> {
+fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool) -> Result<()> {
     anyhow::ensure!(
         !raw.trim().is_empty(),
         "the file name is empty; say which file to outline"
@@ -1292,6 +1307,13 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("'{raw}' names no file"))?;
     pipeline::build_first_index(&config)?;
     let declarations = pipeline::outline(&config, &path)?;
+    if quiet {
+        std::process::exit(i32::from(declarations.is_empty()));
+    }
+    if vimgrep {
+        print_vimgrep(&config, declarations.iter().map(|d| (path.as_str(), d)));
+        return Ok(());
+    }
     if as_json {
         let rows: Vec<Value> = declarations.iter().map(declaration_row).collect();
         out!("{}", serde_json::to_string_pretty(&rows)?);
@@ -1338,27 +1360,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         return Ok(());
     }
     if opts.vimgrep {
-        let mut file: Option<(&str, String)> = None;
-        for (path, d) in &found {
-            // The index keeps the lines of a declaration, not where its name
-            // is: the column is the name's first whole-word match on its first
-            // line, and 1 when that line does not hold it.
-            if file.as_ref().is_none_or(|(held, _)| held != path) {
-                let bytes = std::fs::read(config.root.join(path)).unwrap_or_default();
-                file = Some((path, walk::decode_text(&bytes).into_owned()));
-            }
-            let line = file
-                .as_ref()
-                .and_then(|(_, text)| text.lines().nth(d.start_line - 1))
-                .unwrap_or_default();
-            let column = name_column(line, d.symbol.leaf());
-            out!(
-                "{}:{}:{column}:{}",
-                printable(path),
-                d.start_line,
-                printable(&d.symbol.label())
-            );
-        }
+        print_vimgrep(&config, found.iter().map(|(path, d)| (path.as_str(), d)));
         return Ok(());
     }
     if opts.files_with_matches {
@@ -1399,6 +1401,34 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Prints each declaration as `path:line:column:text`, for an editor's quickfix
+/// list. The index keeps the lines of a declaration, not where its name is: the
+/// column is the name's first whole-word match on its first line, and 1 when
+/// that line does not hold it.
+fn print_vimgrep<'a>(
+    config: &Config,
+    declarations: impl Iterator<Item = (&'a str, &'a crate::symbol::Declaration)>,
+) {
+    let mut file: Option<(&str, String)> = None;
+    for (path, d) in declarations {
+        if file.as_ref().is_none_or(|(held, _)| *held != path) {
+            let bytes = std::fs::read(config.root.join(path)).unwrap_or_default();
+            file = Some((path, walk::decode_text(&bytes).into_owned()));
+        }
+        let line = file
+            .as_ref()
+            .and_then(|(_, text)| text.lines().nth(d.start_line - 1))
+            .unwrap_or_default();
+        let column = name_column(line, d.symbol.leaf());
+        out!(
+            "{}:{}:{column}:{}",
+            printable(path),
+            d.start_line,
+            printable(&d.symbol.label())
+        );
+    }
 }
 
 /// The 1-based byte column of the first whole-word `name` in `line`, or 1.

@@ -339,7 +339,10 @@ the order they start: `40-72  fn Session::refresh`, one line each, with the
 JSON form under [JSON output](#json-output). It is the file's outline as the
 index holds it. A file changed since the index was built is read again first,
 as `search` does, and no model runs unless that file has to be embedded again.
-A Markdown file has no declarations, so its outline is empty.
+A Markdown file has no declarations, so its outline is empty. `--vimgrep` prints
+`path:line:column:text` for an editor's quickfix list, as `symbol --vimgrep`
+does, and `-q` prints nothing and exits 0 when the file has a declaration and 1
+when it has none.
 
 `ripsem symbol <name>` finds where a declaration is defined. A bare name matches
 every declaration whose last part is that name, so `ripsem symbol refresh` lists
