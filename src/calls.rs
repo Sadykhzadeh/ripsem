@@ -22,6 +22,9 @@ pub struct CallSite {
     /// 1-based line and byte column of the callee's name.
     pub line: usize,
     pub column: usize,
+    /// A Bash script named by its file name, as `run.sh` in `./x/run.sh`: the
+    /// callee is the last part after a dot and the qualifier the parts before it.
+    pub file_name: bool,
     /// The innermost declaration the call sits in, qualified by the ones around
     /// it (`fn Index::load`).
     pub enclosing: Option<Symbol>,
@@ -47,11 +50,13 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 "bash" => shell_file_name(&name, text),
                 _ => (name_text(&name, text), qualifier, 0),
             };
+            let file_name = spec.name == "bash" && !qualifier.is_empty();
             sites.push(CallSite {
                 callee,
                 qualifier,
                 line: name.start_position().row + 1,
                 column: name.start_position().column + 1 + shift,
+                file_name,
                 enclosing: scope.as_deref().cloned(),
             });
         }
@@ -927,6 +932,23 @@ mod tests {
             .map(|site| site.line)
             .collect();
         assert_eq!(lines, [2, 3, 4, 5, 11]);
+
+        // A bare word names the commands called that, not the scripts with
+        // that extension: the file-name sites answer only a query that names
+        // the file.
+        let lines_of = |name: &str| -> Vec<usize> {
+            let query = crate::callers::Query::parse(name).unwrap();
+            call_sites(src, &spec)
+                .iter()
+                .filter(|site| query.matches(site))
+                .map(|site| site.line)
+                .collect()
+        };
+        assert_eq!(lines_of("sh"), [4]);
+        assert_eq!(lines_of("bash"), [3, 5, 10, 11]);
+        assert_eq!(lines_of("lib.sh"), [6, 7]);
+        assert_eq!(lines_of("sh.bak"), [8]);
+        assert_eq!(lines_of("bak"), Vec::<usize>::new());
     }
 
     /// A command or script with a hyphen in its name can be asked for.
@@ -944,6 +966,7 @@ mod tests {
         };
         assert_eq!(lines_of("apt-get"), [1]);
         assert_eq!(lines_of("my-script.sh"), [2]);
+        assert_eq!(lines_of("sh"), Vec::<usize>::new());
         // A hyphenated name finds nothing in a language whose names have none.
         let rust = crate::lang::detect(Path::new("a.rs")).unwrap();
         let query = crate::callers::Query::parse("apt-get").unwrap();

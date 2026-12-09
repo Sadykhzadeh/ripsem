@@ -50,6 +50,11 @@ impl Query {
         if site.callee != self.callee {
             return false;
         }
+        // A script named by its file name answers a query that names the file,
+        // not the bare extension: `callers sh` is for commands called `sh`.
+        if site.file_name && self.qualifier.is_empty() {
+            return false;
+        }
         let (have, want) = (&site.qualifier, &self.qualifier);
         have.len() >= want.len() && have[have.len() - want.len()..] == want[..]
     }
@@ -110,6 +115,7 @@ mod tests {
             qualifier: qualifier.iter().map(|q| q.to_string()).collect(),
             line: 1,
             column: 1,
+            file_name: false,
             enclosing: None,
         }
     }
@@ -148,6 +154,18 @@ mod tests {
         for raw in ["-x", "x-", "a.-b", "a-.b", "-", "a::-b"] {
             assert!(Query::parse(raw).is_err(), "{raw}");
         }
+    }
+
+    #[test]
+    fn a_script_named_by_its_file_answers_only_a_query_that_names_the_file() {
+        let mut file = site("sh", &["run"]);
+        file.file_name = true;
+        assert!(Query::parse("run.sh").unwrap().matches(&file));
+        assert!(!Query::parse("sh").unwrap().matches(&file));
+        assert!(!Query::parse("other.sh").unwrap().matches(&file));
+        let command = site("sh", &[]);
+        assert!(Query::parse("sh").unwrap().matches(&command));
+        assert!(!Query::parse("run.sh").unwrap().matches(&command));
     }
 
     #[test]

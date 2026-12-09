@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In Bash, `callers sh` lists only the commands called `sh`. The scripts found by
+  their file name (`./run.sh`, `bash run.sh`) answer a query that names the
+  file, such as `run.sh`, and not the bare extension. A bare word is for
+  commands, the way a bare name elsewhere is for functions of that name.
 - `ripsem callers` takes a hyphen inside a name, so `callers apt-get` and
   `callers my-script.sh` can be asked. A name still cannot start or end with one.
 - `ripsem outline --vimgrep` prints each declaration as `path:line:column:text`,
