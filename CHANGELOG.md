@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `ripsem outline --vimgrep` prints each declaration as `path:line:column:text`,
+  and `outline -q` exits 0 when the file has a declaration and 1 when it has
+  none, as `symbol` does.
+- `ripsem symbol --vimgrep` gives the column of the declared name when it is on
+  the declaration's first line, instead of always 1. The index keeps lines, not
+  columns, so the column is read from the file's line.
+- `ripsem callers` finds infix calls by name in Scala and Kotlin: `a max b` and
+  `a shl b` are calls of `max` and `shl`. An operator written as a symbol, such
+  as `+`, is not read as a call.
+- In Bash, `ripsem callers run.sh` finds the scripts run as `./run.sh`,
+  `bash run.sh`, `sh ./x/run.sh`, `source run.sh` and `. run.sh`: the file name of
+  the word is the callee. `run.sh.bak` and a quoted `"run.sh"` are not matches.
+- `--in` can be given more than once in `search`, `similar` and `symbol`: a hit
+  counts when it lies under any of the directories. The MCP `path` of `search`
+  and `symbol` and the `within` of `find_similar` take a list as well as a
+  string, as `find_callers` `path` does. One directory behaves as before.
 - `ripsem symbol -l` lists each file that declares a name once, and `-0` ends
   each path with a NUL byte for `xargs -0`, as `search -l -0` does.
 - `ripsem symbol --vimgrep` prints each declaration as `path:line:column:text`,
@@ -21,8 +37,7 @@
   named by a variable.
 - `ripsem callers` and `find_callers` read Scala: `f(x)`, `a.b(x)`, calls with
   type arguments and `new Class(...)`. A method used without arguments, as in
-  `xs.size`, and an infix call, as in `a max b`, have no call syntax and are not
-  found.
+  `xs.size`, has no call syntax and is not found.
 - `ripsem callers` and `find_callers` read Kotlin: function calls, member and
   safe calls (`a.b()`, `a?.b()`), constructors and calls with a trailing lambda.
   A name in a string or a comment is no call.

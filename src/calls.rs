@@ -43,11 +43,15 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     let mut pending: Vec<(Node, Option<Rc<Symbol>>)> = vec![(tree.root_node(), None)];
     while let Some((node, scope)) = pending.pop() {
         if let Some((name, qualifier)) = call_of(&node, spec.name, text) {
+            let (callee, qualifier, shift) = match spec.name {
+                "bash" => shell_file_name(&name, text),
+                _ => (name_text(&name, text), qualifier, 0),
+            };
             sites.push(CallSite {
-                callee: name_text(&name, text),
+                callee,
                 qualifier,
                 line: name.start_position().row + 1,
-                column: name.start_position().column + 1,
+                column: name.start_position().column + 1 + shift,
                 enclosing: scope.as_deref().cloned(),
             });
         }
@@ -101,6 +105,36 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
             let word = name.named_child(0).filter(|w| w.kind() == "word")?;
             (name.named_child_count() == 1).then_some((word, Vec::new()))
         }
+        // The script a shell or `source` runs is called by its file name.
+        ("bash", "word") => {
+            let command = node.parent().filter(|p| p.kind() == "command")?;
+            let runner = command.child_by_field_name("name")?;
+            let runner = &text[runner.start_byte()..runner.end_byte()];
+            let runner = runner.rsplit('/').next().unwrap_or(runner);
+            if !matches!(
+                runner,
+                "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "."
+            ) {
+                return None;
+            }
+            let mut cursor = command.walk();
+            let first = command
+                .children_by_field_name("argument", &mut cursor)
+                .find(|a| {
+                    !(a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-'))
+                })?;
+            (first.id() == node.id()).then_some((*node, Vec::new()))
+        }
+        // `a max b`: an operator that is a name is a method called on the left.
+        ("scala", "infix_expression") => {
+            let operator = node.child_by_field_name("operator")?;
+            (operator.kind() == "identifier")
+                .then(|| (operator, qualifier(node.child_by_field_name("left"), text)))
+        }
+        ("kotlin", "infix_expression") => {
+            let operator = node.named_child(1).filter(|o| o.kind() == "identifier")?;
+            Some((operator, qualifier(node.named_child(0), text)))
+        }
         ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("scala", "instance_expression") => {
             let mut cursor = node.walk();
@@ -152,6 +186,25 @@ fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<Stri
     names.sort_by_key(Node::start_byte);
     let last = names.pop()?;
     Some((last, names.iter().map(|n| name_text(n, text)).collect()))
+}
+
+/// A Bash word as a call names it: `run.sh` in `./x/run.sh` is the callee `sh`
+/// with the qualifier `run`, as `callers run.sh` reads it, and the column is the
+/// one the file name starts at. A word with an empty part, such as `.`, is
+/// kept whole.
+fn shell_file_name(node: &Node, text: &str) -> (String, Vec<String>, usize) {
+    let word = &text[node.start_byte()..node.end_byte()];
+    let shift = word.rfind('/').map_or(0, |at| at + 1);
+    let mut parts: Vec<&str> = word[shift..].split('.').collect();
+    if parts.iter().any(|part| part.is_empty()) {
+        return (word[shift..].to_string(), Vec::new(), shift);
+    }
+    let callee = parts.pop().unwrap_or_default().to_string();
+    (
+        callee,
+        parts.into_iter().map(str::to_string).collect(),
+        shift,
+    )
 }
 
 /// A call whose name and receiver are fields of the call node itself, as Java's
@@ -787,6 +840,93 @@ mod tests {
                 "cat 17:1 in -",
             ]
         );
+    }
+
+    /// A Scala operator that is a name, as in `a max b`, is a method call; a
+    /// symbol such as `+` is not read as one.
+    #[test]
+    fn scala_infix_calls_by_name_but_not_by_symbol() {
+        let src = "object A {\n\
+                   \x20 def f(a: Int, b: Int) = {\n\
+                   \x20   val m = a max b\n\
+                   \x20   val s = a + b\n\
+                   \x20   val r = xs.toList map g\n\
+                   \x20   1 to 10\n\
+                   \x20 }\n\
+                   }\n";
+        assert_eq!(
+            sites("A.scala", src),
+            [
+                "a::max 3:15 in fn A::f",
+                "xs::toList::map 5:23 in fn A::f",
+                "to 6:7 in fn A::f",
+            ]
+        );
+    }
+
+    /// A Kotlin infix function, as in `a shl b`, is a call; an operator is not.
+    #[test]
+    fn kotlin_infix_calls_by_name_but_not_by_symbol() {
+        let src = "fun f(a: Int, b: Int) {\n\
+                   \x20   val m = a shl b\n\
+                   \x20   val s = a + b\n\
+                   \x20   val p = 1 to 2\n\
+                   \x20   val q = xs.size max 3\n\
+                   }\n";
+        assert_eq!(
+            sites("a.kt", src),
+            [
+                "a::shl 2:15 in fn f",
+                "to 4:15 in fn f",
+                "xs::size::max 5:21 in fn f",
+            ]
+        );
+    }
+
+    /// A script run by a path, by a shell or by `source` is called by its file
+    /// name, which `callers run.sh` finds, and `run.sh.bak` or a string is not it.
+    #[test]
+    fn bash_scripts_are_called_by_their_file_names() {
+        let src = "#!/bin/sh\n\
+                   ./run.sh one\n\
+                   bash run.sh\n\
+                   sh ./x/run.sh two\n\
+                   bash -x ./y/run.sh\n\
+                   source lib.sh\n\
+                   . ./lib.sh\n\
+                   ./run.sh.bak\n\
+                   echo \"run.sh\" run.sh\n\
+                   bash \"run.sh\"\n\
+                   /bin/bash run.sh\n";
+        assert_eq!(
+            sites("deploy.sh", src),
+            [
+                "run::sh 2:3 in -",
+                "bash 3:1 in -",
+                "run::sh 3:6 in -",
+                "sh 4:1 in -",
+                "run::sh 4:8 in -",
+                "bash 5:1 in -",
+                "run::sh 5:13 in -",
+                "source 6:1 in -",
+                "lib::sh 6:8 in -",
+                ". 7:1 in -",
+                "lib::sh 7:5 in -",
+                "run::sh::bak 8:3 in -",
+                "echo 9:1 in -",
+                "bash 10:1 in -",
+                "bash 11:6 in -",
+                "run::sh 11:11 in -",
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("deploy.sh")).unwrap();
+        let query = crate::callers::Query::parse("run.sh").unwrap();
+        let lines: Vec<usize> = call_sites(src, &spec)
+            .iter()
+            .filter(|site| query.matches(site))
+            .map(|site| site.line)
+            .collect();
+        assert_eq!(lines, [2, 3, 4, 5, 11]);
     }
 
     /// A file cut off mid-statement, as one is while it is being typed, still

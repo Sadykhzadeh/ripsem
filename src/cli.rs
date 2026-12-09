@@ -137,9 +137,19 @@ pub enum Command {
     Outline {
         /// The file, relative to the current directory.
         file: String,
-        /// Print the declarations as JSON.
+        /// Print the declarations as JSON. Cannot be combined with `-q` or
+        /// `--vimgrep`.
         #[arg(long)]
         json: bool,
+        /// Print nothing. The exit status says whether the file has a
+        /// declaration: 0 when it has, 1 when it has none. Cannot be combined
+        /// with `--json` or `--vimgrep`.
+        #[arg(short = 'q', long, conflicts_with_all = ["json", "vimgrep"])]
+        quiet: bool,
+        /// One `path:line:column:text` line per declaration, as `symbol
+        /// --vimgrep` prints them. Cannot be combined with `--json` or `-q`.
+        #[arg(long, conflicts_with_all = ["json", "quiet"])]
+        vimgrep: bool,
     },
     /// Find where a declaration with this name is defined.
     ///
@@ -263,9 +273,9 @@ pub struct SearchOpts {
     /// Limit results to a subdirectory, e.g. `--in src/embed`. A relative
     /// path starts from the current directory, as in the shell, so `.`
     /// is the directory you are in; a path outside the repository is an
-    /// error.
+    /// error. Repeat the flag for several: a hit counts under any of them.
     #[arg(long = "in", value_name = "PREFIX")]
-    within: Option<String>,
+    within: Vec<String>,
     /// Keep only hits in files of this language, by name or extension:
     /// `--lang rust`, `--lang py`, `--lang toml`. Repeat the flag or
     /// separate values with commas for several. A leading `!` leaves a
@@ -357,8 +367,9 @@ pub struct SearchOpts {
 #[derive(clap::Args)]
 pub struct SymbolOpts {
     /// Limit the declarations to a subdirectory, as `search --in` does.
+    /// Repeat the flag for several.
     #[arg(long = "in", value_name = "PREFIX")]
-    within: Option<String>,
+    within: Vec<String>,
     /// Keep only declarations in files of this language, as `search --lang`
     /// does. A leading `!` leaves a language out.
     #[arg(short = 't', long, alias = "type", value_name = "LANG")]
@@ -380,7 +391,9 @@ pub struct SymbolOpts {
     #[arg(short = 'q', long, conflicts_with = "json")]
     quiet: bool,
     /// One `path:line:column:text` line per declaration, as `search --vimgrep`
-    /// prints a hit: column is 1, and text is the declaration's kind and name.
+    /// prints a hit: column is where the declared name starts on the declaration's
+    /// first line (1 when it is not there), and text is the declaration's kind and
+    /// name.
     /// Vim loads it with `:cexpr system('ripsem symbol --vimgrep refresh')`.
     /// Cannot be combined with `--json` or `-q`.
     #[arg(long, conflicts_with_all = ["json", "quiet"])]
@@ -520,7 +533,12 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Index { force, dry_run } => cmd_index(&root, force, dry_run),
         Command::Search { query, opts } => cmd_search(&root, &query, &opts),
         Command::Similar { target, opts } => cmd_similar(&root, &target, &opts),
-        Command::Outline { file, json } => cmd_outline(&root, &file, json),
+        Command::Outline {
+            file,
+            json,
+            quiet,
+            vimgrep,
+        } => cmd_outline(&root, &file, json, quiet, vimgrep),
         Command::Symbol { name, opts } => cmd_symbol(&root, &name, &opts),
         Command::Callers { name, paths, opts } => cmd_callers(&root, &name, &paths, &opts),
         Command::Watch => watch::run(load_config(&root)?),
@@ -1270,7 +1288,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     Ok(())
 }
 
-fn cmd_outline(root: &Path, raw: &str, as_json: bool) -> Result<()> {
+fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool) -> Result<()> {
     anyhow::ensure!(
         !raw.trim().is_empty(),
         "the file name is empty; say which file to outline"
@@ -1289,6 +1307,13 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("'{raw}' names no file"))?;
     pipeline::build_first_index(&config)?;
     let declarations = pipeline::outline(&config, &path)?;
+    if quiet {
+        std::process::exit(i32::from(declarations.is_empty()));
+    }
+    if vimgrep {
+        print_vimgrep(&config, declarations.iter().map(|d| (path.as_str(), d)));
+        return Ok(());
+    }
     if as_json {
         let rows: Vec<Value> = declarations.iter().map(declaration_row).collect();
         out!("{}", serde_json::to_string_pretty(&rows)?);
@@ -1316,7 +1341,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
     let config = load_config(root)?;
     let scope = scope_from(
         &config,
-        opts.within.as_deref(),
+        &opts.within,
         &opts.lang,
         &opts.glob,
         opts.since.as_deref(),
@@ -1335,14 +1360,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         return Ok(());
     }
     if opts.vimgrep {
-        for (path, d) in &found {
-            out!(
-                "{}:{}:1:{}",
-                printable(path),
-                d.start_line,
-                printable(&d.symbol.label())
-            );
-        }
+        print_vimgrep(&config, found.iter().map(|(path, d)| (path.as_str(), d)));
         return Ok(());
     }
     if opts.files_with_matches {
@@ -1383,6 +1401,50 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Prints each declaration as `path:line:column:text`, for an editor's quickfix
+/// list. The index keeps the lines of a declaration, not where its name is: the
+/// column is the name's first whole-word match on its first line, and 1 when
+/// that line does not hold it.
+fn print_vimgrep<'a>(
+    config: &Config,
+    declarations: impl Iterator<Item = (&'a str, &'a crate::symbol::Declaration)>,
+) {
+    let mut file: Option<(&str, String)> = None;
+    for (path, d) in declarations {
+        if file.as_ref().is_none_or(|(held, _)| *held != path) {
+            let bytes = std::fs::read(config.root.join(path)).unwrap_or_default();
+            file = Some((path, walk::decode_text(&bytes).into_owned()));
+        }
+        let line = file
+            .as_ref()
+            .and_then(|(_, text)| text.lines().nth(d.start_line - 1))
+            .unwrap_or_default();
+        let column = name_column(line, d.symbol.leaf());
+        out!(
+            "{}:{}:{column}:{}",
+            printable(path),
+            d.start_line,
+            printable(&d.symbol.label())
+        );
+    }
+}
+
+/// The 1-based byte column of the first whole-word `name` in `line`, or 1.
+fn name_column(line: &str, name: &str) -> usize {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(at) = line[from..].find(name).map(|at| at + from) {
+        let end = at + name.len();
+        let before = line[..at].chars().next_back().is_some_and(word);
+        let after = line[end..].chars().next().is_some_and(word);
+        if !before && !after {
+            return at + 1;
+        }
+        from = end;
+    }
+    1
 }
 
 /// One declaration as `outline --json` and the MCP `outline` tool print it.
@@ -1500,7 +1562,7 @@ pub(crate) fn line_range(raw: &str, first: usize, last: usize) -> Result<(usize,
 fn scope_for(config: &Config, opts: &SearchOpts) -> Result<Option<Scope>> {
     scope_from(
         config,
-        opts.within.as_deref(),
+        &opts.within,
         &opts.lang,
         &opts.glob,
         opts.since.as_deref(),
@@ -1509,17 +1571,18 @@ fn scope_for(config: &Config, opts: &SearchOpts) -> Result<Option<Scope>> {
 
 fn scope_from(
     config: &Config,
-    within: Option<&str>,
+    within: &[String],
     lang: &[String],
     glob: &[String],
     since: Option<&str>,
 ) -> Result<Option<Scope>> {
     // Same normalisation as the MCP `search` tool.
-    let prefix = match within {
-        Some(raw) => mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?,
-        None => None,
-    };
-    let scope = Scope::new(prefix.as_deref(), lang, glob)?;
+    let resolved: Vec<String> = within
+        .iter()
+        .map(|raw| from_here(raw, &config.root))
+        .collect();
+    let prefixes = mcp::scope_prefixes(&resolved, &config.root)?;
+    let scope = Scope::within(&prefixes, lang, glob)?;
     match since {
         Some(rev) => Scope::since_rev(scope, &config.root, rev),
         None => Ok(scope),
@@ -2445,6 +2508,18 @@ fn add_member(text: &str, object: &str, key: &str, value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declared_name_is_found_as_a_whole_word_on_its_line() {
+        assert_eq!(
+            name_column("    pub fn refresh(&mut self) {", "refresh"),
+            12
+        );
+        assert_eq!(name_column("fn refresh_all() { refresh() }", "refresh"), 20);
+        assert_eq!(name_column("#[derive(Debug)]", "refresh"), 1);
+        assert_eq!(name_column("fn run(run: u32) {}", "run"), 4);
+        assert_eq!(name_column("", "run"), 1);
+    }
 
     #[test]
     fn counts_one_in_the_singular() {

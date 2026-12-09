@@ -256,7 +256,8 @@ more results below this; pass --offset 2 to see them
 - `--in <subdir>` limits results to a subdirectory. A relative path starts
   from the current directory, as in the shell: in `src`, `--in auth` means
   `src/auth` and `--in .` means `src`. An absolute path into the repository
-  works too.
+  works too. Repeat the flag for several directories: a hit counts under any of
+  them, and `--in .` among them means the whole repository.
 - `-t, --lang <LANG>` (also `--type`) keeps only hits in files of that language,
   by name or by extension: `--lang rust`, `-t py`, `--lang toml`. Repeat the flag
   or separate values with commas for several: `--lang rust,toml`. A leading `!`
@@ -338,7 +339,10 @@ the order they start: `40-72  fn Session::refresh`, one line each, with the
 JSON form under [JSON output](#json-output). It is the file's outline as the
 index holds it. A file changed since the index was built is read again first,
 as `search` does, and no model runs unless that file has to be embedded again.
-A Markdown file has no declarations, so its outline is empty.
+A Markdown file has no declarations, so its outline is empty. `--vimgrep` prints
+`path:line:column:text` for an editor's quickfix list, as `symbol --vimgrep`
+does, and `-q` prints nothing and exits 0 when the file has a declaration and 1
+when it has none.
 
 `ripsem symbol <name>` finds where a declaration is defined. A bare name matches
 every declaration whose last part is that name, so `ripsem symbol refresh` lists
@@ -353,7 +357,8 @@ the array described under [JSON output](#json-output). A name that no file
 declares prints nothing and exits 0, with a line on stderr saying so; with `-q`
 nothing is printed at all and the exit status is 0 when a declaration is found
 and 1 when none is. `--vimgrep` prints `path:line:column:text` for an editor's
-quickfix list, as `search --vimgrep` does, with the column 1 and the kind and
+quickfix list, as `search --vimgrep` does, with the column of the declared name
+when it is on the declaration's first line (1 when it is not) and the kind and
 name as the text. `-l` lists each file that declares the name once, and with
 `-0` ends each path with a NUL byte for `xargs -0`, as `search -l -0` does. `--in`,
 `-t`/`--lang`, `-g`/`--glob` and `--since` keep only the declarations in files
@@ -371,7 +376,10 @@ is not one. It walks the files the index holds, after updating the index as
 refused, since no call is ranked. Rust, Python, JavaScript, TypeScript, Go,
 Java, C#, C, C++, Ruby, PHP, Kotlin, Scala and Bash are read. In Bash a call is
 a command run by its name, so `callers deploy` finds `deploy` as a function
-call and as a program; a command named by a variable is not found.
+call and as a program; a command named by a variable is not found. A script run
+by a path, by a shell or by `source` is found by its file name: `bash run.sh`,
+`sh ./x/run.sh`, `./run.sh`, `source lib.sh` and `. lib.sh` are all calls of
+`run.sh` or `lib.sh`, while `run.sh.bak` and a quoted `"run.sh"` are not.
 
 The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
@@ -588,7 +596,7 @@ learns that `search` exists, and when to use it, from the instructions and the
 note in `CLAUDE.md`.
 
 `ripsem mcp` speaks MCP over stdio and exposes a `search` tool: a `query`, and
-optionally a `path` to stay inside, a `lang` and a `glob` (each one string or a
+optionally a `path` to stay inside (one directory or a list), a `lang` and a `glob` (each one string or a
 list, as `--lang` and `--glob`), a `regex` (only hits whose code matches it, as
 `--regex`; an invalid pattern is a tool error), a `limit` (default 5, at most
 50), an `offset` (default 0) to skip results and read the next page, and a
@@ -606,7 +614,7 @@ The `find_similar` tool is `ripsem similar` for the agent: a `path`, and
 optionally `line` and `end_line` (the whole file when `line` is absent), returns
 the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
 `glob`, `regex` and `since` as `search` takes them, and `within`, a directory
-to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
+or a list of them to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
 messages, such as a file that is not in the index or a line past its end.
 
 The `outline` tool is `ripsem outline` for MCP clients: a `path` to one file
@@ -619,7 +627,7 @@ revision 2025-06-18 and later.
 The `symbol` tool is `ripsem symbol` for MCP clients: a `name`, whole or its
 last part, returns the file and line range of each declaration with that name,
 as text and as `declarations` in the structured content, where each row also has
-its `path`. It takes `path`, `lang`, `glob` and `since` as `search` does, to
+its `path`. It takes `path` (one directory or a list), `lang`, `glob` and `since` as `search` does, to
 narrow the answer.
 
 The `index_status` tool, which takes no arguments, returns what `ripsem status --json` prints (as structured content too, for revision 2025-06-18 and later)

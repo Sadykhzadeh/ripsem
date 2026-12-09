@@ -13,7 +13,8 @@ use crate::walk::glob_text;
 /// query, so a hit is kept or dropped before the ranking is cut to its depth.
 #[derive(Debug)]
 pub struct Scope {
-    prefix: Option<String>,
+    /// A file must lie under any one of these; none limits nothing.
+    prefixes: Vec<String>,
     /// Lowercase extensions, with the languages as given for messages.
     langs: Option<(Vec<String>, Vec<String>)>,
     /// The same for the languages a `!` puts out: a file of one is left out.
@@ -127,6 +128,16 @@ impl Scope {
     /// `None` when nothing limits the search. A `lang` may hold several values
     /// separated by commas, and one with a leading `!` leaves its language out.
     pub fn new(prefix: Option<&str>, langs: &[String], globs: &[String]) -> Result<Option<Scope>> {
+        let prefixes: Vec<String> = prefix.map(str::to_string).into_iter().collect();
+        Scope::within(&prefixes, langs, globs)
+    }
+
+    /// As [`Scope::new`], with a file allowed under any of several prefixes.
+    pub fn within(
+        prefixes: &[String],
+        langs: &[String],
+        globs: &[String],
+    ) -> Result<Option<Scope>> {
         let mut given = Vec::new();
         let mut exts = Vec::new();
         let mut not_given = Vec::new();
@@ -159,11 +170,11 @@ impl Scope {
         let langs = (!exts.is_empty()).then_some((exts, given));
         let not_langs = (!not_exts.is_empty()).then_some((not_exts, not_given));
         let globs = Globs::new(globs)?;
-        if prefix.is_none() && langs.is_none() && not_langs.is_none() && globs.is_none() {
+        if prefixes.is_empty() && langs.is_none() && not_langs.is_none() && globs.is_none() {
             return Ok(None);
         }
         Ok(Some(Scope {
-            prefix: prefix.map(str::to_string),
+            prefixes: prefixes.to_vec(),
             langs,
             not_langs,
             globs,
@@ -177,7 +188,7 @@ impl Scope {
         match scope {
             Some(scope) => Scope { changed, ..scope },
             None => Scope {
-                prefix: None,
+                prefixes: Vec::new(),
                 langs: None,
                 not_langs: None,
                 globs: None,
@@ -195,7 +206,7 @@ impl Scope {
 
     pub fn under(prefix: &str) -> Scope {
         Scope {
-            prefix: Some(prefix.to_string()),
+            prefixes: vec![prefix.to_string()],
             langs: None,
             not_langs: None,
             globs: None,
@@ -204,9 +215,7 @@ impl Scope {
     }
 
     pub fn admits(&self, path: &str) -> bool {
-        if let Some(prefix) = &self.prefix
-            && !path_in_scope(path, prefix)
-        {
+        if !self.prefixes.is_empty() && !self.prefixes.iter().any(|p| path_in_scope(path, p)) {
             return false;
         }
         if let Some((exts, _)) = &self.langs {
@@ -234,19 +243,19 @@ impl Scope {
     /// The report for a scope no indexed file satisfies.
     pub fn nothing_matches(&self) -> String {
         match (
-            &self.prefix,
+            &self.prefixes[..],
             &self.langs,
             &self.not_langs,
             &self.globs,
             &self.changed,
         ) {
-            (Some(prefix), None, None, None, None) => {
-                format!("nothing is indexed under '{prefix}'")
+            (prefixes, None, None, None, None) if !prefixes.is_empty() => {
+                format!("nothing is indexed under {}", quoted(prefixes))
             }
             _ => {
                 let mut parts = Vec::new();
-                if let Some(prefix) = &self.prefix {
-                    parts.push(format!("path '{prefix}'"));
+                if !self.prefixes.is_empty() {
+                    parts.push(format!("path {}", quoted(&self.prefixes)));
                 }
                 if let Some((_, langs)) = &self.langs {
                     parts.push(format!("lang {}", langs.join(",")));
@@ -266,6 +275,12 @@ impl Scope {
     }
 }
 
+/// Paths as a message names them: `'src'`, or `'src' or 'lib'`.
+fn quoted(paths: &[String]) -> String {
+    let quoted: Vec<String> = paths.iter().map(|p| format!("'{p}'")).collect();
+    quoted.join(" or ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +293,22 @@ mod tests {
         Scope::new(prefix, &strings(langs), &strings(globs))
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn a_file_may_lie_under_any_of_several_prefixes() {
+        let two = Scope::within(&strings(&["src", "docs/api"]), &[], &[])
+            .unwrap()
+            .unwrap();
+        assert!(two.admits("src/a.rs"));
+        assert!(two.admits("docs/api/x.md"));
+        assert!(!two.admits("docs/other.md"));
+        assert!(!two.admits("srcs/a.rs"));
+        assert_eq!(
+            two.nothing_matches(),
+            "nothing is indexed under 'src' or 'docs/api'"
+        );
+        assert!(Scope::within(&[], &[], &[]).unwrap().is_none());
     }
 
     #[test]

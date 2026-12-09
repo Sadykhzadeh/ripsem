@@ -441,7 +441,7 @@ fn tool_schema() -> Value {
             "type": "object",
             "properties": {
                 "query": { "type": "string", "description": "What you are looking for: an identifier, an error message, or a description of the behaviour." },
-                "path": { "type": "string", "description": "Optional subdirectory (relative to the repo) to limit results to, e.g. 'src/embed'." },
+                "path": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Optional subdirectory (relative to the repo) to limit results to, e.g. 'src/embed'; a list keeps results under any of them." },
                 "lang": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only files of these languages or extensions, e.g. 'rust' or ['py', 'ts']; a '!' before a name leaves it out, e.g. '!json'." },
                 "glob": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only paths matching these globs; a leading ! excludes, e.g. ['*.rs', '!*_test.rs']." },
                 "regex": { "type": "string", "description": format!("Only hits whose code matches this regular expression (Rust regex syntax, matched against the whole chunk, so `(?i)` makes it case-insensitive), for \"the place that does X and mentions foo\". Looked for among the {} best-ranked places (more for a page that reaches further), so it narrows the answer rather than searching for the pattern; use grep when every occurrence is needed.", pipeline::TEXT_DEPTH) },
@@ -504,8 +504,9 @@ fn similar_schema() -> Value {
             "description": "Last line of that place, inclusive, with `line`. Default: the same as `line`."
         },
         "within": {
-            "type": "string",
-            "description": "Optional subdirectory (relative to the repo) to limit the results to, e.g. 'src/embed'."
+            "type": ["string", "array"],
+            "items": { "type": "string" },
+            "description": "Optional subdirectory (relative to the repo) to limit the results to, e.g. 'src/embed'; a list keeps results under any of them."
         }
     });
     for key in [
@@ -596,7 +597,7 @@ fn symbol_schema() -> Value {
             "type": "object",
             "properties": {
                 "name": { "type": "string", "description": "The declaration's name, whole (`Session::refresh`) or its last part (`refresh`)." },
-                "path": { "type": "string", "description": "Optional subdirectory (relative to the repo) to limit the declarations to, e.g. 'src/embed'." },
+                "path": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Optional subdirectory (relative to the repo) to limit the declarations to, e.g. 'src/embed'; a list keeps those under any of them." },
                 "lang": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only files of these languages or extensions, e.g. 'rust' or ['py', 'ts']; a '!' before a name leaves it out, e.g. '!json'." },
                 "glob": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only paths matching these globs; a leading ! excludes, e.g. ['*.rs', '!*_test.rs']." },
                 "since": { "type": "string", "description": "Only files that differ from this git revision, as the working tree has them: committed, staged and unstaged changes and untracked files. Use 'main' to review a branch. Needs a git repository." }
@@ -903,19 +904,11 @@ fn parse_callers(
         Some(other) => bail!("'name' must be a string, not {other}"),
     };
     let query = crate::callers::Query::parse(raw)?;
-    let prefixes: Vec<Option<String>> = strings("path", given("path"))?
-        .iter()
-        .map(|p| scope_prefix(p, root))
-        .collect::<Result<_>>()?;
-    // A path that is the whole repository (`.`) is no restriction at all.
-    let prefixes: Vec<String> = match prefixes.iter().all(Option::is_some) {
-        true => prefixes.into_iter().flatten().collect(),
-        false => Vec::new(),
-    };
+    let prefixes = scope_prefixes(&strings("path", given("path"))?, root)?;
     let filters = filters(&given)?;
     let scope = scope_of(
         root,
-        None,
+        &[],
         &filters.langs,
         &filters.globs,
         filters.since.as_deref(),
@@ -1057,15 +1050,11 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
             Some(crate::cli::line_range(&raw, first, last)?)
         }
     };
-    let within = match given("within") {
-        None => None,
-        Some(Value::String(dir)) => scope_prefix(dir, root)?,
-        Some(other) => bail!("'within' must be a string, not {other}"),
-    };
+    let within = scope_prefixes(&strings("within", given("within"))?, root)?;
     let filters = filters(&given)?;
     let scope = scope_of(
         root,
-        within.as_deref(),
+        &within,
         &filters.langs,
         &filters.globs,
         filters.since.as_deref(),
@@ -1247,11 +1236,7 @@ fn parse_symbol(args: &Value, root: &Path) -> Result<SymbolCall> {
         Some(Value::String(name)) => name.trim().to_string(),
         Some(other) => bail!("'name' must be a string, not {other}"),
     };
-    let prefix = match given("path") {
-        None => None,
-        Some(Value::String(raw)) => scope_prefix(raw, root)?,
-        Some(other) => bail!("'path' must be a string, not {other}"),
-    };
+    let prefixes = scope_prefixes(&strings("path", given("path"))?, root)?;
     let since = match given("since") {
         None => None,
         Some(Value::String(rev)) => Some(rev.as_str()),
@@ -1259,7 +1244,7 @@ fn parse_symbol(args: &Value, root: &Path) -> Result<SymbolCall> {
     };
     let scope = scope_of(
         root,
-        prefix.as_deref(),
+        &prefixes,
         &strings("lang", given("lang"))?,
         &strings("glob", given("glob"))?,
         since,
@@ -1374,17 +1359,13 @@ fn parse_call<'a>(args: &'a Value, root: &Path) -> Result<Call<'a>> {
         text,
         since,
     } = filters(&given)?;
-    let prefix = match given("path") {
-        None => None,
-        Some(Value::String(raw)) => scope_prefix(raw, root)?,
-        Some(other) => bail!("'path' must be a string, not {other}"),
-    };
+    let prefixes = scope_prefixes(&strings("path", given("path"))?, root)?;
     Ok(Call {
         query,
         limit,
         offset,
         min_score,
-        scope: scope_of(root, prefix.as_deref(), &langs, &globs, since.as_deref())?,
+        scope: scope_of(root, &prefixes, &langs, &globs, since.as_deref())?,
         text,
     })
 }
@@ -1405,12 +1386,12 @@ struct Filters {
 /// to the files changed since `since` when one is given.
 fn scope_of(
     root: &Path,
-    prefix: Option<&str>,
+    prefixes: &[String],
     langs: &[String],
     globs: &[String],
     since: Option<&str>,
 ) -> Result<Option<Scope>> {
-    let scope = Scope::new(prefix, langs, globs)?;
+    let scope = Scope::within(prefixes, langs, globs)?;
     match since {
         Some(rev) => Scope::since_rev(scope, root, rev),
         None => Ok(scope),
@@ -1495,6 +1476,19 @@ fn failed(id: Value, e: &anyhow::Error) -> Value {
             "isError": true
         }),
     )
+}
+
+/// The prefixes of several directory arguments, each as `scope_prefix` reads it.
+pub(crate) fn scope_prefixes<S: AsRef<str>>(raws: &[S], root: &Path) -> Result<Vec<String>> {
+    let prefixes: Vec<Option<String>> = raws
+        .iter()
+        .map(|raw| scope_prefix(raw.as_ref(), root))
+        .collect::<Result<_>>()?;
+    // A path that is the whole repository (`.`) is no restriction at all.
+    Ok(match prefixes.iter().all(Option::is_some) {
+        true => prefixes.into_iter().flatten().collect(),
+        false => Vec::new(),
+    })
 }
 
 /// Turns a subdirectory argument into a repo-relative, forward-slash prefix.
@@ -2313,8 +2307,11 @@ mod tests {
     fn arguments_of_the_wrong_type_are_a_tool_error() {
         let text = tool_error(json!({ "query": 7 }));
         assert!(text.contains("'query' must be a string"), "got: {text}");
-        let text = tool_error(json!({ "query": "x", "path": ["src"] }));
-        assert!(text.contains("'path' must be a string"), "got: {text}");
+        let text = tool_error(json!({ "query": "x", "path": 7 }));
+        assert!(
+            text.contains("'path' must be a string or an array of strings"),
+            "got: {text}"
+        );
         let text = tool_error(json!("find the parser"));
         assert!(text.contains("must be an object"), "got: {text}");
     }

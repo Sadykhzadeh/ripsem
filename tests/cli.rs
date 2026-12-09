@@ -119,6 +119,49 @@ fn commands_find_the_index_from_a_subdirectory() {
     assert!(!below.join(".ripsem").exists());
 }
 
+/// `outline --vimgrep` prints `path:line:column:text` for an editor's quickfix
+/// list, and `-q` exits by whether the file has a declaration, as `symbol` does.
+#[cfg(feature = "treesitter")]
+#[test]
+fn outline_takes_vimgrep_and_quiet_as_symbol_does() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "fn verify(p: &str) -> bool {\n    !p.is_empty()\n}\n\nimpl Session {\n    fn refresh(&mut self) {}\n}\n",
+    );
+    dir.write("src/notes.rs", "// only a comment\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let vim = ripsem(&dir.path, &["outline", "src/auth.rs", "--vimgrep"]);
+    assert!(vim.status.success(), "{}", stderr(&vim));
+    assert_eq!(
+        stdout(&vim),
+        "src/auth.rs:1:4:fn verify\nsrc/auth.rs:5:6:impl Session\nsrc/auth.rs:6:8:fn Session::refresh\n"
+    );
+
+    let some = ripsem(&dir.path, &["outline", "src/auth.rs", "-q"]);
+    assert_eq!(some.status.code(), Some(0), "{}", stderr(&some));
+    assert_eq!(stdout(&some), "");
+    let none = ripsem(&dir.path, &["outline", "src/notes.rs", "--quiet"]);
+    assert_eq!(none.status.code(), Some(1), "{}", stderr(&none));
+    assert_eq!(stdout(&none), "");
+    let silent = ripsem(&dir.path, &["outline", "src/notes.rs", "--vimgrep"]);
+    assert!(silent.status.success(), "{}", stderr(&silent));
+    assert_eq!(stdout(&silent), "");
+
+    for other in [
+        &["--json", "-q"][..],
+        &["--json", "--vimgrep"],
+        &["-q", "--vimgrep"],
+    ] {
+        let mut args = vec!["outline", "src/auth.rs"];
+        args.extend(other);
+        assert_eq!(ripsem(&dir.path, &args).status.code(), Some(2), "{other:?}");
+    }
+}
+
 #[cfg(feature = "treesitter")]
 #[test]
 fn outline_lists_the_declarations_of_a_file_in_order() {
@@ -422,6 +465,102 @@ fn find_similar_reports_the_copy_of_a_place_over_stdio() {
     );
 }
 
+/// `--in` may be given again: a hit counts under any of the directories, in
+/// `search`, `similar` and `symbol`, and so does a list in the MCP `path`
+/// of `search` and `symbol` and `within` of `find_similar`. One `--in` is as before.
+#[cfg(feature = "treesitter")]
+#[test]
+fn in_can_be_repeated_and_the_mcp_fields_take_a_list() {
+    let dir = TempDir::new();
+    for d in ["a", "b", "c"] {
+        dir.write(
+            &format!("{d}/x.rs"),
+            "fn shared(user: &str) -> bool {\n    verify_password(user)\n}\n",
+        );
+    }
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let files = |args: &[&str]| {
+        let out = ripsem(&dir.path, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let mut files: Vec<String> = stdout(&out).lines().map(str::to_string).collect();
+        files.sort();
+        files
+    };
+    for command in [
+        &["search", "verify_password", "-l"][..],
+        &["symbol", "shared", "-l"][..],
+        &["similar", "c/x.rs", "-l"][..],
+    ] {
+        let with = |ins: &[&str]| {
+            let mut args = command.to_vec();
+            for i in ins {
+                args.extend(["--in", i]);
+            }
+            files(&args)
+        };
+        let one = with(&["a"]);
+        assert_eq!(one, ["a/x.rs"], "{command:?}");
+        let two = with(&["a", "b"]);
+        assert_eq!(two, ["a/x.rs", "b/x.rs"], "{command:?}");
+        assert_eq!(with(&["a", "."]).len(), with(&[]).len(), "{command:?}");
+    }
+
+    let call = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        )
+    };
+    let messages = [
+        call(
+            1,
+            "search",
+            r#"{"query":"verify_password","path":["a","b"]}"#,
+        ),
+        call(2, "search", r#"{"query":"verify_password","path":"a"}"#),
+        call(3, "symbol", r#"{"name":"shared","path":["b","c"]}"#),
+        call(4, "find_similar", r#"{"path":"c/x.rs","within":["a","b"]}"#),
+        call(5, "search", r#"{"query":"verify_password","path":["a",3]}"#),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    // A request that arrives while the server makes its first pass over the
+    // tree is told to try again.
+    let mut server = McpServer::start(&dir.path);
+    let responses: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|message| {
+            for _ in 0..200 {
+                let response = server.request(message);
+                if !tool_text(&response).contains("being built") {
+                    return response;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("the index was never ready");
+        })
+        .collect();
+    let paths = |i: usize, key: &str| -> Vec<String> {
+        let result = &responses[i]["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let mut paths: Vec<String> = result["structuredContent"][key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["path"].as_str().unwrap().to_string())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+    assert_eq!(paths(0, "hits"), ["a/x.rs", "b/x.rs"]);
+    assert_eq!(paths(1, "hits"), ["a/x.rs"]);
+    assert_eq!(paths(2, "declarations"), ["b/x.rs", "c/x.rs"]);
+    assert_eq!(paths(3, "hits"), ["a/x.rs", "b/x.rs"]);
+    assert_eq!(responses[4]["result"]["isError"], true);
+    assert!(tool_text(&responses[4]).contains("'path' must hold strings"));
+}
+
 /// `similar --in DIR` keeps the hits under a directory, and so does the
 /// `within` argument of `find_similar`, whose `path` names the place to look
 /// from and so cannot name the directory too.
@@ -474,7 +613,7 @@ fn find_similar_takes_within_as_similar_takes_in() {
     assert_eq!(paths(2), ["lib/signup.rs", "src/signup.rs"]);
     assert_eq!(responses[3]["result"]["isError"], true);
     assert!(
-        tool_text(&responses[3]).contains("'within' must be a string"),
+        tool_text(&responses[3]).contains("'within' must be a string or an array of strings"),
         "{}",
         tool_text(&responses[3])
     );
@@ -486,7 +625,7 @@ fn find_similar_takes_within_as_similar_takes_in() {
         .unwrap();
     assert_eq!(
         tool["inputSchema"]["properties"]["within"]["type"],
-        "string"
+        json!(["string", "array"])
     );
 }
 
@@ -1508,7 +1647,7 @@ fn symbol_vimgrep_prints_one_line_per_declaration_for_an_editor() {
     assert!(found.status.success(), "{}", stderr(&found));
     assert_eq!(
         stdout(&found),
-        "src/auth.rs:6:1:fn Session::refresh\nsrc/cache.rs:1:1:fn refresh\n"
+        "src/auth.rs:6:8:fn Session::refresh\nsrc/cache.rs:1:4:fn refresh\n"
     );
 
     let none = ripsem(&dir.path, &["symbol", "missing", "--vimgrep"]);
