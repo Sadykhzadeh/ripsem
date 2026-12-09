@@ -94,6 +94,13 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("ruby", "call") => named_call(node, "method", "receiver", text),
+        // A command is a call by the word it runs; a command named by a
+        // variable, a quoted string or a substitution names nothing here.
+        ("bash", "command") => {
+            let name = node.child_by_field_name("name")?;
+            let word = name.named_child(0).filter(|w| w.kind() == "word")?;
+            (name.named_child_count() == 1).then_some((word, Vec::new()))
+        }
         ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("scala", "instance_expression") => {
             let mut cursor = node.walk();
@@ -741,6 +748,43 @@ mod tests {
                 "List 16:5 in fn Boot::run",
                 "map 16:13 in fn Boot::run",
                 "parse 17:5 in fn Boot::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_commands_pipelines_substitutions_and_nested_functions() {
+        let src = "#!/usr/bin/env bash\n\
+                   # deploy x in a comment\n\
+                   \n\
+                   build() {\n\
+                   \x20 local out=\"$(date +%s)\"\n\
+                   \x20 echo \"call save now\"\n\
+                   \x20 compile \"$1\" | tee log.txt\n\
+                   \x20 nested() { inner_step; }\n\
+                   \x20 nested\n\
+                   }\n\
+                   \n\
+                   if check; then\n\
+                   \x20 build one\n\
+                   \x20 $dyn arg\n\
+                   \x20 \"$other\" arg\n\
+                   fi\n\
+                   cat <<EOF\n\
+                   run_hidden now\n\
+                   EOF\n";
+        assert_eq!(
+            sites("deploy.sh", src),
+            [
+                "date 5:16 in fn build",
+                "echo 6:3 in fn build",
+                "compile 7:3 in fn build",
+                "tee 7:18 in fn build",
+                "inner_step 8:14 in fn build::nested",
+                "nested 9:3 in fn build",
+                "check 12:4 in -",
+                "build 13:3 in -",
+                "cat 17:1 in -",
             ]
         );
     }

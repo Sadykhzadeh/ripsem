@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` and `find_callers` read Bash: a command run by its name is a
+  call, in a pipeline, in a `$(...)` substitution and inside a function. A name
+  in a string, a comment or a heredoc is no call, and neither is a command
+  named by a variable.
 - `ripsem callers` and `find_callers` read Scala: `f(x)`, `a.b(x)`, calls with
   type arguments and `new Class(...)`. A method used without arguments, as in
   `xs.size`, and an infix call, as in `a max b`, have no call syntax and are not

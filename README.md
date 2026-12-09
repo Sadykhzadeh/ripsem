@@ -364,8 +364,9 @@ is not one. It walks the files the index holds, after updating the index as
 (`--json`, `--vimgrep`, `-l`, `-0`, `--count-by-file`, `-q`, `-k` and
 `--offset`), and so are `--lang`, `-g` and `--in`. `--min-score` and `-e` are
 refused, since no call is ranked. Rust, Python, JavaScript, TypeScript, Go,
-Java, C#, C, C++, Ruby, PHP, Kotlin and Scala are read. Bash is not yet: its
-command nodes were not checked against the grammar.
+Java, C#, C, C++, Ruby, PHP, Kotlin, Scala and Bash are read. In Bash a call is
+a command run by its name, so `callers deploy` finds `deploy` as a function
+call and as a program; a command named by a variable is not found.
 
 The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
