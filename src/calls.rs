@@ -789,6 +789,56 @@ mod tests {
         );
     }
 
+    /// A file cut off mid-statement, as one is while it is being typed, still
+    /// gives the call written whole before the cut, and reading it does not fail.
+    #[test]
+    fn a_file_cut_off_mid_statement_keeps_the_calls_before_the_cut() {
+        let cut = [
+            ("a.rs", "fn a() {\n    load(1);\n}\nfn b() {\n    load(\n"),
+            ("a.py", "def a():\n    load(1)\n\ndef b():\n    load(\n"),
+            (
+                "a.js",
+                "function a() {\n  load(1);\n}\nfunction b() {\n  load(\n",
+            ),
+            (
+                "a.ts",
+                "function a() {\n  load(1);\n}\nfunction b() {\n  load(\n",
+            ),
+            (
+                "a.go",
+                "package p\n\nfunc a() {\n\tload(1)\n}\n\nfunc b() {\n\tload(\n",
+            ),
+            (
+                "A.java",
+                "class A {\n  void a() {\n    load(1);\n  }\n  void b() {\n    load(\n",
+            ),
+            (
+                "A.cs",
+                "class A {\n  void a() {\n    load(1);\n  }\n  void b() {\n    load(\n",
+            ),
+            ("a.c", "void a() {\n  load(1);\n}\nvoid b() {\n  load(\n"),
+            ("a.cpp", "void a() {\n  load(1);\n}\nvoid b() {\n  load(\n"),
+            ("a.rb", "def a\n  load(1)\nend\ndef b\n  load(\n"),
+            (
+                "a.php",
+                "<?php\nfunction a() {\n  load(1);\n}\nfunction b() {\n  load(\n",
+            ),
+            ("a.kt", "fun a() {\n    load(1)\n}\nfun b() {\n    load(\n"),
+            (
+                "a.scala",
+                "object A {\n  def a() = {\n    load(1)\n  }\n  def b() = {\n    load(\n",
+            ),
+            ("a.sh", "a() {\n  load 1\n}\nb() {\n  load \"\n"),
+        ];
+        for (file, src) in cut {
+            let found = sites(file, src);
+            assert!(
+                found.first().is_some_and(|site| site.starts_with("load ")),
+                "{file}: {found:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_language_without_call_syntax_here_has_none() {
         assert!(sites("data.json", "{\"f()\": [1]}\n").is_empty());
