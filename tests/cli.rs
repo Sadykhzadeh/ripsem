@@ -3640,6 +3640,74 @@ fn callers_narrows_to_the_qualifier_a_call_was_written_with() {
     assert_eq!(other.status.code(), Some(1));
 }
 
+/// `callers --since` and the MCP `since` argument of `find_callers` keep the
+/// calls in the files that differ from the revision, as `search` does, and a
+/// revision the repository does not have is an error either way.
+#[test]
+#[cfg(feature = "treesitter")]
+fn callers_take_since_on_the_command_line_and_over_mcp() {
+    let dir = repository_with_calls();
+    commit_all(&dir);
+    dir.write(
+        "src/store.rs",
+        "pub fn load(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+\n         pub fn save(path: &str, text: &str) {
+    let _ = load(path);
+    let _ = text;
+}
+",
+    );
+
+    let files = stdout(&ripsem(
+        &dir.path,
+        &["callers", "load", "--since", "HEAD", "-l"],
+    ));
+    assert_eq!(
+        files,
+        "src/store.rs
+"
+    );
+    let unknown = ripsem(&dir.path, &["callers", "load", "--since", "no-such-rev"]);
+    assert!(!unknown.status.success());
+
+    let responses = mcp_over_stdio(
+        &dir.path,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","since":"HEAD"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","since":"no-such-rev"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","since":7}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
+        ],
+    );
+    let result = &responses[0]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let calls = result["structuredContent"]["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{result}");
+    assert_eq!(calls[0]["path"], "src/store.rs");
+    let text = |i: usize| {
+        responses[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(responses[1]["result"]["isError"], true);
+    assert!(
+        text(1).contains("unknown revision 'no-such-rev'"),
+        "{}",
+        text(1)
+    );
+    assert!(text(2).contains("'since' must be a string"), "{}", text(2));
+    let tool = responses[3]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "find_callers")
+        .unwrap();
+    assert!(tool["inputSchema"]["properties"]["since"].is_object());
+}
+
 /// `find_callers` answers over stdio with the calls as structured content, and
 /// its errors are tool errors in the CLI's words; a score option is unknown.
 #[test]

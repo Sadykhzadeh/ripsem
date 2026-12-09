@@ -791,7 +791,7 @@ fn callers_schema() -> Value {
             "description": "Optional subdirectory (relative to the repo) to limit the search to, e.g. 'src/embed'."
         }
     });
-    for key in ["lang", "glob", "limit", "offset"] {
+    for key in ["lang", "glob", "limit", "offset", "since"] {
         properties[key] = search["inputSchema"]["properties"][key].clone();
     }
     json!({
@@ -835,7 +835,7 @@ fn callers_schema() -> Value {
 /// The arguments `find_callers` takes. Scores and text patterns do not apply
 /// to a call site, so they are unknown arguments here.
 #[cfg(feature = "treesitter")]
-const CALLERS_ARGUMENTS: [&str; 6] = ["name", "path", "lang", "glob", "limit", "offset"];
+const CALLERS_ARGUMENTS: [&str; 7] = ["name", "path", "lang", "glob", "limit", "offset", "since"];
 
 /// `find_callers`: the call sites of a name in the indexed files, answered by
 /// the function the CLI's `callers` uses.
@@ -888,7 +888,7 @@ fn parse_callers(
         .find(|k| !CALLERS_ARGUMENTS.contains(&k.as_str()))
     {
         bail!(
-            "unknown argument '{name}'; the arguments are name, path, lang, glob, limit and offset"
+            "unknown argument '{name}'; the arguments are name, path, lang, glob, limit, offset and since"
         );
     }
     let given = |name: &str| args.get(name).filter(|v| !v.is_null());
@@ -904,7 +904,13 @@ fn parse_callers(
         Some(other) => bail!("'path' must be a string, not {other}"),
     };
     let filters = filters(&given)?;
-    let scope = Scope::new(None, &filters.langs, &filters.globs)?;
+    let scope = scope_of(
+        root,
+        None,
+        &filters.langs,
+        &filters.globs,
+        filters.since.as_deref(),
+    )?;
     Ok((query, filters, prefix.into_iter().collect(), scope))
 }
 

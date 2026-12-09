@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `find_callers` tool takes `since`, as `search`, `find_similar` and
+  `symbol` do and as `ripsem callers --since` already did: only the calls in
+  files that differ from a git revision.
 - `ripsem uninstall <agent>` removes the server entry and the note that `install`
   added, and nothing else: other servers, comments and the layout of the file
   stay as they were, and a file or directory that `install` created and that
