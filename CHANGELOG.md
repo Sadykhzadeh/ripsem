@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ripsem install --dry-run` says which files it would add the server entry and
+  the note to, and writes nothing, not even `.ripsem/config.toml`.
 - `multilingual-e5-small` embeds code as `passage: …` and `nomic-embed-text-v1.5`
   embeds queries as `search_query: …` and code as `search_document: …`, the
   markers both models were trained with. Before, e5 saw its marker on the query

@@ -564,6 +564,8 @@ ripsem install codex              # .codex/config.toml and a note in AGENTS.md
 note that tells the agent to reach for `search` before grepping. Restart the
 agent in the directory and it can call `search` directly.
 
+`ripsem install --dry-run <agent>` says which files it would write and writes none.
+
 Running `install` again changes nothing. An agent config that is not plain JSON
 (or TOML for Codex) is left as it is, comments and trailing commas included, and
 the command names the file to fix before it is run again.

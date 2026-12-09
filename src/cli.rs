@@ -210,8 +210,12 @@ pub enum Command {
     /// Wire ripsem into a coding agent.
     #[command(after_long_help = "Examples:
   ripsem install claude-code
-  ripsem install opencode")]
+  ripsem install opencode
+  ripsem install cursor --dry-run   show what would be written, write nothing")]
     Install {
+        /// Say what would be written and write nothing.
+        #[arg(long, global = true)]
+        dry_run: bool,
         #[command(subcommand)]
         target: InstallCmd,
     },
@@ -493,7 +497,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Status { json, verify } => cmd_status(&root, json, verify),
         Command::Mcp => mcp::serve(load_config(&root)?, cli.path.is_some()),
         Command::Model { action } => cmd_model(&root, action),
-        Command::Install { target } => cmd_install(&root, target),
+        Command::Install { target, dry_run } => cmd_install(&root, target, dry_run),
         Command::Completions { shell } => {
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "ripsem", &mut script);
@@ -1693,10 +1697,13 @@ fn index_is_current(config: &Config) -> bool {
 
 /// Writes the config as `init` does, because a `.ripsem` directory is what lets
 /// the server keep the index current, then the server entry and the note.
-fn cmd_install(root: &Path, target: InstallCmd) -> Result<()> {
+fn cmd_install(root: &Path, target: InstallCmd, dry_run: bool) -> Result<()> {
     let config = Config::load(root)?;
     if !config.config_path().exists() {
-        config.save()?;
+        match dry_run {
+            true => out!("would write {}", show_path(&config.config_path())),
+            false => config.save()?,
+        }
     }
     let name = match target {
         InstallCmd::ClaudeCode => "Claude Code",
@@ -1707,9 +1714,12 @@ fn cmd_install(root: &Path, target: InstallCmd) -> Result<()> {
         InstallCmd::Codex => "Codex CLI",
         InstallCmd::Roo => "Roo Code",
     };
-    add_server(root, &target)?;
-    add_note(root, &target)?;
-    out!("restart {name} in this directory to pick it up");
+    add_server(root, &target, dry_run)?;
+    add_note(root, &target, dry_run)?;
+    match dry_run {
+        true => out!("dry run: nothing was written"),
+        false => out!("restart {name} in this directory to pick it up"),
+    }
     Ok(())
 }
 
@@ -1746,7 +1756,7 @@ fn check_inside_root(root: &Path, path: &Path) -> Result<()> {
 /// names ripsem in passing does not contain it.
 const NOTE_MARKER: &str = "This repository is indexed by ripsem.";
 
-fn add_note(root: &Path, target: &InstallCmd) -> Result<()> {
+fn add_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
     let (path, note) = match target {
         InstallCmd::ClaudeCode => (
             root.join("CLAUDE.md"),
@@ -1789,17 +1799,18 @@ fn add_note(root: &Path, target: &InstallCmd) -> Result<()> {
         );
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let newline = line_ending(&existing);
     let note = note.replace('\n', newline);
     let text = match existing.trim().is_empty() {
         true => note,
         false => format!("{}{}{note}", existing.trim_end(), newline.repeat(2)),
     };
-    replace_file(&path, &text)?;
-    out!("added a note on when to use it to {}", show_path(&path));
+    put(&path, &text, dry)?;
+    out!(
+        "{} a note on when to use it to {}",
+        added(dry),
+        show_path(&path)
+    );
     Ok(())
 }
 
@@ -1809,9 +1820,28 @@ fn line_ending(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
+/// Writes `text` to `path`, making the directories on the way, unless this is a
+/// dry run.
+fn put(path: &Path, text: &str, dry: bool) -> Result<()> {
+    if dry {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    replace_file(path, text)
+}
+
+fn added(dry: bool) -> &'static str {
+    match dry {
+        true => "would add",
+        false => "added",
+    }
+}
+
 /// Codex keeps its servers in TOML, so the table is appended as text and the
 /// rest of the file stays as it is.
-fn add_codex_server(path: &Path) -> Result<()> {
+fn add_codex_server(path: &Path, dry: bool) -> Result<()> {
     let text = match crate::config::read_config(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1857,12 +1887,12 @@ fn add_codex_server(path: &Path) -> Result<()> {
             show_path(path)
         );
     }
-    replace_file(path, &written)?;
-    out!("added ripsem to {}", show_path(path));
+    put(path, &written, dry)?;
+    out!("{} ripsem to {}", added(dry), show_path(path));
     Ok(())
 }
 
-fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
+fn add_server(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
     let (rel, key) = match target {
         InstallCmd::ClaudeCode => (".mcp.json", "mcpServers"),
         InstallCmd::Cursor => (".cursor/mcp.json", "mcpServers"),
@@ -1874,11 +1904,8 @@ fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
     };
     let path = root.join(rel);
     check_inside_root(root, &path)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     if let InstallCmd::Codex = target {
-        return add_codex_server(&path);
+        return add_codex_server(&path, dry);
     }
 
     // The file usually lists other servers. If it is not a readable JSON object
@@ -1898,7 +1925,7 @@ fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
             // VS Code and OpenCode read comments and trailing commas in these
             // files, so a file that has them is edited as text.
             Err(_) if matches!(target, InstallCmd::Vscode | InstallCmd::OpenCode) => {
-                return add_jsonc_server(&path, key, &server_entry(target), text);
+                return add_jsonc_server(&path, key, &server_entry(target), text, dry);
             }
             Err(e) => {
                 return Err(e).with_context(|| {
@@ -1948,8 +1975,8 @@ fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
             None => add_member(text, text.trim(), key, &json!({ "ripsem": entry })),
         }
     };
-    replace_file(&path, &written)?;
-    out!("added ripsem to {}", show_path(&path));
+    put(&path, &written, dry)?;
+    out!("{} ripsem to {}", added(dry), show_path(&path));
     Ok(())
 }
 
@@ -1984,7 +2011,7 @@ fn server_entry(target: &InstallCmd) -> Value {
 /// JSON with comments or trailing commas: the entry is spliced in with the
 /// file's own layout and the text is never rewritten. What the reader cannot
 /// place with certainty is refused.
-fn add_jsonc_server(path: &Path, key: &str, entry: &Value, text: &str) -> Result<()> {
+fn add_jsonc_server(path: &Path, key: &str, entry: &Value, text: &str, dry: bool) -> Result<()> {
     let fix =
         |what: &str| anyhow::anyhow!("{what} in {}; fix it and run this again", show_path(path));
     let root = jsonc::parse(text).ok_or_else(|| fix("the file is not valid JSON"))?;
@@ -2013,8 +2040,8 @@ fn add_jsonc_server(path: &Path, key: &str, entry: &Value, text: &str) -> Result
         }
         Some(_) => return Err(fix(&format!("{key} is not a JSON object"))),
     };
-    replace_file(path, &written)?;
-    out!("added ripsem to {}", show_path(path));
+    put(path, &written, dry)?;
+    out!("{} ripsem to {}", added(dry), show_path(path));
     Ok(())
 }
 
@@ -2298,7 +2325,7 @@ mod tests {
     #[test]
     fn install_writes_cursor_config_in_a_subdir() {
         let dir = crate::testutil::TempDir::new();
-        cmd_install(dir.path(), InstallCmd::Cursor).unwrap();
+        cmd_install(dir.path(), InstallCmd::Cursor, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".cursor/mcp.json")).unwrap(),
         )
@@ -2415,13 +2442,13 @@ mod tests {
         let path = dir.path().join(".mcp.json");
         let broken = r#"{"mcpServers":{"other":{"command":"x"},}}"#;
         std::fs::write(&path, broken).unwrap();
-        let err = cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap_err();
+        let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap_err();
         assert!(err.to_string().contains("not valid JSON"), "got: {err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 
         for unreadable in ["[1, 2]", r#"{"mcpServers": null}"#] {
             std::fs::write(&path, unreadable).unwrap();
-            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap_err();
+            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap_err();
             assert!(err.to_string().contains("JSON object"), "got: {err}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
         }
@@ -2434,7 +2461,7 @@ mod tests {
         let mine =
             r#"{"mcpServers":{"ripsem":{"command":"ripsem","args":["mcp","--path","/repo"]}}}"#;
         std::fs::write(&path, mine).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
     }
 
@@ -2445,7 +2472,7 @@ mod tests {
         for entry in ["5", "null", r#""ripsem""#] {
             let text = format!(r#"{{"mcpServers":{{"ripsem":{entry}}}}}"#);
             std::fs::write(&path, &text).unwrap();
-            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap_err();
+            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap_err();
             assert!(
                 err.to_string().contains("mcpServers.ripsem in"),
                 "got: {err}"
@@ -2461,7 +2488,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let text = "[mcp_servers]\nripsem = 5\n";
         std::fs::write(&path, text).unwrap();
-        let err = cmd_install(dir.path(), InstallCmd::Codex).unwrap_err();
+        let err = cmd_install(dir.path(), InstallCmd::Codex, false).unwrap_err();
         assert!(
             err.to_string().contains("mcp_servers.ripsem in"),
             "got: {err}"
@@ -2474,8 +2501,8 @@ mod tests {
         let dir = crate::testutil::TempDir::new();
         let claude = dir.path().join("CLAUDE.md");
         std::fs::write(&claude, "# Project\n\nBuild with make.\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
 
         assert!(dir.path().join(".ripsem/config.toml").exists());
         let text = std::fs::read_to_string(&claude).unwrap();
@@ -2494,7 +2521,7 @@ mod tests {
             "# Project\n\nWe ran ripsem once to compare tools.\n",
         )
         .unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         assert!(mcp::INSTRUCTIONS.starts_with(NOTE_MARKER));
         let text = std::fs::read_to_string(&claude).unwrap();
         assert!(
@@ -2502,7 +2529,7 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.matches(NOTE_MARKER).count(), 1, "{text}");
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let again = std::fs::read_to_string(&claude).unwrap();
         assert_eq!(again, text);
     }
@@ -2514,7 +2541,7 @@ mod tests {
             ".vscode/mcp.json",
             "{\n  \"servers\": {\n    \"other\": { \"command\": \"x\" }\n  }\n}\n",
         );
-        cmd_install(dir.path(), InstallCmd::Vscode).unwrap();
+        cmd_install(dir.path(), InstallCmd::Vscode, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".vscode/mcp.json")).unwrap(),
         )
@@ -2535,7 +2562,7 @@ mod tests {
     fn install_gemini_keeps_the_other_settings() {
         let dir = crate::testutil::TempDir::new();
         dir.write(".gemini/settings.json", "{\n  \"theme\": \"Dracula\"\n}\n");
-        cmd_install(dir.path(), InstallCmd::Gemini).unwrap();
+        cmd_install(dir.path(), InstallCmd::Gemini, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".gemini/settings.json")).unwrap(),
         )
@@ -2553,7 +2580,7 @@ mod tests {
     fn install_opencode_keeps_the_other_settings() {
         let dir = crate::testutil::TempDir::new();
         dir.write("opencode.json", "{\n  \"model\": \"x/y\"\n}\n");
-        cmd_install(dir.path(), InstallCmd::OpenCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::OpenCode, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join("opencode.json")).unwrap(),
         )
@@ -2574,7 +2601,7 @@ mod tests {
             ".codex/config.toml",
             "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"x\"\n",
         );
-        cmd_install(dir.path(), InstallCmd::Codex).unwrap();
+        cmd_install(dir.path(), InstallCmd::Codex, false).unwrap();
         let doc: toml::Table = toml::from_str(
             &std::fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap(),
         )
@@ -2624,17 +2651,71 @@ mod tests {
         ];
         for target in targets {
             let dir = crate::testutil::TempDir::new();
-            cmd_install(dir.path(), target()).unwrap();
+            cmd_install(dir.path(), target(), false).unwrap();
             let first = tree(dir.path());
-            cmd_install(dir.path(), target()).unwrap();
+            cmd_install(dir.path(), target(), false).unwrap();
             assert_eq!(tree(dir.path()), first, "{:?}", first.keys());
         }
+    }
+
+    /// A dry run leaves a new directory with nothing in it, not even the
+    /// `.ripsem` config or the directories a server file would sit in.
+    #[test]
+    fn a_dry_run_install_writes_nothing_for_any_agent() {
+        let targets: [fn() -> InstallCmd; 7] = [
+            || InstallCmd::ClaudeCode,
+            || InstallCmd::Cursor,
+            || InstallCmd::Vscode,
+            || InstallCmd::Gemini,
+            || InstallCmd::OpenCode,
+            || InstallCmd::Codex,
+            || InstallCmd::Roo,
+        ];
+        for target in targets {
+            let dir = crate::testutil::TempDir::new();
+            cmd_install(dir.path(), target(), true).unwrap();
+            let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+    }
+
+    /// Nothing changes in a project that already has configs and notes, whether
+    /// they are plain JSON, JSON with comments, TOML or Markdown, and the real
+    /// install that follows is the one a dry run did not do.
+    #[test]
+    fn a_dry_run_install_changes_no_byte_of_an_existing_project() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(".mcp.json", "{\n  \"mcpServers\": {\"a\": {}}\n}\n");
+        dir.write("CLAUDE.md", "# Project\n");
+        dir.write(".vscode/mcp.json", "{\n  // mine\n  \"servers\": {},\n}\n");
+        dir.write(".codex/config.toml", "model = \"x\"\n");
+        let before = tree(dir.path());
+        for target in [
+            InstallCmd::ClaudeCode,
+            InstallCmd::Vscode,
+            InstallCmd::Codex,
+        ] {
+            cmd_install(dir.path(), target, true).unwrap();
+        }
+        assert_eq!(tree(dir.path()), before);
+
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        assert_ne!(tree(dir.path()), before);
+    }
+
+    #[test]
+    fn a_dry_run_install_still_refuses_a_config_it_cannot_edit() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(".mcp.json", "{ not json");
+        let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, true).unwrap_err();
+        assert!(err.to_string().contains("not valid JSON"), "{err}");
+        assert!(!dir.path().join(".ripsem").exists());
     }
 
     #[test]
     fn install_roo_writes_its_server_and_a_rule() {
         let dir = crate::testutil::TempDir::new();
-        cmd_install(dir.path(), InstallCmd::Roo).unwrap();
+        cmd_install(dir.path(), InstallCmd::Roo, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".roo/mcp.json")).unwrap(),
         )
@@ -2648,7 +2729,7 @@ mod tests {
     #[test]
     fn install_cursor_writes_an_always_applied_rule() {
         let dir = crate::testutil::TempDir::new();
-        cmd_install(dir.path(), InstallCmd::Cursor).unwrap();
+        cmd_install(dir.path(), InstallCmd::Cursor, false).unwrap();
         let rule = std::fs::read_to_string(dir.path().join(".cursor/rules/ripsem.mdc")).unwrap();
         assert!(rule.starts_with("---\ndescription: "), "{rule}");
         assert!(rule.contains("alwaysApply: true") && rule.contains("`search` tool"));
@@ -2663,7 +2744,7 @@ mod tests {
             "\u{feff}{\"mcpServers\":{\"other\":{\"command\":\"x\"}}}",
         )
         .unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(doc["mcpServers"]["other"]["command"], "x");
         assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem");
@@ -2679,7 +2760,7 @@ mod tests {
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         std::fs::write(&path, bytes).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(doc["mcpServers"]["other"]["command"], "x");
         assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem");
@@ -2696,7 +2777,7 @@ mod tests {
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         std::fs::write(&path, bytes).unwrap();
-        cmd_install(dir.path(), InstallCmd::Codex).unwrap();
+        cmd_install(dir.path(), InstallCmd::Codex, false).unwrap();
         let doc: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(doc["model"].as_str(), Some("gpt-5"));
         assert_eq!(
@@ -2715,7 +2796,7 @@ mod tests {
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         std::fs::write(&path, bytes).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let note = std::fs::read_to_string(&path).unwrap();
         assert!(note.starts_with("# Notes\n"), "{note}");
         assert!(note.contains("## Code search"), "{note}");
@@ -2725,7 +2806,7 @@ mod tests {
     fn install_fills_an_empty_config() {
         let dir = crate::testutil::TempDir::new();
         std::fs::write(dir.path().join(".mcp.json"), "\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(dir.path().join(".mcp.json")).unwrap();
         assert!(text.ends_with("}\n"), "{text:?}");
         let doc: Value = serde_json::from_str(&text).unwrap();
@@ -2740,7 +2821,7 @@ mod tests {
             r#"{"mcpServers":{"other":{"command":"x"}}}"#,
         )
         .unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let doc: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join(".mcp.json")).unwrap())
                 .unwrap();
@@ -2763,7 +2844,7 @@ mod tests {
             "}\n",
         );
         std::fs::write(&path, before).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         for kept in [
             "    \"version\": 2,\n    \"mcpServers\": {\n",
@@ -2781,7 +2862,7 @@ mod tests {
         assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem");
 
         std::fs::write(&path, "{\"b\":1,\"a\":[2]}").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("{\"b\":1,\"a\":[2],"), "{text}");
         let doc: Value = serde_json::from_str(&text).unwrap();
@@ -2793,7 +2874,7 @@ mod tests {
         let dir = crate::testutil::TempDir::new();
         let note = dir.path().join("CLAUDE.md");
         std::fs::write(&note, "# Notes\r\nexisting line\r\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(&note).unwrap();
         assert!(text.contains("## Code search"), "{text:?}");
         assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
@@ -2801,7 +2882,7 @@ mod tests {
         let config = dir.path().join(".codex/config.toml");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
         std::fs::write(&config, "model = \"x\"\r\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::Codex).unwrap();
+        cmd_install(dir.path(), InstallCmd::Codex, false).unwrap();
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.contains("[mcp_servers.ripsem]"), "{text:?}");
         assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
@@ -2821,7 +2902,7 @@ mod tests {
             "\u{feff}{\"mcpServers\": {\"a\": 1}}",
         ] {
             std::fs::write(&path, before).unwrap();
-            cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+            cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             let doc: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
             assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem", "{text}");

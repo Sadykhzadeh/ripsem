@@ -3826,3 +3826,21 @@ fn install_refuses_a_config_it_cannot_place_an_entry_in() {
         );
     }
 }
+
+#[test]
+fn install_dry_run_says_what_it_would_write_in_either_flag_position() {
+    for args in [
+        ["install", "--dry-run", "claude-code"],
+        ["install", "claude-code", "--dry-run"],
+    ] {
+        let dir = TempDir::new();
+        let out = ripsem(&dir.path, &args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let said = stdout(&out);
+        assert!(said.contains("would write"), "{said}");
+        assert!(said.contains("would add ripsem to"), "{said}");
+        assert!(said.contains("would add a note"), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+        assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 0);
+    }
+}
