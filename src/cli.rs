@@ -379,6 +379,12 @@ pub struct SymbolOpts {
     /// `search -q`. Cannot be combined with `--json`.
     #[arg(short = 'q', long, conflicts_with = "json")]
     quiet: bool,
+    /// One `path:line:column:text` line per declaration, as `search --vimgrep`
+    /// prints a hit: column is 1, and text is the declaration's kind and name.
+    /// Vim loads it with `:cexpr system('ripsem symbol --vimgrep refresh')`.
+    /// Cannot be combined with `--json` or `-q`.
+    #[arg(long, conflicts_with_all = ["json", "quiet"])]
+    vimgrep: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -1318,6 +1324,17 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
             .map(|(path, d)| definition_row(path, d))
             .collect();
         out!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if opts.vimgrep {
+        for (path, d) in &found {
+            out!(
+                "{}:{}:1:{}",
+                printable(path),
+                d.start_line,
+                printable(&d.symbol.label())
+            );
+        }
         return Ok(());
     }
     if found.is_empty() {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem symbol --vimgrep` prints each declaration as `path:line:column:text`,
+  as `search --vimgrep` does for a hit, so an editor can load the definitions of
+  a name into its quickfix list.
 - `ripsem symbol -q` prints nothing and exits 0 when a declaration is found and
   1 when none is, as `search -q` does for a hit.
 - The MCP `find_similar` tool takes `within`, a directory to keep the results

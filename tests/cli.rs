@@ -1488,6 +1488,39 @@ fn symbol_quiet_exits_by_whether_a_declaration_is_found() {
     assert_eq!(with_json.status.code(), Some(2));
 }
 
+/// `symbol --vimgrep` prints one `path:line:column:text` line per declaration,
+/// as `search --vimgrep` does for a hit, for an editor to load into a quickfix
+/// list and jump to a definition.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_vimgrep_prints_one_line_per_declaration_for_an_editor() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {\n    id: u32,\n}\n\nimpl Session {\n    fn refresh(&mut self) {\n        self.id += 1;\n    }\n}\n",
+    );
+    dir.write("src/cache.rs", "fn refresh() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let found = ripsem(&dir.path, &["symbol", "refresh", "--vimgrep"]);
+    assert!(found.status.success(), "{}", stderr(&found));
+    assert_eq!(
+        stdout(&found),
+        "src/auth.rs:6:1:fn Session::refresh\nsrc/cache.rs:1:1:fn refresh\n"
+    );
+
+    let none = ripsem(&dir.path, &["symbol", "missing", "--vimgrep"]);
+    assert!(none.status.success(), "{}", stderr(&none));
+    assert_eq!(stdout(&none), "");
+
+    for other in ["--json", "-q"] {
+        let refused = ripsem(&dir.path, &["symbol", "refresh", "--vimgrep", other]);
+        assert_eq!(refused.status.code(), Some(2), "{other}");
+    }
+}
+
 /// A declaration inside a module is named after it, and a name that is the end
 /// of that one finds it.
 #[cfg(feature = "treesitter")]
