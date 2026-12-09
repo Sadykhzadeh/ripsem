@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `find_similar` tool takes `within`, a directory to keep the results
+  under, as `ripsem similar --in` does. It is not called `path`, which names
+  the place to look from.
 - The MCP `find_callers` tool takes `path` as a list of directories as well as
   one string, as `ripsem callers` takes several paths. A list that holds the
   whole repository (`.`) restricts nothing, as on the command line.

@@ -600,7 +600,8 @@ what is expected, so the agent can correct the call.
 The `find_similar` tool is `ripsem similar` for the agent: a `path`, and
 optionally `line` and `end_line` (the whole file when `line` is absent), returns
 the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
-`glob`, `regex` and `since` as `search` takes them. Its errors are the CLI's
+`glob`, `regex` and `since` as `search` takes them, and `within`, a directory
+to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
 messages, such as a file that is not in the index or a line past its end.
 
 The `outline` tool is `ripsem outline` for MCP clients: a `path` to one file

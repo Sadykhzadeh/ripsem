@@ -502,6 +502,10 @@ fn similar_schema() -> Value {
             "type": "integer",
             "minimum": 1,
             "description": "Last line of that place, inclusive, with `line`. Default: the same as `line`."
+        },
+        "within": {
+            "type": "string",
+            "description": "Optional subdirectory (relative to the repo) to limit the results to, e.g. 'src/embed'."
         }
     });
     for key in [
@@ -999,10 +1003,11 @@ struct Similar {
     scope: Option<Scope>,
 }
 
-const SIMILAR_ARGUMENTS: [&str; 10] = [
+const SIMILAR_ARGUMENTS: [&str; 11] = [
     "path",
     "line",
     "end_line",
+    "within",
     "lang",
     "glob",
     "regex",
@@ -1021,7 +1026,7 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         .find(|k| !SIMILAR_ARGUMENTS.contains(&k.as_str()))
     {
         bail!(
-            "unknown argument '{name}'; the arguments are path, line, end_line, lang, glob, regex, limit, offset, min_score and since"
+            "unknown argument '{name}'; the arguments are path, line, end_line, within, lang, glob, regex, limit, offset, min_score and since"
         );
     }
     let given = |name: &str| args.get(name).filter(|v| !v.is_null());
@@ -1052,10 +1057,15 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
             Some(crate::cli::line_range(&raw, first, last)?)
         }
     };
+    let within = match given("within") {
+        None => None,
+        Some(Value::String(dir)) => scope_prefix(dir, root)?,
+        Some(other) => bail!("'within' must be a string, not {other}"),
+    };
     let filters = filters(&given)?;
     let scope = scope_of(
         root,
-        None,
+        within.as_deref(),
         &filters.langs,
         &filters.globs,
         filters.since.as_deref(),

@@ -422,6 +422,74 @@ fn find_similar_reports_the_copy_of_a_place_over_stdio() {
     );
 }
 
+/// `similar --in DIR` keeps the hits under a directory, and so does the
+/// `within` argument of `find_similar`, whose `path` names the place to look
+/// from and so cannot name the directory too.
+#[test]
+fn find_similar_takes_within_as_similar_takes_in() {
+    let dir = repository_with_a_copied_check();
+    dir.write(
+        "lib/signup.rs",
+        "fn signup(user: &str, pass: &str) -> bool {\n    verify_password(user, pass)\n}\n",
+    );
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let on_the_command_line = |within: &str| {
+        stdout(&ripsem(
+            &dir.path,
+            &["similar", "src/login.rs", "--in", within, "-l"],
+        ))
+    };
+    assert_eq!(on_the_command_line("lib"), "lib/signup.rs\n");
+    assert_eq!(on_the_command_line("src"), "src/signup.rs\n");
+
+    let call = |id: u32, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"find_similar","arguments":{{"path":"src/login.rs"{arguments}}}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, r#","within":"lib""#),
+        call(2, r#","within":"src""#),
+        call(3, r#","within":".""#),
+        call(4, r#","within":3"#),
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/list"}"#.to_string(),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    let responses = mcp_over_stdio(&dir.path, &messages);
+    let paths = |i: usize| -> Vec<String> {
+        let result = &responses[i]["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let mut paths: Vec<String> = result["structuredContent"]["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["path"].as_str().unwrap().to_string())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+    assert_eq!(paths(0), ["lib/signup.rs"]);
+    assert_eq!(paths(1), ["src/signup.rs"]);
+    assert_eq!(paths(2), ["lib/signup.rs", "src/signup.rs"]);
+    assert_eq!(responses[3]["result"]["isError"], true);
+    assert!(
+        tool_text(&responses[3]).contains("'within' must be a string"),
+        "{}",
+        tool_text(&responses[3])
+    );
+    let tool = responses[4]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "find_similar")
+        .unwrap();
+    assert_eq!(
+        tool["inputSchema"]["properties"]["within"]["type"],
+        "string"
+    );
+}
+
 /// Errors come back as tool errors in the CLI's own words, so an agent can
 /// correct the call.
 #[test]
