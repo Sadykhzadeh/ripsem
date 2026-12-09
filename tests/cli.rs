@@ -422,6 +422,105 @@ fn find_similar_reports_the_copy_of_a_place_over_stdio() {
     );
 }
 
+/// `--in` may be given again: a hit counts under any of the directories, in
+/// `search`, `similar` and `symbol`, and so does a list in the MCP `path`
+/// of `search` and `symbol` and `within` of `find_similar`. One `--in` is as before.
+#[cfg(feature = "treesitter")]
+#[test]
+fn in_can_be_repeated_and_the_mcp_fields_take_a_list() {
+    let dir = TempDir::new();
+    for d in ["a", "b", "c"] {
+        dir.write(
+            &format!("{d}/x.rs"),
+            "fn shared(user: &str) -> bool {
+    verify_password(user)
+}
+",
+        );
+    }
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let files = |args: &[&str]| {
+        let out = ripsem(&dir.path, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let mut files: Vec<String> = stdout(&out).lines().map(str::to_string).collect();
+        files.sort();
+        files
+    };
+    for command in [
+        &["search", "verify_password", "-l"][..],
+        &["symbol", "shared", "-l"][..],
+        &["similar", "c/x.rs", "-l"][..],
+    ] {
+        let with = |ins: &[&str]| {
+            let mut args = command.to_vec();
+            for i in ins {
+                args.extend(["--in", i]);
+            }
+            files(&args)
+        };
+        let one = with(&["a"]);
+        assert_eq!(one, ["a/x.rs"], "{command:?}");
+        let two = with(&["a", "b"]);
+        assert_eq!(two, ["a/x.rs", "b/x.rs"], "{command:?}");
+        assert_eq!(with(&["a", "."]).len(), with(&[]).len(), "{command:?}");
+    }
+
+    let call = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        )
+    };
+    let messages = [
+        call(
+            1,
+            "search",
+            r#"{"query":"verify_password","path":["a","b"]}"#,
+        ),
+        call(2, "search", r#"{"query":"verify_password","path":"a"}"#),
+        call(3, "symbol", r#"{"name":"shared","path":["b","c"]}"#),
+        call(4, "find_similar", r#"{"path":"c/x.rs","within":["a","b"]}"#),
+        call(5, "search", r#"{"query":"verify_password","path":["a",3]}"#),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    // A request that arrives while the server makes its first pass over the
+    // tree is told to try again.
+    let mut server = McpServer::start(&dir.path);
+    let responses: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|message| {
+            for _ in 0..200 {
+                let response = server.request(message);
+                if !tool_text(&response).contains("being built") {
+                    return response;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("the index was never ready");
+        })
+        .collect();
+    let paths = |i: usize, key: &str| -> Vec<String> {
+        let result = &responses[i]["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let mut paths: Vec<String> = result["structuredContent"][key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["path"].as_str().unwrap().to_string())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+    assert_eq!(paths(0, "hits"), ["a/x.rs", "b/x.rs"]);
+    assert_eq!(paths(1, "hits"), ["a/x.rs"]);
+    assert_eq!(paths(2, "declarations"), ["b/x.rs", "c/x.rs"]);
+    assert_eq!(paths(3, "hits"), ["a/x.rs", "b/x.rs"]);
+    assert_eq!(responses[4]["result"]["isError"], true);
+    assert!(tool_text(&responses[4]).contains("'path' must hold strings"));
+}
+
 /// `similar --in DIR` keeps the hits under a directory, and so does the
 /// `within` argument of `find_similar`, whose `path` names the place to look
 /// from and so cannot name the directory too.
@@ -474,7 +573,7 @@ fn find_similar_takes_within_as_similar_takes_in() {
     assert_eq!(paths(2), ["lib/signup.rs", "src/signup.rs"]);
     assert_eq!(responses[3]["result"]["isError"], true);
     assert!(
-        tool_text(&responses[3]).contains("'within' must be a string"),
+        tool_text(&responses[3]).contains("'within' must be a string or an array of strings"),
         "{}",
         tool_text(&responses[3])
     );
@@ -486,7 +585,7 @@ fn find_similar_takes_within_as_similar_takes_in() {
         .unwrap();
     assert_eq!(
         tool["inputSchema"]["properties"]["within"]["type"],
-        "string"
+        json!(["string", "array"])
     );
 }
 

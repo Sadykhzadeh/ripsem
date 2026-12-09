@@ -263,9 +263,9 @@ pub struct SearchOpts {
     /// Limit results to a subdirectory, e.g. `--in src/embed`. A relative
     /// path starts from the current directory, as in the shell, so `.`
     /// is the directory you are in; a path outside the repository is an
-    /// error.
+    /// error. Repeat the flag for several: a hit counts under any of them.
     #[arg(long = "in", value_name = "PREFIX")]
-    within: Option<String>,
+    within: Vec<String>,
     /// Keep only hits in files of this language, by name or extension:
     /// `--lang rust`, `--lang py`, `--lang toml`. Repeat the flag or
     /// separate values with commas for several. A leading `!` leaves a
@@ -357,8 +357,9 @@ pub struct SearchOpts {
 #[derive(clap::Args)]
 pub struct SymbolOpts {
     /// Limit the declarations to a subdirectory, as `search --in` does.
+    /// Repeat the flag for several.
     #[arg(long = "in", value_name = "PREFIX")]
-    within: Option<String>,
+    within: Vec<String>,
     /// Keep only declarations in files of this language, as `search --lang`
     /// does. A leading `!` leaves a language out.
     #[arg(short = 't', long, alias = "type", value_name = "LANG")]
@@ -1316,7 +1317,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
     let config = load_config(root)?;
     let scope = scope_from(
         &config,
-        opts.within.as_deref(),
+        &opts.within,
         &opts.lang,
         &opts.glob,
         opts.since.as_deref(),
@@ -1500,7 +1501,7 @@ pub(crate) fn line_range(raw: &str, first: usize, last: usize) -> Result<(usize,
 fn scope_for(config: &Config, opts: &SearchOpts) -> Result<Option<Scope>> {
     scope_from(
         config,
-        opts.within.as_deref(),
+        &opts.within,
         &opts.lang,
         &opts.glob,
         opts.since.as_deref(),
@@ -1509,17 +1510,18 @@ fn scope_for(config: &Config, opts: &SearchOpts) -> Result<Option<Scope>> {
 
 fn scope_from(
     config: &Config,
-    within: Option<&str>,
+    within: &[String],
     lang: &[String],
     glob: &[String],
     since: Option<&str>,
 ) -> Result<Option<Scope>> {
     // Same normalisation as the MCP `search` tool.
-    let prefix = match within {
-        Some(raw) => mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?,
-        None => None,
-    };
-    let scope = Scope::new(prefix.as_deref(), lang, glob)?;
+    let resolved: Vec<String> = within
+        .iter()
+        .map(|raw| from_here(raw, &config.root))
+        .collect();
+    let prefixes = mcp::scope_prefixes(&resolved, &config.root)?;
+    let scope = Scope::within(&prefixes, lang, glob)?;
     match since {
         Some(rev) => Scope::since_rev(scope, &config.root, rev),
         None => Ok(scope),

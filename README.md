@@ -256,7 +256,8 @@ more results below this; pass --offset 2 to see them
 - `--in <subdir>` limits results to a subdirectory. A relative path starts
   from the current directory, as in the shell: in `src`, `--in auth` means
   `src/auth` and `--in .` means `src`. An absolute path into the repository
-  works too.
+  works too. Repeat the flag for several directories: a hit counts under any of
+  them, and `--in .` among them means the whole repository.
 - `-t, --lang <LANG>` (also `--type`) keeps only hits in files of that language,
   by name or by extension: `--lang rust`, `-t py`, `--lang toml`. Repeat the flag
   or separate values with commas for several: `--lang rust,toml`. A leading `!`
@@ -588,7 +589,7 @@ learns that `search` exists, and when to use it, from the instructions and the
 note in `CLAUDE.md`.
 
 `ripsem mcp` speaks MCP over stdio and exposes a `search` tool: a `query`, and
-optionally a `path` to stay inside, a `lang` and a `glob` (each one string or a
+optionally a `path` to stay inside (one directory or a list), a `lang` and a `glob` (each one string or a
 list, as `--lang` and `--glob`), a `regex` (only hits whose code matches it, as
 `--regex`; an invalid pattern is a tool error), a `limit` (default 5, at most
 50), an `offset` (default 0) to skip results and read the next page, and a
@@ -606,7 +607,7 @@ The `find_similar` tool is `ripsem similar` for the agent: a `path`, and
 optionally `line` and `end_line` (the whole file when `line` is absent), returns
 the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
 `glob`, `regex` and `since` as `search` takes them, and `within`, a directory
-to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
+or a list of them to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
 messages, such as a file that is not in the index or a line past its end.
 
 The `outline` tool is `ripsem outline` for MCP clients: a `path` to one file
@@ -619,7 +620,7 @@ revision 2025-06-18 and later.
 The `symbol` tool is `ripsem symbol` for MCP clients: a `name`, whole or its
 last part, returns the file and line range of each declaration with that name,
 as text and as `declarations` in the structured content, where each row also has
-its `path`. It takes `path`, `lang`, `glob` and `since` as `search` does, to
+its `path`. It takes `path` (one directory or a list), `lang`, `glob` and `since` as `search` does, to
 narrow the answer.
 
 The `index_status` tool, which takes no arguments, returns what `ripsem status --json` prints (as structured content too, for revision 2025-06-18 and later)

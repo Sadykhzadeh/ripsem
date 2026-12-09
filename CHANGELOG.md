@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--in` can be given more than once in `search`, `similar` and `symbol`: a hit
+  counts when it lies under any of the directories. The MCP `path` of `search`
+  and `symbol` and the `within` of `find_similar` take a list as well as a
+  string, as `find_callers` `path` does. One directory behaves as before.
 - `ripsem symbol -l` lists each file that declares a name once, and `-0` ends
   each path with a NUL byte for `xargs -0`, as `search -l -0` does.
 - `ripsem symbol --vimgrep` prints each declaration as `path:line:column:text`,
