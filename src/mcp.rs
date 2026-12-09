@@ -787,8 +787,9 @@ fn callers_schema() -> Value {
             "description": "The function or method to find the calls of, such as 'load'. A qualifier narrows it: 'Index::load' or 'module.load'. Matched by name, not by type."
         },
         "path": {
-            "type": "string",
-            "description": "Optional subdirectory (relative to the repo) to limit the search to, e.g. 'src/embed'."
+            "type": ["string", "array"],
+            "items": { "type": "string" },
+            "description": "Optional subdirectories (relative to the repo) to limit the search to, e.g. 'src/embed' or ['src/embed', 'src/index']."
         }
     });
     for key in ["lang", "glob", "limit", "offset", "since"] {
@@ -898,10 +899,14 @@ fn parse_callers(
         Some(other) => bail!("'name' must be a string, not {other}"),
     };
     let query = crate::callers::Query::parse(raw)?;
-    let prefix = match given("path") {
-        None => None,
-        Some(Value::String(p)) => scope_prefix(p, root)?,
-        Some(other) => bail!("'path' must be a string, not {other}"),
+    let prefixes: Vec<Option<String>> = strings("path", given("path"))?
+        .iter()
+        .map(|p| scope_prefix(p, root))
+        .collect::<Result<_>>()?;
+    // A path that is the whole repository (`.`) is no restriction at all.
+    let prefixes: Vec<String> = match prefixes.iter().all(Option::is_some) {
+        true => prefixes.into_iter().flatten().collect(),
+        false => Vec::new(),
     };
     let filters = filters(&given)?;
     let scope = scope_of(
@@ -911,7 +916,7 @@ fn parse_callers(
         &filters.globs,
         filters.since.as_deref(),
     )?;
-    Ok((query, filters, prefix.into_iter().collect(), scope))
+    Ok((query, filters, prefixes, scope))
 }
 
 /// What one page of call sites answers: a line per call, where the next page

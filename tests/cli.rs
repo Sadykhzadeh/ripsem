@@ -3768,6 +3768,82 @@ fn find_callers_returns_the_calls_over_stdio() {
     );
 }
 
+/// `callers load app web` takes several paths, and so does the MCP `path`
+/// argument of `find_callers`, as a list; a lone string works as before, and a
+/// list that holds the whole repository restricts nothing, as on the command line.
+#[test]
+#[cfg(feature = "treesitter")]
+fn find_callers_takes_a_list_of_paths_as_the_command_line_does() {
+    let dir = repository_with_calls();
+    let call = |id: u32, path: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"find_callers","arguments":{{"name":"load","path":{path}}}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, r#"["app","web"]"#),
+        call(2, r#""src""#),
+        call(3, r#"["app","."]"#),
+        call(4, r#"[]"#),
+        call(5, r#"["app",7]"#),
+        call(6, r#"{"a":1}"#),
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#.to_string(),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    let responses = mcp_over_stdio(&dir.path, &messages);
+    let files = |i: usize| -> Vec<String> {
+        let result = &responses[i]["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let mut files: Vec<String> = result["structuredContent"]["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["path"].as_str().unwrap().to_string())
+            .collect();
+        files.dedup();
+        files
+    };
+    let on_the_command_line = stdout(&ripsem(&dir.path, &["callers", "load", "app", "web", "-l"]));
+    assert_eq!(
+        on_the_command_line.lines().collect::<Vec<_>>(),
+        ["app/handlers.py", "web/app.js"]
+    );
+    assert_eq!(files(0), ["app/handlers.py", "web/app.js"]);
+    assert_eq!(files(1), ["src/main.rs", "src/store.rs"]);
+    let everywhere = [
+        "app/handlers.py",
+        "src/main.rs",
+        "src/store.rs",
+        "web/app.js",
+    ];
+    assert_eq!(files(2), everywhere);
+    assert_eq!(files(3), everywhere);
+
+    let text = |i: usize| {
+        responses[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(responses[4]["result"]["isError"], true);
+    assert!(text(4).contains("'path' must hold strings"), "{}", text(4));
+    assert_eq!(responses[5]["result"]["isError"], true);
+    assert!(
+        text(5).contains("'path' must be a string or an array of strings"),
+        "{}",
+        text(5)
+    );
+    let tool = responses[6]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "find_callers")
+        .unwrap();
+    let path = &tool["inputSchema"]["properties"]["path"];
+    assert_eq!(path["type"], json!(["string", "array"]), "{path}");
+    assert_eq!(path["items"], json!({ "type": "string" }), "{path}");
+}
+
 #[test]
 #[cfg(feature = "treesitter")]
 fn callers_refuses_a_name_that_is_not_one_and_the_score_options() {

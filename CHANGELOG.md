@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `find_callers` tool takes `path` as a list of directories as well as
+  one string, as `ripsem callers` takes several paths. A list that holds the
+  whole repository (`.`) restricts nothing, as on the command line.
 - `ripsem callers` and `find_callers` read Bash: a command run by its name is a
   call, in a pipeline, in a `$(...)` substitution and inside a function. A name
   in a string, a comment or a heredoc is no call, and neither is a command
