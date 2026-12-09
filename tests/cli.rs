@@ -3640,6 +3640,74 @@ fn callers_narrows_to_the_qualifier_a_call_was_written_with() {
     assert_eq!(other.status.code(), Some(1));
 }
 
+/// `callers --since` and the MCP `since` argument of `find_callers` keep the
+/// calls in the files that differ from the revision, as `search` does, and a
+/// revision the repository does not have is an error either way.
+#[test]
+#[cfg(feature = "treesitter")]
+fn callers_take_since_on_the_command_line_and_over_mcp() {
+    let dir = repository_with_calls();
+    commit_all(&dir);
+    dir.write(
+        "src/store.rs",
+        "pub fn load(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+\n         pub fn save(path: &str, text: &str) {
+    let _ = load(path);
+    let _ = text;
+}
+",
+    );
+
+    let files = stdout(&ripsem(
+        &dir.path,
+        &["callers", "load", "--since", "HEAD", "-l"],
+    ));
+    assert_eq!(
+        files,
+        "src/store.rs
+"
+    );
+    let unknown = ripsem(&dir.path, &["callers", "load", "--since", "no-such-rev"]);
+    assert!(!unknown.status.success());
+
+    let responses = mcp_over_stdio(
+        &dir.path,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","since":"HEAD"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","since":"no-such-rev"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","since":7}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
+        ],
+    );
+    let result = &responses[0]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let calls = result["structuredContent"]["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{result}");
+    assert_eq!(calls[0]["path"], "src/store.rs");
+    let text = |i: usize| {
+        responses[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(responses[1]["result"]["isError"], true);
+    assert!(
+        text(1).contains("unknown revision 'no-such-rev'"),
+        "{}",
+        text(1)
+    );
+    assert!(text(2).contains("'since' must be a string"), "{}", text(2));
+    let tool = responses[3]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "find_callers")
+        .unwrap();
+    assert!(tool["inputSchema"]["properties"]["since"].is_object());
+}
+
 /// `find_callers` answers over stdio with the calls as structured content, and
 /// its errors are tool errors in the CLI's words; a score option is unknown.
 #[test]
@@ -3825,4 +3893,53 @@ fn install_refuses_a_config_it_cannot_place_an_entry_in() {
             bad
         );
     }
+}
+
+#[test]
+fn install_dry_run_says_what_it_would_write_in_either_flag_position() {
+    for args in [
+        ["install", "--dry-run", "claude-code"],
+        ["install", "claude-code", "--dry-run"],
+    ] {
+        let dir = TempDir::new();
+        let out = ripsem(&dir.path, &args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let said = stdout(&out);
+        assert!(said.contains("would write"), "{said}");
+        assert!(said.contains("would add ripsem to"), "{said}");
+        assert!(said.contains("would add a note"), "{said}");
+        assert!(!said.contains("restart"), "{said}");
+        assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn uninstall_takes_out_what_install_put_in_and_says_so() {
+    let dir = TempDir::new();
+    dir.write("CLAUDE.md", "# Project\n");
+    assert!(
+        ripsem(&dir.path, &["install", "claude-code"])
+            .status
+            .success()
+    );
+
+    let planned = ripsem(&dir.path, &["uninstall", "claude-code", "--dry-run"]);
+    assert!(planned.status.success(), "{}", stderr(&planned));
+    let said = stdout(&planned);
+    assert!(said.contains("would remove ripsem from"), "{said}");
+    assert!(said.contains("would delete"), "{said}");
+    assert!(dir.path.join(".mcp.json").exists());
+
+    let done = ripsem(&dir.path, &["uninstall", "claude-code"]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(stdout(&done).contains("removed ripsem from"));
+    assert!(!dir.path.join(".mcp.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path.join("CLAUDE.md")).unwrap(),
+        "# Project\n"
+    );
+
+    let again = ripsem(&dir.path, &["uninstall", "claude-code"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert!(stdout(&again).contains("nothing to remove"));
 }

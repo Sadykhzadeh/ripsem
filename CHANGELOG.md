@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The MCP `find_callers` tool takes `since`, as `search`, `find_similar` and
+  `symbol` do and as `ripsem callers --since` already did: only the calls in
+  files that differ from a git revision.
+- `ripsem uninstall <agent>` removes the server entry and the note that `install`
+  added, and nothing else: other servers, comments and the layout of the file
+  stay as they were, and a file or directory that `install` created and that
+  holds nothing else is deleted. It takes `--dry-run`, like `install`.
+- `ripsem install --dry-run` says which files it would add the server entry and
+  the note to, and writes nothing, not even `.ripsem/config.toml`.
 - `multilingual-e5-small` embeds code as `passage: …` and `nomic-embed-text-v1.5`
   embeds queries as `search_query: …` and code as `search_document: …`, the
   markers both models were trained with. Before, e5 saw its marker on the query

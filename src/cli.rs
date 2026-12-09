@@ -210,8 +210,23 @@ pub enum Command {
     /// Wire ripsem into a coding agent.
     #[command(after_long_help = "Examples:
   ripsem install claude-code
-  ripsem install opencode")]
+  ripsem install opencode
+  ripsem install cursor --dry-run   show what would be written, write nothing")]
     Install {
+        /// Say what would be written and write nothing.
+        #[arg(long, global = true)]
+        dry_run: bool,
+        #[command(subcommand)]
+        target: InstallCmd,
+    },
+    /// Take ripsem out of a coding agent's config, as `install` put it in.
+    #[command(after_long_help = "Examples:
+  ripsem uninstall claude-code
+  ripsem uninstall cursor --dry-run   show what would be removed, change nothing")]
+    Uninstall {
+        /// Say what would be removed and change nothing.
+        #[arg(long, global = true)]
+        dry_run: bool,
         #[command(subcommand)]
         target: InstallCmd,
     },
@@ -436,20 +451,20 @@ pub enum ModelCmd {
 
 #[derive(Subcommand)]
 pub enum InstallCmd {
-    /// Add ripsem to .mcp.json for Claude Code.
+    /// Claude Code: `.mcp.json` and a note in `CLAUDE.md`.
     ClaudeCode,
-    /// Add ripsem to .cursor/mcp.json for Cursor.
+    /// Cursor: `.cursor/mcp.json` and a rule in `.cursor/rules`.
     Cursor,
-    /// Add ripsem to .vscode/mcp.json for GitHub Copilot in VS Code.
+    /// GitHub Copilot in VS Code: `.vscode/mcp.json` and `.github/copilot-instructions.md`.
     Vscode,
-    /// Add ripsem to .gemini/settings.json for Gemini CLI.
+    /// Gemini CLI: `.gemini/settings.json` and a note in `GEMINI.md`.
     Gemini,
-    /// Add ripsem to opencode.json for OpenCode.
+    /// OpenCode: `opencode.json` and a note in `AGENTS.md`.
     #[command(name = "opencode", alias = "open-code")]
     OpenCode,
-    /// Add ripsem to .codex/config.toml for Codex CLI.
+    /// Codex CLI: `.codex/config.toml` and a note in `AGENTS.md`.
     Codex,
-    /// Add ripsem to .roo/mcp.json for Roo Code.
+    /// Roo Code: `.roo/mcp.json` and a rule in `.roo/rules`.
     Roo,
 }
 
@@ -493,7 +508,8 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Status { json, verify } => cmd_status(&root, json, verify),
         Command::Mcp => mcp::serve(load_config(&root)?, cli.path.is_some()),
         Command::Model { action } => cmd_model(&root, action),
-        Command::Install { target } => cmd_install(&root, target),
+        Command::Install { target, dry_run } => cmd_install(&root, target, dry_run),
+        Command::Uninstall { target, dry_run } => cmd_uninstall(&root, target, dry_run),
         Command::Completions { shell } => {
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "ripsem", &mut script);
@@ -1691,14 +1707,8 @@ fn index_is_current(config: &Config) -> bool {
             .is_ok_and(|index| index.built_for(config.backend, &config.model))
 }
 
-/// Writes the config as `init` does, because a `.ripsem` directory is what lets
-/// the server keep the index current, then the server entry and the note.
-fn cmd_install(root: &Path, target: InstallCmd) -> Result<()> {
-    let config = Config::load(root)?;
-    if !config.config_path().exists() {
-        config.save()?;
-    }
-    let name = match target {
+fn agent_name(target: &InstallCmd) -> &'static str {
+    match target {
         InstallCmd::ClaudeCode => "Claude Code",
         InstallCmd::Cursor => "Cursor",
         InstallCmd::Vscode => "VS Code",
@@ -1706,10 +1716,28 @@ fn cmd_install(root: &Path, target: InstallCmd) -> Result<()> {
         InstallCmd::OpenCode => "OpenCode",
         InstallCmd::Codex => "Codex CLI",
         InstallCmd::Roo => "Roo Code",
-    };
-    add_server(root, &target)?;
-    add_note(root, &target)?;
-    out!("restart {name} in this directory to pick it up");
+    }
+}
+
+/// Writes the config as `init` does, because a `.ripsem` directory is what lets
+/// the server keep the index current, then the server entry and the note.
+fn cmd_install(root: &Path, target: InstallCmd, dry_run: bool) -> Result<()> {
+    let config = Config::load(root)?;
+    if !config.config_path().exists() {
+        match dry_run {
+            true => out!("would write {}", show_path(&config.config_path())),
+            false => config.save()?,
+        }
+    }
+    add_server(root, &target, dry_run)?;
+    add_note(root, &target, dry_run)?;
+    match dry_run {
+        true => out!("dry run: nothing was written"),
+        false => out!(
+            "restart {} in this directory to pick it up",
+            agent_name(&target)
+        ),
+    }
     Ok(())
 }
 
@@ -1746,8 +1774,9 @@ fn check_inside_root(root: &Path, path: &Path) -> Result<()> {
 /// names ripsem in passing does not contain it.
 const NOTE_MARKER: &str = "This repository is indexed by ripsem.";
 
-fn add_note(root: &Path, target: &InstallCmd) -> Result<()> {
-    let (path, note) = match target {
+/// The file `install` adds its note to, and the note.
+fn note_for(root: &Path, target: &InstallCmd) -> (PathBuf, String) {
+    match target {
         InstallCmd::ClaudeCode => (
             root.join("CLAUDE.md"),
             format!("## Code search\n\n{}\n", mcp::INSTRUCTIONS),
@@ -1775,7 +1804,11 @@ fn add_note(root: &Path, target: &InstallCmd) -> Result<()> {
             root.join(".roo/rules/ripsem.md"),
             format!("## Code search\n\n{}\n", mcp::INSTRUCTIONS),
         ),
-    };
+    }
+}
+
+fn add_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
+    let (path, note) = note_for(root, target);
     check_inside_root(root, &path)?;
     let existing = match crate::config::read_config(&path) {
         Ok(text) => text,
@@ -1789,17 +1822,18 @@ fn add_note(root: &Path, target: &InstallCmd) -> Result<()> {
         );
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let newline = line_ending(&existing);
     let note = note.replace('\n', newline);
     let text = match existing.trim().is_empty() {
         true => note,
         false => format!("{}{}{note}", existing.trim_end(), newline.repeat(2)),
     };
-    replace_file(&path, &text)?;
-    out!("added a note on when to use it to {}", show_path(&path));
+    put(&path, &text, dry)?;
+    out!(
+        "{} a note on when to use it to {}",
+        added(dry),
+        show_path(&path)
+    );
     Ok(())
 }
 
@@ -1809,9 +1843,28 @@ fn line_ending(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
+/// Writes `text` to `path`, making the directories on the way, unless this is a
+/// dry run.
+fn put(path: &Path, text: &str, dry: bool) -> Result<()> {
+    if dry {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    replace_file(path, text)
+}
+
+fn added(dry: bool) -> &'static str {
+    match dry {
+        true => "would add",
+        false => "added",
+    }
+}
+
 /// Codex keeps its servers in TOML, so the table is appended as text and the
 /// rest of the file stays as it is.
-fn add_codex_server(path: &Path) -> Result<()> {
+fn add_codex_server(path: &Path, dry: bool) -> Result<()> {
     let text = match crate::config::read_config(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1857,13 +1910,15 @@ fn add_codex_server(path: &Path) -> Result<()> {
             show_path(path)
         );
     }
-    replace_file(path, &written)?;
-    out!("added ripsem to {}", show_path(path));
+    put(path, &written, dry)?;
+    out!("{} ripsem to {}", added(dry), show_path(path));
     Ok(())
 }
 
-fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
-    let (rel, key) = match target {
+/// The config file `install` adds the server to, under the root, and the key of
+/// the object that lists servers in it.
+fn server_file(target: &InstallCmd) -> (&'static str, &'static str) {
+    match target {
         InstallCmd::ClaudeCode => (".mcp.json", "mcpServers"),
         InstallCmd::Cursor => (".cursor/mcp.json", "mcpServers"),
         InstallCmd::Vscode => (".vscode/mcp.json", "servers"),
@@ -1871,14 +1926,15 @@ fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
         InstallCmd::OpenCode => ("opencode.json", "mcp"),
         InstallCmd::Codex => (".codex/config.toml", "mcp_servers"),
         InstallCmd::Roo => (".roo/mcp.json", "mcpServers"),
-    };
+    }
+}
+
+fn add_server(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
+    let (rel, key) = server_file(target);
     let path = root.join(rel);
     check_inside_root(root, &path)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     if let InstallCmd::Codex = target {
-        return add_codex_server(&path);
+        return add_codex_server(&path, dry);
     }
 
     // The file usually lists other servers. If it is not a readable JSON object
@@ -1898,7 +1954,7 @@ fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
             // VS Code and OpenCode read comments and trailing commas in these
             // files, so a file that has them is edited as text.
             Err(_) if matches!(target, InstallCmd::Vscode | InstallCmd::OpenCode) => {
-                return add_jsonc_server(&path, key, &server_entry(target), text);
+                return add_jsonc_server(&path, key, &server_entry(target), text, dry);
             }
             Err(e) => {
                 return Err(e).with_context(|| {
@@ -1948,8 +2004,8 @@ fn add_server(root: &Path, target: &InstallCmd) -> Result<()> {
             None => add_member(text, text.trim(), key, &json!({ "ripsem": entry })),
         }
     };
-    replace_file(&path, &written)?;
-    out!("added ripsem to {}", show_path(&path));
+    put(&path, &written, dry)?;
+    out!("{} ripsem to {}", added(dry), show_path(&path));
     Ok(())
 }
 
@@ -1984,7 +2040,7 @@ fn server_entry(target: &InstallCmd) -> Value {
 /// JSON with comments or trailing commas: the entry is spliced in with the
 /// file's own layout and the text is never rewritten. What the reader cannot
 /// place with certainty is refused.
-fn add_jsonc_server(path: &Path, key: &str, entry: &Value, text: &str) -> Result<()> {
+fn add_jsonc_server(path: &Path, key: &str, entry: &Value, text: &str, dry: bool) -> Result<()> {
     let fix =
         |what: &str| anyhow::anyhow!("{what} in {}; fix it and run this again", show_path(path));
     let root = jsonc::parse(text).ok_or_else(|| fix("the file is not valid JSON"))?;
@@ -2013,9 +2069,248 @@ fn add_jsonc_server(path: &Path, key: &str, entry: &Value, text: &str) -> Result
         }
         Some(_) => return Err(fix(&format!("{key} is not a JSON object"))),
     };
-    replace_file(path, &written)?;
-    out!("added ripsem to {}", show_path(path));
+    put(path, &written, dry)?;
+    out!("{} ripsem to {}", added(dry), show_path(path));
     Ok(())
+}
+
+/// Takes out what `install` added for an agent: the server entry and the note.
+/// The `.ripsem` directory stays, since the index and the config in it are of
+/// use without an agent.
+fn cmd_uninstall(root: &Path, target: InstallCmd, dry_run: bool) -> Result<()> {
+    remove_server(root, &target, dry_run)?;
+    remove_note(root, &target, dry_run)?;
+    match dry_run {
+        true => out!("dry run: nothing was written"),
+        false => out!(
+            "restart {} in this directory so it stops starting ripsem",
+            agent_name(&target)
+        ),
+    }
+    Ok(())
+}
+
+fn removed(dry: bool) -> &'static str {
+    match dry {
+        true => "would remove",
+        false => "removed",
+    }
+}
+
+/// Deletes a file that held nothing but what `install` added, and the
+/// directories that leaves empty on the way up to the root.
+fn discard(root: &Path, path: &Path, dry: bool) -> Result<()> {
+    out!(
+        "{} {}, which held nothing else",
+        if dry { "would delete" } else { "deleted" },
+        show_path(path)
+    );
+    if dry {
+        return Ok(());
+    }
+    std::fs::remove_file(path).with_context(|| format!("deleting {}", show_path(path)))?;
+    for dir in path.ancestors().skip(1).take_while(|dir| *dir != root) {
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// What is left of a file once ripsem is taken out of it.
+enum Edited {
+    Text(String),
+    /// Nothing else was in the file.
+    Empty,
+}
+
+fn is_hollow(text: &str, object: &jsonc::Object) -> bool {
+    object.members.is_empty() && text[object.open + 1..object.close].trim().is_empty()
+}
+
+/// `text` without the `ripsem` member of the object under `key`, which `install`
+/// added. An object that held only that is taken out too, and so is the file
+/// when that leaves it `{}`. Comments, other members and layout stay as they
+/// were. `None` when there is no such entry.
+fn without_server(text: &str, key: &str) -> Result<Option<Edited>, String> {
+    let root = jsonc::parse(text).ok_or("the file is not valid JSON")?;
+    let Some(member) = root.find(key)? else {
+        return Ok(None);
+    };
+    let jsonc::Node::Object(servers) = &member.value else {
+        return Err(format!("{key} is not a JSON object"));
+    };
+    let Some(text) = jsonc::remove(text, servers, "ripsem")? else {
+        return Ok(None);
+    };
+    let again = |text: &str| jsonc::parse(text).ok_or_else(|| "the result is not JSON".to_string());
+    let root = again(&text)?;
+    let hollow = match root.find(key)?.map(|m| &m.value) {
+        Some(jsonc::Node::Object(servers)) => is_hollow(&text, servers),
+        _ => false,
+    };
+    if !hollow {
+        return Ok(Some(Edited::Text(text)));
+    }
+    let text = jsonc::remove(&text, &root, key)?.unwrap_or(text);
+    let root = again(&text)?;
+    Ok(Some(match is_hollow(&text, &root) {
+        true => Edited::Empty,
+        false => Edited::Text(text),
+    }))
+}
+
+fn remove_server(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
+    let (rel, key) = server_file(target);
+    let path = root.join(rel);
+    check_inside_root(root, &path)?;
+    let text = match crate::config::read_config(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            out!("{} does not exist; nothing to remove", show_path(&path));
+            return Ok(());
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", show_path(&path))),
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    let edited = match target {
+        InstallCmd::Codex => without_codex_table(text),
+        _ => without_server(text, key),
+    }
+    .map_err(|what| anyhow::anyhow!("{what} in {}; fix it and run this again", show_path(&path)))?;
+    match edited {
+        None => out!("ripsem is not in {}; left as it is", show_path(&path)),
+        Some(Edited::Text(text)) => {
+            put(&path, &text, dry)?;
+            out!("{} ripsem from {}", removed(dry), show_path(&path));
+        }
+        Some(Edited::Empty) => {
+            out!("{} ripsem from {}", removed(dry), show_path(&path));
+            discard(root, &path, dry)?;
+        }
+    }
+    Ok(())
+}
+
+/// The part of a TOML header line that names the table, without the brackets,
+/// as its dotted segments; `None` for any other line.
+fn table_path(line: &str) -> Option<Vec<&str>> {
+    let line = line.trim();
+    let inner = line.strip_prefix('[')?;
+    let inner = inner.strip_prefix('[').unwrap_or(inner);
+    let inner = &inner[..inner.find(']')?];
+    Some(
+        inner
+            .split('.')
+            .map(|part| part.trim().trim_matches(['"', '\'']))
+            .collect(),
+    )
+}
+
+/// `text` without the `[mcp_servers.ripsem]` table `install` appended, and any
+/// table below it. Comments and blank lines that follow it belong to what comes
+/// next and stay. `None` when the file has no such table.
+fn without_codex_table(text: &str) -> Result<Option<Edited>, String> {
+    let has_entry = |text: &str| -> Result<bool, String> {
+        let doc: toml::Table = crate::config::toml_from_file(text)
+            .map_err(|_| "the file is not valid TOML".to_string())?;
+        Ok(doc
+            .get("mcp_servers")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|servers| servers.contains_key("ripsem")))
+    };
+    if !has_entry(text)? {
+        return Ok(None);
+    }
+    let names_ripsem = |line: &str| {
+        table_path(line).is_some_and(|path| path.starts_with(&["mcp_servers", "ripsem"]))
+    };
+    // Blank lines and comments between one table and the next go with the next.
+    let idle = |line: &str| line.trim().is_empty() || line.trim().starts_with('#');
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !names_ripsem(lines[i]) {
+            kept.push(lines[i]);
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < lines.len() && (table_path(lines[end]).is_none() || names_ripsem(lines[end])) {
+            end += 1;
+        }
+        while end > i + 1 && idle(lines[end - 1]) {
+            end -= 1;
+        }
+        // The blank lines that set the table apart from what came before go
+        // with it, unless something that follows needs them.
+        let mut apart = false;
+        while kept.last().is_some_and(|l| l.trim().is_empty()) {
+            kept.pop();
+            apart = true;
+        }
+        i = end;
+        if apart && !kept.is_empty() && lines.get(i).is_some_and(|l| !l.trim().is_empty()) {
+            kept.push(line_ending(text));
+        }
+    }
+    let kept = kept.concat();
+    if has_entry(&kept)? {
+        return Err("the ripsem table is written in a form this cannot edit".to_string());
+    }
+    Ok(Some(match kept.trim().is_empty() {
+        true => Edited::Empty,
+        false => Edited::Text(kept),
+    }))
+}
+
+fn remove_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
+    let (path, note) = note_for(root, target);
+    check_inside_root(root, &path)?;
+    let text = match crate::config::read_config(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            out!("{} does not exist; nothing to remove", show_path(&path));
+            return Ok(());
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", show_path(&path))),
+    };
+    if !text.contains(NOTE_MARKER) {
+        out!("{} has no ripsem note; left as it is", show_path(&path));
+        return Ok(());
+    }
+    // The note is found as `install` wrote it, with either line break.
+    let found = ["\n", "\r\n"].into_iter().find_map(|newline| {
+        let note = note.replace('\n', newline);
+        text.find(&note).map(|at| (at, note.len(), newline))
+    });
+    let Some((at, len, newline)) = found else {
+        out!(
+            "the ripsem note in {} was changed after it was added; remove it by hand",
+            show_path(&path)
+        );
+        return Ok(());
+    };
+    let before = text[..at].trim_end();
+    let mut after = &text[at + len..];
+    while let Some((line, rest)) = after.split_once('\n') {
+        if !line.trim().is_empty() {
+            break;
+        }
+        after = rest;
+    }
+    let kept = match (before.is_empty(), after.trim().is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => after.to_string(),
+        (false, true) => format!("{before}{newline}"),
+        (false, false) => format!("{before}{newline}{newline}{after}"),
+    };
+    out!("{} the ripsem note from {}", removed(dry), show_path(&path));
+    match kept.is_empty() {
+        true => discard(root, &path, dry),
+        false => put(&path, &kept, dry),
+    }
 }
 
 /// The layout a member written into `object` takes, read from the file: its line
@@ -2298,7 +2593,7 @@ mod tests {
     #[test]
     fn install_writes_cursor_config_in_a_subdir() {
         let dir = crate::testutil::TempDir::new();
-        cmd_install(dir.path(), InstallCmd::Cursor).unwrap();
+        cmd_install(dir.path(), InstallCmd::Cursor, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".cursor/mcp.json")).unwrap(),
         )
@@ -2415,13 +2710,13 @@ mod tests {
         let path = dir.path().join(".mcp.json");
         let broken = r#"{"mcpServers":{"other":{"command":"x"},}}"#;
         std::fs::write(&path, broken).unwrap();
-        let err = cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap_err();
+        let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap_err();
         assert!(err.to_string().contains("not valid JSON"), "got: {err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 
         for unreadable in ["[1, 2]", r#"{"mcpServers": null}"#] {
             std::fs::write(&path, unreadable).unwrap();
-            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap_err();
+            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap_err();
             assert!(err.to_string().contains("JSON object"), "got: {err}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
         }
@@ -2434,7 +2729,7 @@ mod tests {
         let mine =
             r#"{"mcpServers":{"ripsem":{"command":"ripsem","args":["mcp","--path","/repo"]}}}"#;
         std::fs::write(&path, mine).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
     }
 
@@ -2445,7 +2740,7 @@ mod tests {
         for entry in ["5", "null", r#""ripsem""#] {
             let text = format!(r#"{{"mcpServers":{{"ripsem":{entry}}}}}"#);
             std::fs::write(&path, &text).unwrap();
-            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap_err();
+            let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap_err();
             assert!(
                 err.to_string().contains("mcpServers.ripsem in"),
                 "got: {err}"
@@ -2461,7 +2756,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let text = "[mcp_servers]\nripsem = 5\n";
         std::fs::write(&path, text).unwrap();
-        let err = cmd_install(dir.path(), InstallCmd::Codex).unwrap_err();
+        let err = cmd_install(dir.path(), InstallCmd::Codex, false).unwrap_err();
         assert!(
             err.to_string().contains("mcp_servers.ripsem in"),
             "got: {err}"
@@ -2474,8 +2769,8 @@ mod tests {
         let dir = crate::testutil::TempDir::new();
         let claude = dir.path().join("CLAUDE.md");
         std::fs::write(&claude, "# Project\n\nBuild with make.\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
 
         assert!(dir.path().join(".ripsem/config.toml").exists());
         let text = std::fs::read_to_string(&claude).unwrap();
@@ -2494,7 +2789,7 @@ mod tests {
             "# Project\n\nWe ran ripsem once to compare tools.\n",
         )
         .unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         assert!(mcp::INSTRUCTIONS.starts_with(NOTE_MARKER));
         let text = std::fs::read_to_string(&claude).unwrap();
         assert!(
@@ -2502,7 +2797,7 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.matches(NOTE_MARKER).count(), 1, "{text}");
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let again = std::fs::read_to_string(&claude).unwrap();
         assert_eq!(again, text);
     }
@@ -2514,7 +2809,7 @@ mod tests {
             ".vscode/mcp.json",
             "{\n  \"servers\": {\n    \"other\": { \"command\": \"x\" }\n  }\n}\n",
         );
-        cmd_install(dir.path(), InstallCmd::Vscode).unwrap();
+        cmd_install(dir.path(), InstallCmd::Vscode, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".vscode/mcp.json")).unwrap(),
         )
@@ -2535,7 +2830,7 @@ mod tests {
     fn install_gemini_keeps_the_other_settings() {
         let dir = crate::testutil::TempDir::new();
         dir.write(".gemini/settings.json", "{\n  \"theme\": \"Dracula\"\n}\n");
-        cmd_install(dir.path(), InstallCmd::Gemini).unwrap();
+        cmd_install(dir.path(), InstallCmd::Gemini, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".gemini/settings.json")).unwrap(),
         )
@@ -2553,7 +2848,7 @@ mod tests {
     fn install_opencode_keeps_the_other_settings() {
         let dir = crate::testutil::TempDir::new();
         dir.write("opencode.json", "{\n  \"model\": \"x/y\"\n}\n");
-        cmd_install(dir.path(), InstallCmd::OpenCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::OpenCode, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join("opencode.json")).unwrap(),
         )
@@ -2574,7 +2869,7 @@ mod tests {
             ".codex/config.toml",
             "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"x\"\n",
         );
-        cmd_install(dir.path(), InstallCmd::Codex).unwrap();
+        cmd_install(dir.path(), InstallCmd::Codex, false).unwrap();
         let doc: toml::Table = toml::from_str(
             &std::fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap(),
         )
@@ -2624,17 +2919,293 @@ mod tests {
         ];
         for target in targets {
             let dir = crate::testutil::TempDir::new();
-            cmd_install(dir.path(), target()).unwrap();
+            cmd_install(dir.path(), target(), false).unwrap();
             let first = tree(dir.path());
-            cmd_install(dir.path(), target()).unwrap();
+            cmd_install(dir.path(), target(), false).unwrap();
             assert_eq!(tree(dir.path()), first, "{:?}", first.keys());
         }
+    }
+
+    /// A dry run leaves a new directory with nothing in it, not even the
+    /// `.ripsem` config or the directories a server file would sit in.
+    #[test]
+    fn a_dry_run_install_writes_nothing_for_any_agent() {
+        let targets: [fn() -> InstallCmd; 7] = [
+            || InstallCmd::ClaudeCode,
+            || InstallCmd::Cursor,
+            || InstallCmd::Vscode,
+            || InstallCmd::Gemini,
+            || InstallCmd::OpenCode,
+            || InstallCmd::Codex,
+            || InstallCmd::Roo,
+        ];
+        for target in targets {
+            let dir = crate::testutil::TempDir::new();
+            cmd_install(dir.path(), target(), true).unwrap();
+            let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+    }
+
+    /// Nothing changes in a project that already has configs and notes, whether
+    /// they are plain JSON, JSON with comments, TOML or Markdown, and the real
+    /// install that follows is the one a dry run did not do.
+    #[test]
+    fn a_dry_run_install_changes_no_byte_of_an_existing_project() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(".mcp.json", "{\n  \"mcpServers\": {\"a\": {}}\n}\n");
+        dir.write("CLAUDE.md", "# Project\n");
+        dir.write(".vscode/mcp.json", "{\n  // mine\n  \"servers\": {},\n}\n");
+        dir.write(".codex/config.toml", "model = \"x\"\n");
+        let before = tree(dir.path());
+        for target in [
+            InstallCmd::ClaudeCode,
+            InstallCmd::Vscode,
+            InstallCmd::Codex,
+        ] {
+            cmd_install(dir.path(), target, true).unwrap();
+        }
+        assert_eq!(tree(dir.path()), before);
+
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        assert_ne!(tree(dir.path()), before);
+    }
+
+    #[test]
+    fn a_dry_run_install_still_refuses_a_config_it_cannot_edit() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(".mcp.json", "{ not json");
+        let err = cmd_install(dir.path(), InstallCmd::ClaudeCode, true).unwrap_err();
+        assert!(err.to_string().contains("not valid JSON"), "{err}");
+        assert!(!dir.path().join(".ripsem").exists());
+    }
+
+    const ALL_TARGETS: [fn() -> InstallCmd; 7] = [
+        || InstallCmd::ClaudeCode,
+        || InstallCmd::Cursor,
+        || InstallCmd::Vscode,
+        || InstallCmd::Gemini,
+        || InstallCmd::OpenCode,
+        || InstallCmd::Codex,
+        || InstallCmd::Roo,
+    ];
+
+    /// What an uninstall leaves of a directory the install made: the config
+    /// and index directory, and no file or empty directory of the agent's.
+    #[test]
+    fn uninstall_leaves_a_new_directory_as_it_was_but_for_the_config() {
+        for target in ALL_TARGETS {
+            let dir = crate::testutil::TempDir::new();
+            cmd_install(dir.path(), target(), false).unwrap();
+            cmd_uninstall(dir.path(), target(), false).unwrap();
+            let left: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(left, [std::ffi::OsString::from(".ripsem")]);
+        }
+    }
+
+    #[test]
+    fn uninstall_restores_a_project_that_had_its_own_configs_and_notes() {
+        let files = [
+            (
+                ".mcp.json",
+                "{\n  \"mcpServers\": {\n    \"other\": { \"command\": \"x\" }\n  }\n}\n",
+            ),
+            ("CLAUDE.md", "# Project\n\nBuild with make.\n"),
+            (
+                ".vscode/mcp.json",
+                "{\n  // keep this\n  \"servers\": {\n    \"other\": {}, // and this\n  },\n}\n",
+            ),
+            (".github/copilot-instructions.md", "Be brief.\n"),
+            ("opencode.json", "{\n  \"theme\": \"dark\"\n}\n"),
+            ("AGENTS.md", "# Agents\n"),
+            (
+                ".codex/config.toml",
+                "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"x\"\n",
+            ),
+            (".gemini/settings.json", "{\n  \"theme\": \"x\"\n}\n"),
+            ("GEMINI.md", "Gemini notes.\n"),
+            (".roo/mcp.json", "{\n  \"mcpServers\": {\"a\": {}}\n}\n"),
+        ];
+        for target in ALL_TARGETS {
+            let dir = crate::testutil::TempDir::new();
+            for (path, text) in files {
+                dir.write(path, text);
+            }
+            let before = tree(dir.path());
+            cmd_install(dir.path(), target(), false).unwrap();
+            assert_ne!(tree(dir.path()), before);
+            cmd_uninstall(dir.path(), target(), false).unwrap();
+            let mut after = tree(dir.path());
+            after.retain(|path, _| !path.starts_with(dir.path().join(".ripsem")));
+            assert_eq!(after, before, "{}", agent_name(&target()));
+        }
+    }
+
+    #[test]
+    fn a_dry_run_uninstall_changes_no_byte_and_the_real_one_does() {
+        let dir = crate::testutil::TempDir::new();
+        for target in ALL_TARGETS {
+            cmd_install(dir.path(), target(), false).unwrap();
+        }
+        let installed = tree(dir.path());
+        for target in ALL_TARGETS {
+            cmd_uninstall(dir.path(), target(), true).unwrap();
+        }
+        assert_eq!(tree(dir.path()), installed);
+        for target in ALL_TARGETS {
+            cmd_uninstall(dir.path(), target(), false).unwrap();
+        }
+        let mut left = tree(dir.path());
+        left.retain(|path, _| !path.starts_with(dir.path().join(".ripsem")));
+        assert!(left.is_empty(), "{:?}", left.keys());
+    }
+
+    #[test]
+    fn uninstall_takes_only_ripsem_out_of_a_config_with_comments() {
+        let dir = crate::testutil::TempDir::new();
+        let path = dir.path().join(".vscode/mcp.json");
+        dir.write(
+            ".vscode/mcp.json",
+            "{\n  /* mine */\n  \"servers\": {\n    \"a\": { \"command\": \"a\" },\n    \"ripsem\": { \"type\": \"stdio\", \"command\": \"ripsem\", \"args\": [\"mcp\", \"--path\", \"/x\"] }, // added\n    \"b\": {}, // last\n  },\n  \"inputs\": [],\n}\n",
+        );
+        cmd_uninstall(dir.path(), InstallCmd::Vscode, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\n  /* mine */\n  \"servers\": {\n    \"a\": { \"command\": \"a\" }, // added\n    \"b\": {}, // last\n  },\n  \"inputs\": [],\n}\n"
+        );
+    }
+
+    #[test]
+    fn uninstall_keeps_a_comment_that_is_all_that_is_left() {
+        let dir = crate::testutil::TempDir::new();
+        let path = dir.path().join(".mcp.json");
+        dir.write(
+            ".mcp.json",
+            "{\n  // servers for this repo\n  \"mcpServers\": {\n    \"ripsem\": {}\n  }\n}\n",
+        );
+        cmd_uninstall(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// servers for this repo"), "{text}");
+        assert!(!text.contains("ripsem"), "{text}");
+        assert!(jsonc::parse(&text).is_some(), "{text}");
+    }
+
+    #[test]
+    fn uninstall_does_nothing_where_ripsem_was_never_installed() {
+        let dir = crate::testutil::TempDir::new();
+        for target in ALL_TARGETS {
+            cmd_uninstall(dir.path(), target(), false).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        dir.write(".mcp.json", "{\"mcpServers\": {\"a\": {}}}");
+        dir.write("CLAUDE.md", "We ran ripsem once.\n");
+        let before = tree(dir.path());
+        cmd_uninstall(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        assert_eq!(tree(dir.path()), before);
+    }
+
+    #[test]
+    fn uninstall_leaves_a_config_it_cannot_read_untouched() {
+        let dir = crate::testutil::TempDir::new();
+        for (target, path, text) in [
+            (InstallCmd::ClaudeCode, ".mcp.json", "{ not json"),
+            (InstallCmd::ClaudeCode, ".mcp.json", "[1]"),
+            (InstallCmd::ClaudeCode, ".mcp.json", "{\"mcpServers\": []}"),
+            (InstallCmd::Codex, ".codex/config.toml", "= nope"),
+        ] {
+            dir.write(path, text);
+            assert!(cmd_uninstall(dir.path(), target, false).is_err(), "{text}");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(path)).unwrap(),
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn uninstall_leaves_a_note_that_was_edited_since() {
+        let dir = crate::testutil::TempDir::new();
+        let claude = dir.path().join("CLAUDE.md");
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        let edited = std::fs::read_to_string(&claude)
+            .unwrap()
+            .replace("search", "seek");
+        std::fs::write(&claude, &edited).unwrap();
+        cmd_uninstall(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&claude).unwrap(), edited);
+    }
+
+    #[test]
+    fn uninstall_keeps_what_was_written_after_the_note() {
+        let dir = crate::testutil::TempDir::new();
+        let claude = dir.path().join("CLAUDE.md");
+        dir.write("CLAUDE.md", "# Project\n");
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        let mut text = std::fs::read_to_string(&claude).unwrap();
+        text.push_str("\n## Later\n\nMore.\n");
+        std::fs::write(&claude, text).unwrap();
+        cmd_uninstall(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&claude).unwrap(),
+            "# Project\n\n## Later\n\nMore.\n"
+        );
+    }
+
+    #[test]
+    fn uninstall_finds_the_note_in_a_file_with_crlf_line_breaks() {
+        let dir = crate::testutil::TempDir::new();
+        let claude = dir.path().join("CLAUDE.md");
+        let original = "# Project\r\n\r\nBuild.\r\n";
+        std::fs::write(&claude, original).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        assert!(
+            std::fs::read_to_string(&claude)
+                .unwrap()
+                .contains("\r\n## Code search\r\n")
+        );
+        cmd_uninstall(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&claude).unwrap(), original);
+    }
+
+    #[test]
+    fn uninstall_takes_the_whole_codex_table_and_keeps_the_next_one() {
+        let dir = crate::testutil::TempDir::new();
+        let path = dir.path().join(".codex/config.toml");
+        dir.write(
+            ".codex/config.toml",
+            "model = \"x\"\n\n[mcp_servers.ripsem]\ncommand = \"ripsem\"\nargs = [\"mcp\", \"--path\", \"/r\"]\n\n[mcp_servers.ripsem.env]\nA = \"1\"\n\n# the other one\n[mcp_servers.other]\ncommand = \"y\"\n",
+        );
+        cmd_uninstall(dir.path(), InstallCmd::Codex, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "model = \"x\"\n\n# the other one\n[mcp_servers.other]\ncommand = \"y\"\n"
+        );
+    }
+
+    #[test]
+    fn uninstall_refuses_a_codex_entry_it_cannot_cut_out_as_a_table() {
+        let dir = crate::testutil::TempDir::new();
+        let text = "[mcp_servers]\nripsem = { command = \"ripsem\" }\n";
+        dir.write(".codex/config.toml", text);
+        let err = cmd_uninstall(dir.path(), InstallCmd::Codex, false).unwrap_err();
+        assert!(
+            err.to_string().contains("fix it and run this again"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap(),
+            text
+        );
     }
 
     #[test]
     fn install_roo_writes_its_server_and_a_rule() {
         let dir = crate::testutil::TempDir::new();
-        cmd_install(dir.path(), InstallCmd::Roo).unwrap();
+        cmd_install(dir.path(), InstallCmd::Roo, false).unwrap();
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join(".roo/mcp.json")).unwrap(),
         )
@@ -2648,7 +3219,7 @@ mod tests {
     #[test]
     fn install_cursor_writes_an_always_applied_rule() {
         let dir = crate::testutil::TempDir::new();
-        cmd_install(dir.path(), InstallCmd::Cursor).unwrap();
+        cmd_install(dir.path(), InstallCmd::Cursor, false).unwrap();
         let rule = std::fs::read_to_string(dir.path().join(".cursor/rules/ripsem.mdc")).unwrap();
         assert!(rule.starts_with("---\ndescription: "), "{rule}");
         assert!(rule.contains("alwaysApply: true") && rule.contains("`search` tool"));
@@ -2663,7 +3234,7 @@ mod tests {
             "\u{feff}{\"mcpServers\":{\"other\":{\"command\":\"x\"}}}",
         )
         .unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(doc["mcpServers"]["other"]["command"], "x");
         assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem");
@@ -2679,7 +3250,7 @@ mod tests {
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         std::fs::write(&path, bytes).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(doc["mcpServers"]["other"]["command"], "x");
         assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem");
@@ -2696,7 +3267,7 @@ mod tests {
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         std::fs::write(&path, bytes).unwrap();
-        cmd_install(dir.path(), InstallCmd::Codex).unwrap();
+        cmd_install(dir.path(), InstallCmd::Codex, false).unwrap();
         let doc: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(doc["model"].as_str(), Some("gpt-5"));
         assert_eq!(
@@ -2715,7 +3286,7 @@ mod tests {
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         std::fs::write(&path, bytes).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let note = std::fs::read_to_string(&path).unwrap();
         assert!(note.starts_with("# Notes\n"), "{note}");
         assert!(note.contains("## Code search"), "{note}");
@@ -2725,7 +3296,7 @@ mod tests {
     fn install_fills_an_empty_config() {
         let dir = crate::testutil::TempDir::new();
         std::fs::write(dir.path().join(".mcp.json"), "\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(dir.path().join(".mcp.json")).unwrap();
         assert!(text.ends_with("}\n"), "{text:?}");
         let doc: Value = serde_json::from_str(&text).unwrap();
@@ -2740,7 +3311,7 @@ mod tests {
             r#"{"mcpServers":{"other":{"command":"x"}}}"#,
         )
         .unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let doc: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join(".mcp.json")).unwrap())
                 .unwrap();
@@ -2763,7 +3334,7 @@ mod tests {
             "}\n",
         );
         std::fs::write(&path, before).unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         for kept in [
             "    \"version\": 2,\n    \"mcpServers\": {\n",
@@ -2781,7 +3352,7 @@ mod tests {
         assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem");
 
         std::fs::write(&path, "{\"b\":1,\"a\":[2]}").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("{\"b\":1,\"a\":[2],"), "{text}");
         let doc: Value = serde_json::from_str(&text).unwrap();
@@ -2793,7 +3364,7 @@ mod tests {
         let dir = crate::testutil::TempDir::new();
         let note = dir.path().join("CLAUDE.md");
         std::fs::write(&note, "# Notes\r\nexisting line\r\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+        cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
         let text = std::fs::read_to_string(&note).unwrap();
         assert!(text.contains("## Code search"), "{text:?}");
         assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
@@ -2801,7 +3372,7 @@ mod tests {
         let config = dir.path().join(".codex/config.toml");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
         std::fs::write(&config, "model = \"x\"\r\n").unwrap();
-        cmd_install(dir.path(), InstallCmd::Codex).unwrap();
+        cmd_install(dir.path(), InstallCmd::Codex, false).unwrap();
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.contains("[mcp_servers.ripsem]"), "{text:?}");
         assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
@@ -2821,7 +3392,7 @@ mod tests {
             "\u{feff}{\"mcpServers\": {\"a\": 1}}",
         ] {
             std::fs::write(&path, before).unwrap();
-            cmd_install(dir.path(), InstallCmd::ClaudeCode).unwrap();
+            cmd_install(dir.path(), InstallCmd::ClaudeCode, false).unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
             let doc: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
             assert_eq!(doc["mcpServers"]["ripsem"]["command"], "ripsem", "{text}");

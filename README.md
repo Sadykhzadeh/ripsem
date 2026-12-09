@@ -375,8 +375,8 @@ match `Index::load`, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type. Find those by the name alone, or with grep.
 
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
-an optional `path`, and the `lang`, `glob`, `limit` and `offset` arguments of
-`search`. Its results come back as structured `calls`.
+an optional `path`, and the `lang`, `glob`, `limit`, `offset` and `since` arguments
+of `search`. Its results come back as structured `calls`.
 
 
 ## Exit codes
@@ -567,6 +567,14 @@ agent in the directory and it can call `search` directly.
 Running `install` again changes nothing. An agent config that is not plain JSON
 (or TOML for Codex) is left as it is, comments and trailing commas included, and
 the command names the file to fix before it is run again.
+
+`ripsem install --dry-run <agent>` says which files it would write and writes none.
+
+`ripsem uninstall <agent>` takes out what `install` added to that agent's files: the
+server entry and the note, leaving the rest of each file as it was, comments
+included, and deleting a file that held nothing else. A note that was edited
+after it was added is left for you to remove. `.ripsem` stays. `--dry-run` works
+there too.
 
 The server sends the same note as its MCP instructions. Claude Code loads the
 descriptions of MCP tools only when the model looks a tool up, so the model
