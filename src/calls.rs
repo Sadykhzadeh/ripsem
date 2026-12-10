@@ -43,9 +43,12 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     let mut sites = Vec::new();
     // An explicit stack rather than recursion, so a deeply nested file cannot
     // overflow the stack of a worker thread.
-    let mut pending: Vec<(Node, Option<Rc<Symbol>>)> = vec![(tree.root_node(), None)];
-    while let Some((node, scope)) = pending.pop() {
-        if let Some((name, qualifier)) = call_of(&node, spec.name, text) {
+    // The parent travels with each node: asking a node for its parent walks down
+    // from the root, which on a deeply nested file makes the walk quadratic.
+    type Pending<'t> = (Node<'t>, Option<Node<'t>>, Option<Rc<Symbol>>);
+    let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None)];
+    while let Some((node, parent, scope)) = pending.pop() {
+        if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text) {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
                 _ => (name_text(&name, text), qualifier, 0),
@@ -70,7 +73,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
         };
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            pending.push((child, inner.clone()));
+            pending.push((child, Some(node), inner.clone()));
         }
     }
     sites.sort_by_key(|site| (site.line, site.column));
@@ -78,19 +81,26 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
 }
 
 /// The name node a call node calls, and the qualifier written before it.
-fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec<String>)> {
-    let parent = node.parent().map(|p| p.kind());
+fn call_of<'t>(
+    node: &Node<'t>,
+    parent: Option<Node<'t>>,
+    lang: &str,
+    text: &str,
+) -> Option<(Node<'t>, Vec<String>)> {
+    let parent_kind = parent.map(|p| p.kind());
     let kind = node.kind();
     match (lang, kind) {
         ("rust", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("rust", "macro_invocation") => callee(node.child_by_field_name("macro")?, text),
-        ("rust", "identifier") => token_call(node, text),
+        ("rust", "identifier") => token_call(node, parent_kind, text),
         // A decorator's own call names the decorator, not a call made in the
         // body; the calls in its arguments are real calls and are kept.
-        ("python", "call") if parent != Some("decorator") => {
+        ("python", "call") if parent_kind != Some("decorator") => {
             callee(node.child_by_field_name("function")?, text)
         }
-        ("javascript" | "typescript" | "tsx", "call_expression") if parent != Some("decorator") => {
+        ("javascript" | "typescript" | "tsx", "call_expression")
+            if parent_kind != Some("decorator") =>
+        {
             callee(node.child_by_field_name("function")?, text)
         }
         ("javascript" | "typescript" | "tsx", "new_expression") => {
@@ -112,7 +122,7 @@ fn call_of<'t>(node: &Node<'t>, lang: &str, text: &str) -> Option<(Node<'t>, Vec
         }
         // The script a shell or `source` runs is called by its file name.
         ("bash", "word") => {
-            let command = node.parent().filter(|p| p.kind() == "command")?;
+            let command = parent.filter(|p| p.kind() == "command")?;
             let runner = command.child_by_field_name("name")?;
             let runner = &text[runner.start_byte()..runner.end_byte()];
             let runner = runner.rsplit('/').next().unwrap_or(runner);
@@ -233,8 +243,12 @@ fn named_call<'t>(
 /// A Rust call inside a macro's arguments, which the grammar leaves as tokens:
 /// an identifier followed by a parenthesised group, as in `assert_eq!(load(x), 1)`.
 /// A name after `fn` is a declaration inside the macro, not a call.
-fn token_call<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
-    if node.parent()?.kind() != "token_tree" {
+fn token_call<'t>(
+    node: &Node<'t>,
+    parent: Option<&str>,
+    text: &str,
+) -> Option<(Node<'t>, Vec<String>)> {
+    if parent != Some("token_tree") {
         return None;
     }
     let group = node.next_sibling()?;
@@ -350,7 +364,7 @@ fn name_text(node: &Node, text: &str) -> String {
 /// field names. A kind can appear with different fields in different grammars
 /// (C's `field_expression` names its receiver `argument`, Rust's `value`).
 fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
-    const MEMBERS: [(&str, &str, &str); 14] = [
+    const MEMBERS: [(&str, &str, &str); 12] = [
         ("nullsafe_member_access_expression", "object", "name"),
         ("scoped_identifier", "path", "name"),
         ("field_expression", "value", "field"),
@@ -361,8 +375,6 @@ fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
         ("field_access", "object", "field"),
         ("member_access_expression", "expression", "name"),
         ("member_access_expression", "object", "name"),
-        ("member_call_expression", "object", "name"),
-        ("scoped_call_expression", "scope", "name"),
         ("qualified_identifier", "scope", "name"),
         ("call", "receiver", "method"),
     ];
@@ -1030,5 +1042,46 @@ mod tests {
     #[test]
     fn a_language_without_call_syntax_here_has_none() {
         assert!(sites("data.json", "{\"f()\": [1]}\n").is_empty());
+    }
+
+    /// A call chain a few thousand links long is read in time linear in its
+    /// length: asking a node for its parent, or reading a call's receiver as a
+    /// path, once made the work grow with the square of the chain.
+    #[test]
+    fn a_long_call_chain_is_read_in_linear_time() {
+        const LINKS: usize = 20_000;
+        let chain = |open: &str, link: &str, close: &str, file: &str| {
+            let body: String = (0..LINKS).map(|i| format!("\n  {link}m{i}()")).collect();
+            let src = format!("{open}a{body}\n  {link}target(){close}\n");
+            let found = sites(file, &src);
+            assert_eq!(found.len(), LINKS + 1, "{file}");
+            assert!(found.last().unwrap().starts_with("target "), "{file}");
+        };
+        chain("fn f() { let r = ", ".", "; }", "a.rs");
+        chain("r = (", ".", ")", "a.py");
+        chain("const r = ", ".", ";", "a.js");
+        chain("<?php\n$r = $", "->", ";", "a.php");
+        chain("val r = ", ".", "", "a.kt");
+        chain("object C { val r = ", ".", " }", "a.scala");
+    }
+
+    /// A call is no path to narrow a later call by: `$a->b()->c()` names no
+    /// receiver for `c`, and `Foo::make()->run()` none for `run`.
+    #[test]
+    fn php_calls_on_a_call_carry_no_qualifier() {
+        let found = sites(
+            "a.php",
+            "<?php\n$a->b()->c();\nFoo::make()->run();\n$a->p->d();\n",
+        );
+        assert_eq!(
+            found,
+            [
+                "a::b 2:5 in -",
+                "c 2:10 in -",
+                "Foo::make 3:6 in -",
+                "run 3:14 in -",
+                "a::p::d 4:8 in -"
+            ]
+        );
     }
 }

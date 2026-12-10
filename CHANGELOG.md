@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a long call chain in time linear in its length. A
+  20,000-link method chain took 100 seconds and 11 GB in PHP, and several seconds
+  in every other language. In PHP a call on the result of another call
+  (`$a->b()->c()`, `Foo::make()->run()`) no longer takes the first call's name
+  as its qualifier, as in the other languages.
 - `ripsem callers` and `find_callers` with no call now say whether the name is
   declared in the index (and point to `symbol`) or not there at all, in place of
   `no matches` and `No calls found.`. Exit codes, `-q` and the JSON output are
