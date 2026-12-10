@@ -958,16 +958,42 @@ fn cmd_index(root: &Path, force: bool, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
-/// The unreadable files a run skipped, as one line naming the first three.
-fn skipped_line(paths: &[String]) -> String {
+/// What a run skipped, as one line counting each kind and naming the first
+/// three paths.
+fn skipped_line(paths: &[pipeline::Skipped]) -> String {
     const SHOWN: usize = 3;
     let shown = paths[..paths.len().min(SHOWN)]
         .iter()
-        .map(|path| printable(path).into_owned())
+        .map(|skipped| match skipped.why {
+            pipeline::SkipReason::Directory => format!("{}/", printable(&skipped.path)),
+            _ => printable(&skipped.path).into_owned(),
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let more = paths.len().saturating_sub(SHOWN);
-    let what = plural(paths.len(), "unreadable file");
+    let count = |why| paths.iter().filter(|skipped| skipped.why == why).count();
+    let (files, dirs, names) = (
+        count(pipeline::SkipReason::File),
+        count(pipeline::SkipReason::Directory),
+        count(pipeline::SkipReason::Name),
+    );
+    let mut kinds = Vec::new();
+    if files > 0 {
+        kinds.push(plural(files, "unreadable file"));
+    }
+    if dirs > 0 {
+        kinds.push(match dirs {
+            1 => "1 unreadable directory".to_string(),
+            n => format!("{n} unreadable directories"),
+        });
+    }
+    if names > 0 {
+        kinds.push(match names {
+            1 => "1 file whose name is not valid UTF-8".to_string(),
+            n => format!("{n} files whose names are not valid UTF-8"),
+        });
+    }
+    let what = kinds.join(", ");
     match more {
         0 => format!("skipped {what}: {shown}"),
         _ => format!("skipped {what}: {shown}, and {more} more"),
@@ -1507,7 +1533,29 @@ fn cmd_callers(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> 
         scope.as_ref(),
         &prefixes,
     )?;
+    let plain =
+        !(opts.quiet || opts.json || opts.vimgrep || opts.files_with_matches || opts.count_by_file);
+    if plain && page.hits.is_empty() && opts.offset == 0 {
+        out!("{}", no_calls_message(&query, page.declared));
+        return Ok(());
+    }
     show_places(page.hits, page.more, opts, context_lines(opts), &[])
+}
+
+/// What a `callers` lookup with no call says. A name the index declares but
+/// nothing calls is told from one it has never seen.
+#[cfg(feature = "treesitter")]
+pub(crate) fn no_calls_message(query: &crate::callers::Query, declared: usize) -> String {
+    let (name, callee) = (printable(&query.raw), printable(&query.callee));
+    match declared {
+        0 => format!(
+            "no calls of {name} found, and no declaration named {callee} in the index; check the spelling"
+        ),
+        n => format!(
+            "no calls of {name} found, but {callee} is declared {} in the index; `ripsem symbol {callee}` shows where",
+            plural(n, "time")
+        ),
+    }
 }
 
 #[cfg(not(feature = "treesitter"))]
@@ -2582,6 +2630,32 @@ mod tests {
         );
         assert_eq!(highlight("parser configs", &words, true), "parser configs");
         assert_eq!(highlight("parse config", &words, false), "parse config");
+    }
+
+    #[test]
+    fn the_skipped_line_counts_each_kind_and_names_the_first_three() {
+        use pipeline::{SkipReason::*, Skipped};
+        let skipped = |path: &str, why| Skipped {
+            path: path.to_string(),
+            why,
+        };
+        assert_eq!(
+            skipped_line(&[skipped("a.rs", File)]),
+            "skipped 1 unreadable file: a.rs"
+        );
+        assert_eq!(
+            skipped_line(&[skipped("d", Directory), skipped("e", Directory)]),
+            "skipped 2 unreadable directories: d/, e/"
+        );
+        assert_eq!(
+            skipped_line(&[
+                skipped("a.rs", File),
+                skipped("d", Directory),
+                skipped("caf�.rs", Name),
+                skipped("z.rs", File),
+            ]),
+            "skipped 2 unreadable files, 1 unreadable directory, 1 file whose name is not valid UTF-8: a.rs, d/, caf�.rs, and 1 more"
+        );
     }
 
     #[test]

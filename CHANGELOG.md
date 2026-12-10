@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a long call chain in time linear in its length. A
+  20,000-link method chain took 100 seconds and 11 GB in PHP, and several seconds
+  in every other language. In PHP a call on the result of another call
+  (`$a->b()->c()`, `Foo::make()->run()`) no longer takes the first call's name
+  as its qualifier, as in the other languages.
+- `ripsem callers` and `find_callers` with no call now say whether the name is
+  declared in the index (and point to `symbol`) or not there at all, in place of
+  `no matches` and `No calls found.`. Exit codes, `-q` and the JSON output are
+  unchanged.
+- A directory the walk cannot open is now named in the `warning: skipped ...`
+  line, counted apart from unreadable files, where it was skipped silently. A
+  file whose name is not valid UTF-8 is reported as that, not as an unreadable
+  file. Exit codes are unchanged.
+- In Bash, `callers sh` lists only the commands called `sh`. The scripts found by
+  their file name (`./run.sh`, `bash run.sh`) answer a query that names the
+  file, such as `run.sh`, and not the bare extension. A bare word is for
+  commands, the way a bare name elsewhere is for functions of that name.
+- `ripsem callers` takes a hyphen inside a name, so `callers apt-get` and
+  `callers my-script.sh` can be asked. A name still cannot start or end with one.
 - `ripsem outline --vimgrep` prints each declaration as `path:line:column:text`,
   and `outline -q` exits 0 when the file has a declaration and 1 when it has
   none, as `symbol` does.

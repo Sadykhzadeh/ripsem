@@ -1175,6 +1175,7 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
     if cfg!(feature = "treesitter") {
         cases.push(("### `outline`", &["outline", "src/retry.rs", "--json"]));
         cases.push(("### `symbol`", &["symbol", "retry_on_failure", "--json"]));
+        cases.push(("### `callers`", &["callers", "is_empty", "--json"]));
     }
     for (heading, args) in cases {
         let out = ripsem(&dir.path, args);
@@ -3496,13 +3497,63 @@ fn a_file_whose_name_is_not_utf8_is_skipped_and_named() {
     let index = ripsem(&dir.path, &["index"]);
     assert!(index.status.success(), "{}", stderr(&index));
     assert!(
-        stderr(&index).contains("skipped 1 unreadable file: src/caf"),
+        stderr(&index).contains("skipped 1 file whose name is not valid UTF-8: src/caf"),
         "{}",
         stderr(&index)
     );
     let found = ripsem(&dir.path, &["search", "authenticate"]);
     assert!(stdout(&found).contains("src/auth.rs"), "{}", stdout(&found));
     assert!(!stdout(&found).contains("latin_name"), "{}", stdout(&found));
+}
+
+/// A directory the walk cannot open is left out of the index, and the run says
+/// so in the line that names skipped files, counted apart from them.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_named_with_the_skipped_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    dir.write(
+        "src/keep.rs",
+        "fn keep() {}
+",
+    );
+    dir.write(
+        "locked/inner.rs",
+        "fn inner() {}
+",
+    );
+    dir.write(
+        "src/locked.rs",
+        "fn locked() {}
+",
+    );
+    let shut = dir.path.join("locked");
+    let file = dir.path.join("src/locked.rs");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let restore = || {
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    if std::fs::read_dir(&shut).is_ok() {
+        restore();
+        return;
+    }
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+
+    let out = ripsem(&dir.path, &["index"]);
+    restore();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "warning: skipped 1 unreadable file, 1 unreadable directory: locked/, src/locked.rs"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(stderr(&out).matches("skipped").count(), 1);
 }
 
 /// A file can carry terminal control sequences. The text a search prints shows
@@ -3927,7 +3978,43 @@ fn callers_takes_paths_and_reports_nothing_with_the_search_exit_codes() {
     assert_eq!(some.status.code(), Some(0));
     let plain = ripsem(&dir.path, &["callers", "nothing_calls_this"]);
     assert!(plain.status.success());
-    assert_eq!(stdout(&plain).trim(), "no matches");
+    assert_eq!(
+        stdout(&plain).trim(),
+        "no calls of nothing_calls_this found, and no declaration named nothing_calls_this in the index; check the spelling"
+    );
+
+    // A name that is declared and never called says so and points to `symbol`,
+    // and exits as the other lookups do: 1 with -q, 0 without.
+    let declared = ripsem(&dir.path, &["callers", "save"]);
+    assert!(declared.status.success());
+    assert_eq!(
+        stdout(&declared).trim(),
+        "no calls of save found, but save is declared 1 time in the index; `ripsem symbol save` shows where"
+    );
+    // A qualified name is told by the name the declarations carry, which is the
+    // one `symbol` takes, and a path that holds no call changes nothing.
+    let qualified = ripsem(&dir.path, &["callers", "store.save", "src/main.rs"]);
+    assert_eq!(
+        stdout(&qualified).trim(),
+        "no calls of store.save found, but save is declared 1 time in the index; `ripsem symbol save` shows where"
+    );
+    let quiet = ripsem(&dir.path, &["callers", "save", "-q"]);
+    assert_eq!(quiet.status.code(), Some(1));
+    assert_eq!(
+        ripsem(&dir.path, &["symbol", "save", "-q"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        ripsem(&dir.path, &["symbol", "nothing_calls_this", "-q"])
+            .status
+            .code(),
+        Some(1)
+    );
+    // Machine output stays an empty list in both cases.
+    for name in ["save", "nothing_calls_this"] {
+        let json = stdout(&ripsem(&dir.path, &["callers", name, "--json"]));
+        assert_eq!(json.trim(), "[]", "{name}");
+    }
 }
 
 #[test]
@@ -4024,6 +4111,8 @@ fn find_callers_returns_the_calls_over_stdio() {
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","path":"src"}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"Index::"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"load","min_score":0.5}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"save"}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"nothing_calls_this"}}}"#,
         ],
     );
     let tool = &responses[0]["result"]["tools"][5];
@@ -4069,6 +4158,22 @@ fn find_callers_returns_the_calls_over_stdio() {
         "{}",
         text(3)
     );
+    // A name that is declared and never called is told from one that is not there.
+    assert_eq!(
+        text(4),
+        "No calls of save found, but save is declared 1 time in the index; the symbol tool shows where."
+    );
+    assert_eq!(
+        text(5),
+        "No calls of nothing_calls_this found, and no declaration named nothing_calls_this in the index."
+    );
+    for i in [4, 5] {
+        assert_eq!(responses[i]["result"]["isError"], false);
+        assert_eq!(
+            responses[i]["result"]["structuredContent"]["calls"],
+            json!([])
+        );
+    }
 }
 
 /// `callers load app web` takes several paths, and so does the MCP `path`
