@@ -75,9 +75,27 @@ pub struct Found {
     pub text: String,
 }
 
+/// Whether `name` stands in `text` as a whole word, not inside a longer
+/// identifier. A call site is read from an identifier of the tree, so a file
+/// where the name only ever sits inside other words has no call of it.
+fn has_word(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(at) = text[from..].find(name).map(|at| at + from) {
+        let end = at + name.len();
+        let before = text[..at].chars().next_back().is_some_and(word);
+        let after = text[end..].chars().next().is_some_and(word);
+        if !before && !after {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
 /// Every call to the query in `files`, which are repository-relative paths in
-/// the order given. A file that the query's name does not occur in is not
-/// parsed at all, which is most files for most names.
+/// the order given. A file that does not hold the query's name as a word is
+/// not parsed at all, which is most files for most names.
 pub fn find(root: &Path, files: &[&str], query: &Query) -> Vec<Found> {
     files
         .par_iter()
@@ -93,7 +111,7 @@ fn in_file(root: &Path, rel: &str, query: &Query) -> Vec<Found> {
         return Vec::new();
     };
     let text = walk::decode_text(&bytes);
-    if !text.contains(query.callee.as_str()) {
+    if !has_word(&text, query.callee.as_str()) {
         return Vec::new();
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -172,6 +190,20 @@ mod tests {
         let command = site("sh", &[]);
         assert!(Query::parse("sh").unwrap().matches(&command));
         assert!(!Query::parse("run.sh").unwrap().matches(&command));
+    }
+
+    #[test]
+    fn a_name_inside_a_longer_word_does_not_make_a_file_a_candidate() {
+        assert!(!has_word("renew(); news(); new_x(); x2new()", "new"));
+        assert!(has_word("a.new(1)", "new"));
+        assert!(has_word("new", "new"));
+        assert!(has_word("renew new", "new"));
+        assert!(has_word("Foo::new;", "new"));
+        assert!(has_word("run.sh", "sh"));
+        assert!(has_word("apt-get install", "apt-get"));
+        assert!(!has_word("aaa", "aa"));
+        assert!(!has_word("naïve", "ve"));
+        assert!(has_word("é new", "new"));
     }
 
     #[test]
