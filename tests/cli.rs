@@ -4427,3 +4427,44 @@ fn uninstall_takes_out_what_install_put_in_and_says_so() {
     assert!(again.status.success(), "{}", stderr(&again));
     assert!(stdout(&again).contains("nothing to remove"));
 }
+
+/// `--jsonl` prints the objects of `--json` one to a line, in the same order,
+/// and nothing at all when no hit is left.
+#[test]
+fn jsonl_prints_one_hit_to_a_line() {
+    let dir = repository_with_a_copied_check();
+    let array: Vec<serde_json::Value> = serde_json::from_str(&stdout(&ripsem(
+        &dir.path,
+        &["search", "verify password", "--json"],
+    )))
+    .unwrap();
+    assert!(array.len() >= 2, "{array:?}");
+
+    let lines = stdout(&ripsem(
+        &dir.path,
+        &["search", "verify password", "--jsonl"],
+    ));
+    let rows: Vec<serde_json::Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows, array);
+
+    let similar = stdout(&ripsem(&dir.path, &["similar", "src/login.rs", "--jsonl"]));
+    assert!(
+        similar
+            .lines()
+            .all(|l| l.starts_with('{') && l.ends_with('}'))
+    );
+    assert!(similar.contains("src/signup.rs"), "{similar}");
+
+    let none = ripsem(
+        &dir.path,
+        &["search", "verify password", "-e", "zzzqqq", "--jsonl"],
+    );
+    assert!(none.status.success());
+    assert_eq!(stdout(&none), "");
+
+    let both = ripsem(&dir.path, &["search", "x", "--jsonl", "--json"]);
+    assert_eq!(both.status.code(), Some(2));
+}
