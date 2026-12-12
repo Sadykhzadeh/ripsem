@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use tree_sitter::{Node, Parser};
 
@@ -21,7 +22,7 @@ pub fn chunk(text: &str, spec: &LangSpec, max_lines: usize, overlap: usize) -> O
         out: Vec::new(),
         last: None,
         prefix: None,
-        raw: RefCell::new(HashMap::new()),
+        raw: RefCell::new(HashMap::default()),
     };
     emitter.walk(tree.root_node(), None);
     fill_gaps(text, &mut emitter.out, emitter.max_lines, emitter.overlap);
@@ -159,11 +160,35 @@ struct Emitter<'a> {
     prefix: Option<(usize, usize)>,
     /// What each node declares, by node id, for the passes that ask about the same
     /// nodes again.
-    raw: RefCell<HashMap<usize, RawName>>,
+    raw: RefCell<HashMap<usize, RawName, BuildHasherDefault<NodeIds>>>,
 }
 
 /// What a node declares: its kind and the bytes of its name, or nothing.
 type RawName = Option<(&'static str, (usize, usize))>;
+
+/// Hashes the id of a node, an address, by one multiplication. The map is
+/// asked about every node several times, and SipHash costs more than the
+/// lookup. Nothing here is keyed by anything an attacker picks.
+#[derive(Default)]
+struct NodeIds(u64);
+
+impl Hasher for NodeIds {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    fn write_usize(&mut self, id: usize) {
+        self.0 = (id as u64)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(26);
+    }
+}
 
 /// A declaration that can be a record of its own, with the node that declares
 /// it. The node a chunk is cut at can be a wrapper around it: `export` around a

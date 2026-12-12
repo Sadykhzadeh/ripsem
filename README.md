@@ -373,7 +373,7 @@ src --lang rust` names the Rust definitions under `src`.
 each call as `path:line:column`, the function it sits in, and its line. The
 calls come from the syntax tree of each file, so a name in a string or a comment
 is not one. It walks the files the index holds, after updating the index as
-`search` does, and parses only the files that contain the name, in parallel.
+`search` does, and parses only the files that hold the name as a word, in parallel.
 `PATH` limits the files as `--in` does. The output options are `search`'s
 (`--json`, `--vimgrep`, `-l`, `-0`, `--count-by-file`, `-q`, `-k` and
 `--offset`), and so are `--lang`, `-g` and `--in`. `--min-score` and `-e` are

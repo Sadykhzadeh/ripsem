@@ -92,22 +92,23 @@ pub fn declaration(
 /// enclosing declaration is put in front of it. [`named`] completes it.
 #[cfg(feature = "treesitter")]
 pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize, usize))> {
-    if is_reference(node) {
+    let node_kind = node.kind();
+    if is_reference(node, node_kind) {
         return None;
     }
-    if is_prototype(node) {
+    if is_prototype(node, node_kind) {
         return Some(("fn", declared_name(node)?));
     }
-    if let Some(span) = kotlin_property(node) {
+    if let Some(span) = kotlin_property(node, node_kind) {
         return Some(("val", span));
     }
-    if let Some(span) = csharp_operator(node) {
+    if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
-    match is_binding(node.kind()) {
+    match is_binding(node_kind) {
         true => Some(("fn", bound_function_name(node)?)),
         false => {
-            let kind = declared_kind(node.kind())?;
+            let kind = declared_kind(node_kind)?;
             let (start, end) = declared_name(node)?;
             let start = kotlin_receiver(node).unwrap_or(start);
             Some((kind, (start, end)))
@@ -120,8 +121,8 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
 /// `implicit` or `explicit` keyword and its type, as in `implicit operator int`.
 /// Both spans are contiguous in the source.
 #[cfg(feature = "treesitter")]
-fn csharp_operator(node: &tree_sitter::Node) -> Option<(usize, usize)> {
-    let operator = match node.kind() {
+fn csharp_operator(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    let operator = match node_kind {
         "operator_declaration" => true,
         "conversion_operator_declaration" => false,
         _ => return None,
@@ -148,8 +149,8 @@ fn csharp_operator(node: &tree_sitter::Node) -> Option<(usize, usize)> {
 /// and only a property of a file or a class is a declaration. A local `val`
 /// inside a function is not, as a Rust `let` is not.
 #[cfg(feature = "treesitter")]
-fn kotlin_property(node: &tree_sitter::Node) -> Option<(usize, usize)> {
-    if node.kind() != "property_declaration" {
+fn kotlin_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "property_declaration" {
         return None;
     }
     let parent = node.parent()?;
@@ -194,8 +195,8 @@ pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
 /// `struct point *p` in C and C++ names a type in a variable or a parameter,
 /// where its specifier has no body, and defines nothing.
 #[cfg(feature = "treesitter")]
-fn is_reference(node: &tree_sitter::Node) -> bool {
-    node.kind().ends_with("_specifier") && node.child_by_field_name("body").is_none()
+fn is_reference(node: &tree_sitter::Node, node_kind: &str) -> bool {
+    node_kind.ends_with("_specifier") && node.child_by_field_name("body").is_none()
 }
 
 /// A C or C++ prototype is a declaration of a function that has no body, and
@@ -203,8 +204,8 @@ fn is_reference(node: &tree_sitter::Node) -> bool {
 /// definition or a parameter names the same function, or nothing, and is left
 /// out by [`is_use`].
 #[cfg(feature = "treesitter")]
-fn is_prototype(node: &tree_sitter::Node) -> bool {
-    node.kind() == "function_declarator"
+fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
+    node_kind == "function_declarator"
         && node
             .parent()
             .is_some_and(|parent| matches!(parent.kind(), "declaration" | "field_declaration"))

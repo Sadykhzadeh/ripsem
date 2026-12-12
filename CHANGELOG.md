@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `ripsem callers` parses only the files that hold the name as a word, not those
+  where it sits inside longer identifiers: for `get` about 17% less time on 3,300
+  Rust files and 31% on 3,600 files in several languages, with the same output.
+- Indexing spends about 8% fewer instructions cutting a file into chunks, by
+  reading a node's kind once and hashing the per-node cache by its id. The index
+  it writes is unchanged.
 - `ripsem status` says an index was cut by "other chunk settings or an older
   ripsem" when it will be cut again, where it named only the settings.
 - `search`, `similar` and `callers` take `--jsonl`, which prints each hit as the
