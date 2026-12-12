@@ -840,7 +840,7 @@ fn cmd_status(root: &Path, as_json: bool, verify: bool) -> Result<()> {
             }
             if f.rechunk {
                 out!(
-                    "note:   chunk settings differ from the ones the index was built with; \
+                    "note:   the index was cut by other chunk settings or an older ripsem; \
                      `ripsem index` chunks every file again"
                 );
             }

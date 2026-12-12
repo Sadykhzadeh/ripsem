@@ -4468,3 +4468,27 @@ fn jsonl_prints_one_hit_to_a_line() {
     let both = ripsem(&dir.path, &["search", "x", "--jsonl", "--json"]);
     assert_eq!(both.status.code(), Some(2));
 }
+
+/// An index cut by other chunk settings, or by an older ripsem, says so in
+/// `status`; one that was cut by the settings in the file does not.
+#[test]
+fn status_says_when_the_index_was_cut_by_other_chunk_settings() {
+    let dir = repository_with_a_copied_check();
+    let status = stdout(&ripsem(&dir.path, &["status"]));
+    assert!(!status.contains("chunk settings"), "{status}");
+    assert!(stdout(&ripsem(&dir.path, &["status", "--json"])).contains("\"rechunk\": false"));
+
+    let config = dir.path.join(".ripsem/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text.replace("chunk_lines = 40", "chunk_lines = 30"),
+    )
+    .unwrap();
+    let status = stdout(&ripsem(&dir.path, &["status"]));
+    assert!(
+        status.contains("other chunk settings or an older ripsem"),
+        "{status}"
+    );
+    assert!(stdout(&ripsem(&dir.path, &["status", "--json"])).contains("\"rechunk\": true"));
+}
