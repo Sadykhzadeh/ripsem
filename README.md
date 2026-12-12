@@ -302,6 +302,10 @@ more results below this; pass --offset 2 to see them
   break, so `ripsem search --files-with-matches -0 'retry' | xargs -0 wc -l`
   reads paths with spaces or newlines whole. It needs `-l` and cannot be
   combined with `--json`.
+- `--jsonl` prints each hit as the JSON object `--json` gives it, one to a line,
+  for `jq -c` and line readers; no hit prints nothing. It cannot be combined with
+  `--json`, `-l`, `-q`, `--vimgrep` or `--count-by-file`, and it is taken by
+  `similar` and `callers` too.
 - `--vimgrep` prints one `path:line:column:text` line per hit, the format
   quickfix lists and grep tools read. Column is 1 and text is the hit's first
   non-blank line. It cannot be combined with `--json`, `-l`, `-q` or

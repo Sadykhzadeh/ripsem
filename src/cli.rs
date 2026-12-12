@@ -265,6 +265,15 @@ pub struct SearchOpts {
     /// Print the results as JSON. Cannot be combined with `--vimgrep` or `-0`.
     #[arg(long)]
     json: bool,
+    /// Print the results as JSON Lines: one object per hit on its own line,
+    /// the same objects as `--json`, and nothing when there is no hit. For
+    /// `jq -c`, `while read` and other line readers. Cannot be combined with
+    /// `--json`, `-l`, `-c`, `-q` or `--vimgrep`.
+    #[arg(
+        long,
+        conflicts_with_all = ["json", "files_with_matches", "count_by_file", "quiet", "vimgrep"]
+    )]
+    jsonl: bool,
     /// Colour the path and line numbers of each hit, and the query's words in
     /// its snippet: `auto` colours a terminal unless `NO_COLOR` is set,
     /// `always` and `never` decide it.
@@ -831,7 +840,7 @@ fn cmd_status(root: &Path, as_json: bool, verify: bool) -> Result<()> {
             }
             if f.rechunk {
                 out!(
-                    "note:   chunk settings differ from the ones the index was built with; \
+                    "note:   the index was cut by other chunk settings or an older ripsem; \
                      `ripsem index` chunks every file again"
                 );
             }
@@ -1533,8 +1542,12 @@ fn cmd_callers(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> 
         scope.as_ref(),
         &prefixes,
     )?;
-    let plain =
-        !(opts.quiet || opts.json || opts.vimgrep || opts.files_with_matches || opts.count_by_file);
+    let plain = !(opts.quiet
+        || opts.json
+        || opts.jsonl
+        || opts.vimgrep
+        || opts.files_with_matches
+        || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
         out!("{}", no_calls_message(&query, page.declared));
         return Ok(());
@@ -1662,6 +1675,12 @@ fn show_places<P: Place>(
                 .cmp(b.path())
                 .then(a.start_line().cmp(&b.start_line()))
         });
+    }
+    if opts.jsonl {
+        for h in &hits {
+            out!("{}", h.json());
+        }
+        return Ok(());
     }
     let next = more.then_some(opts.offset + hits.len());
     let color = use_color(

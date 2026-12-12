@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem status` says an index was cut by "other chunk settings or an older
+  ripsem" when it will be cut again, where it named only the settings.
+- `search`, `similar` and `callers` take `--jsonl`, which prints each hit as the
+  object `--json` gives it, one to a line.
 - Indexing takes another 7% less work in cutting a file into chunks: the
   comments above a declaration are read from the siblings already in hand, not
   looked up again from the root of the tree. The index it writes is unchanged.
