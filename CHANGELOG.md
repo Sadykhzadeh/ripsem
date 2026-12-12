@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Indexing spends about 5% fewer instructions cutting a file into chunks, by
-  reading a node's kind once. The index it writes is unchanged.
+- Indexing spends about 8% fewer instructions cutting a file into chunks, by
+  reading a node's kind once and hashing the per-node cache by its id. The index
+  it writes is unchanged.
 - `ripsem status` says an index was cut by "other chunk settings or an older
   ripsem" when it will be cut again, where it named only the settings.
 - `search`, `similar` and `callers` take `--jsonl`, which prints each hit as the
