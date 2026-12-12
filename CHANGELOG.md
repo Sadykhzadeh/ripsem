@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Indexing cuts a file into chunks about 14% faster: a node's name is looked up
+  only once its kind says it can be a declaration. The index it writes is
+  byte for byte the same.
 - `ripsem callers` reads a long call chain in time linear in its length. A
   20,000-link method chain took 100 seconds and 11 GB in PHP, and several seconds
   in every other language. In PHP a call on the result of another call

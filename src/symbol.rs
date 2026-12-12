@@ -107,9 +107,10 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     match is_binding(node.kind()) {
         true => Some(("fn", bound_function_name(node)?)),
         false => {
+            let kind = declared_kind(node.kind())?;
             let (start, end) = declared_name(node)?;
             let start = kotlin_receiver(node).unwrap_or(start);
-            Some((declared_kind(node.kind())?, (start, end)))
+            Some((kind, (start, end)))
         }
     }
 }
@@ -120,22 +121,26 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
 /// Both spans are contiguous in the source.
 #[cfg(feature = "treesitter")]
 fn csharp_operator(node: &tree_sitter::Node) -> Option<(usize, usize)> {
+    let operator = match node.kind() {
+        "operator_declaration" => true,
+        "conversion_operator_declaration" => false,
+        _ => return None,
+    };
     let mut cursor = node.walk();
     let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
-    match node.kind() {
-        "operator_declaration" => {
+    match operator {
+        true => {
             let at = children.iter().position(|c| c.kind() == "operator")?;
             let symbol = children.get(at + 1)?;
             Some((children[at].start_byte(), symbol.end_byte()))
         }
-        "conversion_operator_declaration" => {
+        false => {
             let keyword = children
                 .iter()
                 .find(|c| matches!(c.kind(), "implicit" | "explicit"))?;
             let target = node.child_by_field_name("type")?;
             Some((keyword.start_byte(), target.end_byte()))
         }
-        _ => None,
     }
 }
 
