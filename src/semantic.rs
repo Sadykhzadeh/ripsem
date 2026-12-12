@@ -332,11 +332,11 @@ impl Emitter<'_> {
         let splits = scope.is_none_or(Symbol::is_container);
         let mut group: Vec<Node> = Vec::new();
         let mut lines = 0usize;
-        for child in children.iter().copied() {
+        for (at, child) in children.iter().copied().enumerate() {
             let child_lines = node_lines(&child, self.text);
             if splits && let Some(unit) = self.unit(child, scope) {
                 let carves = self.carves(&unit);
-                let lead = self.lead_in(&children[0], &child);
+                let lead = self.lead_in(&children[0], &children[..at], &child);
                 let begin = lead.unwrap_or(child);
                 let size = last_row(&child, self.text) - begin.start_position().row + 1;
                 if carves || (size <= self.max_lines && self.stands_alone(&unit)) {
@@ -407,7 +407,9 @@ impl Emitter<'_> {
                 lines = 0;
                 self.walk(child, scope);
             } else if lines + child_lines > self.max_lines {
-                let lead = group.first().and_then(|s| self.lead_in(s, &child));
+                let lead = group
+                    .first()
+                    .and_then(|s| self.lead_in(s, &children[..at], &child));
                 let keep = match lead {
                     Some(first) => group
                         .iter()
@@ -525,23 +527,30 @@ impl Emitter<'_> {
     }
 
     /// The comments and attributes right above `next`, back to `start` at most,
-    /// that open a chunk with it within the size limit: the first of them. A
+    /// that open a chunk with it within the size limit: the first of them.
+    /// `before` holds the named siblings above `next`, in order. A
     /// doc comment or a `#[test]` belongs with the declaration below it, not at
     /// the end of the chunk before. One after code on the same line, or with a
     /// blank line below it, is about something else.
-    fn lead_in<'t>(&self, start: &Node<'t>, next: &Node<'t>) -> Option<Node<'t>> {
+    fn lead_in<'t>(
+        &self,
+        start: &Node<'t>,
+        before: &[Node<'t>],
+        next: &Node<'t>,
+    ) -> Option<Node<'t>> {
         if is_lead(next) {
             return None;
         }
         let end = last_row(next, self.text);
         let mut first = None;
         let mut below = *next;
-        while let Some(node) = below.prev_named_sibling() {
-            let trailing = node
-                .prev_named_sibling()
-                .is_some_and(|before| last_row(&before, self.text) == node.start_position().row);
+        for (at, &node) in before.iter().enumerate().rev() {
+            let trailing = || {
+                at.checked_sub(1)
+                    .is_some_and(|i| last_row(&before[i], self.text) == node.start_position().row)
+            };
             if !is_lead(&node)
-                || trailing
+                || trailing()
                 || node.start_byte() < start.start_byte()
                 || last_row(&node, self.text) + 1 < below.start_position().row
                 || end - node.start_position().row + 1 > self.max_lines
@@ -752,10 +761,12 @@ fn past_prefixes<'tree>(node: &Node<'tree>, text: &str) -> Node<'tree> {
     while let Some(parent) = current.parent() {
         let tail = &text[current.end_byte()..parent.end_byte()];
         let same_row = parent.start_position().row == current.start_position().row;
-        let follows_its_kind = current
-            .prev_named_sibling()
-            .is_some_and(|previous| previous.kind() == current.kind());
-        if !same_row || !matches!(tail, "" | ";") || follows_its_kind {
+        if !same_row
+            || !matches!(tail, "" | ";")
+            || current
+                .prev_named_sibling()
+                .is_some_and(|previous| previous.kind() == current.kind())
+        {
             break;
         }
         current = parent;
