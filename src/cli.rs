@@ -1348,7 +1348,7 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool
     let path = mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?
         .ok_or_else(|| anyhow::anyhow!("'{raw}' names no file"))?;
     pipeline::build_first_index(&config)?;
-    let declarations = pipeline::outline(&config, &path)?;
+    let declarations = pipeline::outline_once(&config, &path)?;
     if quiet {
         std::process::exit(i32::from(declarations.is_empty()));
     }
@@ -1389,7 +1389,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         opts.since.as_deref(),
     )?;
     pipeline::build_first_index(&config)?;
-    let found = pipeline::definitions(&config, name.trim(), scope.as_ref())?;
+    let found = pipeline::definitions_once(&config, name.trim(), scope.as_ref())?;
     if opts.quiet {
         std::process::exit(i32::from(found.is_empty()));
     }
