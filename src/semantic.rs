@@ -18,6 +18,7 @@ pub fn chunk(text: &str, spec: &LangSpec, max_lines: usize, overlap: usize) -> O
     let mut emitter = Emitter {
         text,
         max_lines: max_lines.max(1),
+        root: tree.root_node().id(),
         overlap,
         out: Vec::new(),
         last: None,
@@ -151,6 +152,8 @@ fn last_row(node: &Node, text: &str) -> usize {
 struct Emitter<'a> {
     text: &'a str,
     max_lines: usize,
+    /// The id of the tree's root node, which is the one node with no parent.
+    root: usize,
     overlap: usize,
     out: Vec<Chunk>,
     /// Where the text of the last record cut from nodes starts, and the row
@@ -261,7 +264,7 @@ impl Emitter<'_> {
     /// too large for one chunk keeps its name. The piece holding its first line
     /// also declares it, which is where a search for the name should land.
     fn walk(&mut self, node: Node, enclosing: Option<&Symbol>) {
-        let root = node.parent().is_none();
+        let root = node.id() == self.root;
         if node_lines(&node, self.text) <= self.max_lines && !(root && self.has_units(&node)) {
             self.push(&node, &node, enclosing, None, None);
             return;
@@ -658,6 +661,9 @@ impl Emitter<'_> {
             });
         }
         let scope = declared.as_ref().or(enclosing);
+        if node.child_count() == 0 {
+            return;
+        }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             self.declarations_within(child, scope, out);
@@ -690,6 +696,9 @@ impl Emitter<'_> {
         if let Some(found) = self.declared(node, enclosing) {
             return Some(found);
         }
+        if node.child_count() == 0 {
+            return None;
+        }
         let mut cursor = node.walk();
         node.named_children(&mut cursor)
             .find_map(|child| self.declaration_within(&child, enclosing))
@@ -719,6 +728,9 @@ impl Emitter<'_> {
             });
         }
         let scope = declared.as_ref().or(enclosing);
+        if node.child_count() == 0 {
+            return;
+        }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             self.documentation(child, scope);
