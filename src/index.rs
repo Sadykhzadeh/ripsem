@@ -311,12 +311,20 @@ impl Index {
         self.records.iter().any(|r| scope.admits(&r.path))
     }
 
-    /// Keys are borrowed, so a file's path is not copied once per chunk.
+    /// Keys are borrowed, so a file's path is not copied once per chunk. The
+    /// chunks of a file follow one another, so a chunk that repeats the file of
+    /// the one before it is not hashed again.
     pub fn file_hashes(&self) -> HashMap<&str, u64> {
-        self.records
-            .iter()
-            .map(|r| (r.path.as_str(), r.file_hash))
-            .collect()
+        let mut hashes = HashMap::new();
+        let mut last = None;
+        for record in &self.records {
+            let file = (record.path.as_str(), record.file_hash);
+            if last != Some(file) {
+                hashes.insert(file.0, file.1);
+                last = Some(file);
+            }
+        }
+        hashes
     }
 
     /// Whether a query embedded by `model` on `backend` can be compared with
@@ -1785,6 +1793,20 @@ mod tests {
         let hashes = index.file_hashes();
         assert_eq!(hashes.get("x.rs"), Some(&42));
         assert_eq!(hashes.len(), 3);
+    }
+
+    #[test]
+    fn file_hashes_keep_the_last_hash_of_a_path_whose_chunks_do_not_follow_each_other() {
+        let mut index = Index::new(3, Backend::Hash, "test".into());
+        for (path, hash) in [("a.rs", 1), ("a.rs", 4), ("b.rs", 2), ("a.rs", 3)] {
+            let mut chunk = record(path, vec![1.0, 0.0, 0.0]);
+            chunk.file_hash = hash;
+            index.records.push(chunk);
+        }
+        let hashes = index.file_hashes();
+        assert_eq!(hashes.len(), 2);
+        assert_eq!(hashes["a.rs"], 3);
+        assert_eq!(hashes["b.rs"], 2);
     }
 
     /// Run: cargo test --release bench_fused_search -- --ignored --nocapture

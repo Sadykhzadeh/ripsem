@@ -750,8 +750,6 @@ fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<Str
     } else {
         match Index::load(&path) {
             Ok(index) => {
-                let files: std::collections::HashSet<&str> =
-                    index.records.iter().map(|r| r.path.as_str()).collect();
                 let meta = std::fs::metadata(&path).ok();
                 let size = meta.as_ref().map_or(0, |m| m.len());
                 let written = meta
@@ -763,7 +761,7 @@ fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<Str
                     path: show_path(&path),
                     size_bytes: size,
                     chunks: index.records.len(),
-                    files: files.len(),
+                    files: index.file_hashes().len(),
                     named: index.records.iter().filter(|r| r.symbol.is_some()).count(),
                     ann: index.ann.is_some(),
                     index_backend: index.backend,
