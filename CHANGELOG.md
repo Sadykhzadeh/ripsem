@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An MCP `offset` too large for a 64-bit integer, such as `1e20`, is a tool error
+  like any other offset outside the schema, where it was read as the largest
+  integer and answered "No further results."
 - `ripsem callers` parses only the files that hold the name as a word, not those
   where it sits inside longer identifiers: for `get` about 17% less time on 3,300
   Rust files and 31% on 3,600 files in several languages, with the same output.

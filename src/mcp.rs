@@ -1433,7 +1433,7 @@ fn filters<'a>(given: &dyn Fn(&str) -> Option<&'a Value>) -> Result<Filters> {
             .as_u64()
             .or_else(|| {
                 v.as_f64()
-                    .filter(|f| f.fract() == 0.0 && *f >= 0.0)
+                    .filter(|f| f.fract() == 0.0 && (0.0..18_446_744_073_709_551_616.0).contains(f))
                     .map(|f| f as u64)
             })
             .and_then(|n| usize::try_from(n).ok())
@@ -3364,7 +3364,14 @@ mod tests {
 
     #[test]
     fn an_offset_outside_the_schema_is_a_tool_error() {
-        for offset in [json!(-1), json!(1.5), json!("2"), json!(true)] {
+        for offset in [
+            json!(-1),
+            json!(1.5),
+            json!("2"),
+            json!(true),
+            json!(1e20),
+            serde_json::from_str("99999999999999999999").unwrap(),
+        ] {
             let text = tool_error(json!({ "query": "x", "offset": offset }));
             assert!(
                 text.contains("'offset' must be a whole number, 0 or more"),
