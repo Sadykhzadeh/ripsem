@@ -677,7 +677,7 @@ fn status_json(
 
 /// The document `status --json` prints, for the MCP `index_status` tool.
 pub(crate) fn status_report(config: &Config) -> Value {
-    let (facts, error) = index_facts(config, false);
+    let (facts, error) = index_facts(config, false, false);
     status_value(
         &config.model,
         config.backend,
@@ -742,8 +742,14 @@ fn status_value(
 
 /// What the index file on disk holds, and how far the tree has drifted from
 /// it. A missing file and an unreadable index both yield no facts; only the
-/// latter carries an error.
-fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<String>) {
+/// latter carries an error. A caller that exits right after, as `ripsem status`
+/// does, passes `exiting` so the index is left to the exit, not freed record by
+/// record.
+fn index_facts(
+    config: &Config,
+    verify: bool,
+    exiting: bool,
+) -> (Option<IndexFacts>, Option<String>) {
     let path = config.index_path();
     if !path.exists() {
         (None, None)
@@ -772,6 +778,9 @@ fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<Str
                     drift,
                     changed: verify.then(|| pipeline::changed_on_disk(config, &index)),
                 };
+                if exiting {
+                    pipeline::leave_to_exit(index);
+                }
                 (Some(facts), None)
             }
             Err(e) => (None, Some(e.to_string())),
@@ -781,7 +790,7 @@ fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<Str
 
 fn cmd_status(root: &Path, as_json: bool, verify: bool) -> Result<()> {
     let config = load_config(root)?;
-    let (facts, error) = index_facts(&config, verify);
+    let (facts, error) = index_facts(&config, verify, true);
 
     if as_json {
         out!(

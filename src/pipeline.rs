@@ -251,7 +251,7 @@ pub fn index_repo_once(config: &Config, force: bool) -> Result<IndexStats> {
 /// Freeing every record of a large index one by one takes about as long as a
 /// refresh that finds nothing to do (177 ms for 211k chunks), and the process
 /// is about to give all of its memory back at once anyway.
-fn leave_to_exit<T>(value: T) {
+pub(crate) fn leave_to_exit<T>(value: T) {
     std::mem::forget(value);
 }
 
