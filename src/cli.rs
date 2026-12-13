@@ -677,7 +677,7 @@ fn status_json(
 
 /// The document `status --json` prints, for the MCP `index_status` tool.
 pub(crate) fn status_report(config: &Config) -> Value {
-    let (facts, error) = index_facts(config, false);
+    let (facts, error) = index_facts(config, false, false);
     status_value(
         &config.model,
         config.backend,
@@ -742,16 +742,20 @@ fn status_value(
 
 /// What the index file on disk holds, and how far the tree has drifted from
 /// it. A missing file and an unreadable index both yield no facts; only the
-/// latter carries an error.
-fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<String>) {
+/// latter carries an error. A caller that exits right after, as `ripsem status`
+/// does, passes `exiting` so the index is left to the exit, not freed record by
+/// record.
+fn index_facts(
+    config: &Config,
+    verify: bool,
+    exiting: bool,
+) -> (Option<IndexFacts>, Option<String>) {
     let path = config.index_path();
     if !path.exists() {
         (None, None)
     } else {
         match Index::load(&path) {
             Ok(index) => {
-                let files: std::collections::HashSet<&str> =
-                    index.records.iter().map(|r| r.path.as_str()).collect();
                 let meta = std::fs::metadata(&path).ok();
                 let size = meta.as_ref().map_or(0, |m| m.len());
                 let written = meta
@@ -763,7 +767,7 @@ fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<Str
                     path: show_path(&path),
                     size_bytes: size,
                     chunks: index.records.len(),
-                    files: files.len(),
+                    files: index.file_hashes().len(),
                     named: index.records.iter().filter(|r| r.symbol.is_some()).count(),
                     ann: index.ann.is_some(),
                     index_backend: index.backend,
@@ -774,6 +778,9 @@ fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<Str
                     drift,
                     changed: verify.then(|| pipeline::changed_on_disk(config, &index)),
                 };
+                if exiting {
+                    pipeline::leave_to_exit(index);
+                }
                 (Some(facts), None)
             }
             Err(e) => (None, Some(e.to_string())),
@@ -783,7 +790,7 @@ fn index_facts(config: &Config, verify: bool) -> (Option<IndexFacts>, Option<Str
 
 fn cmd_status(root: &Path, as_json: bool, verify: bool) -> Result<()> {
     let config = load_config(root)?;
-    let (facts, error) = index_facts(&config, verify);
+    let (facts, error) = index_facts(&config, verify, true);
 
     if as_json {
         out!(
@@ -1341,7 +1348,7 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool
     let path = mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?
         .ok_or_else(|| anyhow::anyhow!("'{raw}' names no file"))?;
     pipeline::build_first_index(&config)?;
-    let declarations = pipeline::outline(&config, &path)?;
+    let declarations = pipeline::outline_once(&config, &path)?;
     if quiet {
         std::process::exit(i32::from(declarations.is_empty()));
     }
@@ -1382,7 +1389,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         opts.since.as_deref(),
     )?;
     pipeline::build_first_index(&config)?;
-    let found = pipeline::definitions(&config, name.trim(), scope.as_ref())?;
+    let found = pipeline::definitions_once(&config, name.trim(), scope.as_ref())?;
     if opts.quiet {
         std::process::exit(i32::from(found.is_empty()));
     }

@@ -251,7 +251,7 @@ pub fn index_repo_once(config: &Config, force: bool) -> Result<IndexStats> {
 /// Freeing every record of a large index one by one takes about as long as a
 /// refresh that finds nothing to do (177 ms for 211k chunks), and the process
 /// is about to give all of its memory back at once anyway.
-fn leave_to_exit<T>(value: T) {
+pub(crate) fn leave_to_exit<T>(value: T) {
     std::mem::forget(value);
 }
 
@@ -2000,6 +2000,15 @@ pub fn similar_page(
 /// start. The file is read again first when it changed, and no model runs
 /// unless a changed file has to be embedded.
 pub fn outline(config: &Config, path: &str) -> Result<Vec<Declaration>> {
+    outline_in(config, path, false)
+}
+
+/// [`outline`] for a process that exits soon after, such as `ripsem outline`.
+pub fn outline_once(config: &Config, path: &str) -> Result<Vec<Declaration>> {
+    outline_in(config, path, true)
+}
+
+fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declaration>> {
     if !config.index_path().exists() {
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
@@ -2008,7 +2017,11 @@ pub fn outline(config: &Config, path: &str) -> Result<Vec<Declaration>> {
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
-    declarations_of(&index, path)
+    let found = declarations_of(&index, path);
+    if exiting {
+        leave_to_exit(index);
+    }
+    found
 }
 
 /// The declarations `index` holds for the file `path`, in the order they start.
@@ -2047,6 +2060,24 @@ pub fn definitions(
     name: &str,
     scope: Option<&Scope>,
 ) -> Result<Vec<(String, Declaration)>> {
+    definitions_in(config, name, scope, false)
+}
+
+/// [`definitions`] for a process that exits soon after, such as `ripsem symbol`.
+pub fn definitions_once(
+    config: &Config,
+    name: &str,
+    scope: Option<&Scope>,
+) -> Result<Vec<(String, Declaration)>> {
+    definitions_in(config, name, scope, true)
+}
+
+fn definitions_in(
+    config: &Config,
+    name: &str,
+    scope: Option<&Scope>,
+    exiting: bool,
+) -> Result<Vec<(String, Declaration)>> {
     if !config.index_path().exists() {
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
@@ -2055,7 +2086,11 @@ pub fn definitions(
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
-    definitions_of(&index, name, scope)
+    let found = definitions_of(&index, name, scope);
+    if exiting {
+        leave_to_exit(index);
+    }
+    found
 }
 
 /// The declarations `index` holds under the name `name`, as [`definitions`]
