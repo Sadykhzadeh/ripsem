@@ -183,13 +183,55 @@ fn kotlin_receiver(node: &tree_sitter::Node) -> Option<usize> {
 
 #[cfg(feature = "treesitter")]
 pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
+    let name = without_template_arguments(name);
     Symbol {
         kind: kind.to_string(),
         name: match enclosing {
             Some(outer) => format!("{}::{name}", outer.name),
-            None => name.to_string(),
+            None => name.into_owned(),
         },
     }
+}
+
+/// A C++ qualifier with template arguments, as in `Box<T>::put` where a member
+/// is defined outside its class, names the class as its declaration does:
+/// `Box`. The last part is kept whole, so `operator<` stays as it is.
+#[cfg(feature = "treesitter")]
+fn without_template_arguments(name: &str) -> std::borrow::Cow<'_, str> {
+    if !name.contains('<') {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    let bytes = name.as_bytes();
+    let mut depth = 0usize;
+    let mut last_scope = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => depth += 1,
+            b'>' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 && bytes.get(i + 1) == Some(&b':') => {
+                last_scope = Some(i);
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(end) = last_scope else {
+        return std::borrow::Cow::Borrowed(name);
+    };
+    let mut prefix = String::with_capacity(end);
+    let mut depth = 0usize;
+    for c in name[..end].chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => prefix.push(c),
+            _ => {}
+        }
+    }
+    prefix.push_str(&name[end..]);
+    std::borrow::Cow::Owned(prefix)
 }
 
 /// `struct point *p` in C and C++ names a type in a variable or a parameter,

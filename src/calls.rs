@@ -383,6 +383,17 @@ fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
     if node.kind() == "call" && node.child_by_field_name("arguments").is_some() {
         return None;
     }
+    // C#'s `a?.b()` wraps the call's name in a binding that follows the receiver.
+    if node.kind() == "conditional_access_expression" {
+        let mut cursor = node.walk();
+        let binding = node
+            .named_children(&mut cursor)
+            .find(|c| c.kind() == "member_binding_expression")?;
+        return Some((
+            node.child_by_field_name("condition"),
+            binding.child_by_field_name("name")?,
+        ));
+    }
     // Kotlin's grammar names no fields: the receiver comes first, the name last.
     if node.kind() == "navigation_expression" {
         let mut cursor = node.walk();
@@ -651,6 +662,22 @@ mod tests {
                 "StringBuilder 9:20 in fn Store::Load",
                 "Append 9:36 in fn Store::Load",
                 "ToString 9:49 in fn Store::Load",
+            ]
+        );
+    }
+
+    #[test]
+    fn csharp_null_conditional_calls_are_calls_too() {
+        let src = "class Run\n{\n    void Go()\n    {\n\
+                   \x20       _log?.Info(\"x\");\n\
+                   \x20       Cache.Items?.Clear();\n\
+                   \x20       a?.b.C(1);\n    }\n}\n";
+        assert_eq!(
+            sites("Run.cs", src),
+            [
+                "_log::Info 5:15 in fn Run::Go",
+                "Cache::Items::Clear 6:22 in fn Run::Go",
+                "a::b::C 7:14 in fn Run::Go",
             ]
         );
     }
