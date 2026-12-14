@@ -124,7 +124,8 @@
   other commands' lines are; its explanation moved to `ripsem callers --help`.
 - `--since` with a revision missing from a shallow clone says that it is a
   shallow clone and names `git fetch --unshallow`, where it said only that the
-  revision is unknown.
+  revision is unknown. The note is given for a relative revision such as
+  `HEAD~1` or a hexadecimal name, not for a plain unknown name.
 
 ## 0.4.0 (2026-12-14)
 

@@ -43,10 +43,19 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
         .collect())
 }
 
+/// Whether a revision of this shape names a commit that a shallow clone may
+/// lack: one counted back from another (`HEAD~1`, `HEAD^`) or a hexadecimal
+/// object name. A plain name such as `nosuchrev` is not one of those.
+fn could_be_missing_history(rev: &str) -> bool {
+    let relative = rev.contains('~') || rev.contains('^');
+    let hex = (4..=40).contains(&rev.len()) && rev.bytes().all(|b| b.is_ascii_hexdigit());
+    relative || hex
+}
+
 fn unknown_revision(dir: &str, rev: &str) -> anyhow::Error {
     let shallow =
         git(dir, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|out| out.trim() == "true");
-    if shallow {
+    if shallow && could_be_missing_history(rev) {
         anyhow::anyhow!(
             "unknown revision '{rev}': this is a shallow clone, which holds only part of the history; `git fetch --unshallow` fetches the rest"
         )
@@ -70,4 +79,26 @@ fn git(dir: &str, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_relative_or_hex_revision_can_be_missing_for_want_of_history() {
+        for rev in [
+            "HEAD~1",
+            "HEAD^",
+            "main~3",
+            "v1.2^2",
+            "1a2b3c4",
+            "deadbeefcafe",
+        ] {
+            assert!(could_be_missing_history(rev), "{rev}");
+        }
+        for rev in ["nosuchrev", "feature-x", "v1.2", "docs", "HEAD", "fab1z"] {
+            assert!(!could_be_missing_history(rev), "{rev}");
+        }
+    }
 }
