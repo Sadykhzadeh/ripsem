@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 40;
+const REVISION: u32 = 41;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -328,7 +328,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (40, expected),
+            (41, expected),
             "{seen}"
         );
     }
@@ -929,6 +929,15 @@ mod cutting {
             declared_labels("a.scala", scala),
             ["object Geometry", "fn Geometry::area"]
         );
+    }
+
+    #[test]
+    fn a_page_declares_only_the_functions_of_its_javascript_scripts() {
+        let html = "<script type=\"text/template\">\nfunction tmpl() {}\n</script>\n\
+                    <script type=\"application/json\">\nfunction json() {}\n</script>\n\
+                    <script type=\"text/x-handlebars\">\nfunction hbs() {}\n</script>\n\
+                    <script type=\"text/javascript\">\nfunction real() {}\n</script>\n";
+        assert_eq!(declared_labels("page.html", html), ["fn real"]);
     }
 
     #[test]

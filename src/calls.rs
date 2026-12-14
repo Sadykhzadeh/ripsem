@@ -805,6 +805,16 @@ mod tests {
     }
 
     #[test]
+    fn only_javascript_scripts_of_a_page_yield_calls() {
+        let page = "<script type=\"text/template\">\n  go(1);\n</script>\n\
+                    <script type=\"application/json\">{\"a\": go(2)}</script>\n\
+                    <script type=\"text/x-handlebars\">{{go 3}}</script>\n\
+                    <script type=\"module\">\n  go(4);\n</script>\n\
+                    <script type='text/javascript'>go(5);</script>\n";
+        assert_eq!(sites("a.html", page), ["go 7:3 in -", "go 9:32 in -"]);
+    }
+
+    #[test]
     fn calls_in_a_page_script_are_calls_at_their_lines_in_the_page() {
         let page = "<html>\n<body>\n<script>\nfunction run() {\n  startApp(1);\n}\n\
                     function startApp(x) {}\n</script>\n</body>\n</html>\n";

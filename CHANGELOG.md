@@ -21,7 +21,8 @@
   of `new` on `Widget`, so `callers Widget` missed it.
 - `ripsem outline`, `symbol` and `callers` read the JavaScript in an HTML page's
   `<script>` elements: its functions are declared, and its calls are found at
-  their lines in the page. An HTML file had none of these before.
+  their lines in the page. An HTML file had none of these before. Scripts of
+  another type, such as a template or JSON, are not read.
 - `ripsem callers` qualifies a method called on a new object by its class, so
   `new Client(opts).connect()` is a call of `Client::connect`, as `callers
   Client.connect` needs; before the qualifier was empty.
