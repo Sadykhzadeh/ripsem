@@ -864,6 +864,7 @@ fn find_callers(
         Err(e) => return tool_error(id, &e),
     };
     let (limit, offset) = (filters.limit, filters.offset);
+    let filtered = scope.is_some() || !prefixes.is_empty();
     let found = match session {
         Some(s) => s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
@@ -873,7 +874,7 @@ fn find_callers(
             .and_then(|s| s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes)),
     };
     match found {
-        Ok(page) => ok(id, callers_result(page, offset, &query)),
+        Ok(page) => ok(id, callers_result(page, offset, &query, filtered)),
         Err(e) => tool_error(id, &e),
     }
 }
@@ -924,15 +925,19 @@ fn parse_callers(
 }
 
 /// The text of a `find_callers` answer with no call: a name that is declared
-/// but never called is told from one the index does not hold.
+/// but never called is told from one the index does not hold, and a name the
+/// filters leave out is not said to be absent from the index.
 #[cfg(feature = "treesitter")]
-fn no_calls_text(query: &crate::callers::Query, declared: usize) -> String {
+fn no_calls_text(query: &crate::callers::Query, declared: usize, filtered: bool) -> String {
     let (name, callee) = (
         crate::cli::printable(&query.raw),
         crate::cli::printable(&query.callee),
     );
     match declared {
-        0 => format!("No calls of {name} found, and no declaration named {callee} in the index."),
+        0 => format!(
+            "No calls of {name} found, and no declaration named {callee} {}.",
+            where_it_looked(filtered)
+        ),
         n => format!(
             "No calls of {name} found, but {callee} is declared {} in the index; the symbol tool shows where.",
             crate::cli::plural(n, "time")
@@ -940,15 +945,29 @@ fn no_calls_text(query: &crate::callers::Query, declared: usize) -> String {
     }
 }
 
+/// Where a lookup looked, for the answers that name nothing: the whole index,
+/// or only the files the filters keep.
+fn where_it_looked(filtered: bool) -> &'static str {
+    match filtered {
+        true => "in the files the filters keep",
+        false => "in the index",
+    }
+}
+
 /// What one page of call sites answers: a line per call, where the next page
 /// starts, and the calls as data.
 #[cfg(feature = "treesitter")]
-fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::callers::Query) -> Value {
+fn callers_result(
+    page: pipeline::CallPage,
+    offset: usize,
+    query: &crate::callers::Query,
+    filtered: bool,
+) -> Value {
     let next_offset = page.more.then_some(offset + page.hits.len());
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => nothing_further(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_calls_text(query, page.declared) }],
+            "content": [{ "type": "text", "text": no_calls_text(query, page.declared, filtered) }],
             "isError": false
         }),
         false => {
@@ -1177,6 +1196,7 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         Err(e) => return tool_error(id, &e),
     };
     let name = call.name;
+    let filtered = call.scope.is_some();
     let held = session.and_then(|searcher| {
         pipeline::held_definitions(config, searcher, &name, call.scope.as_ref())
     });
@@ -1191,8 +1211,9 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         Ok(found) => {
             let text = if found.is_empty() {
                 format!(
-                    "no declaration named {} in the index",
-                    crate::cli::printable(&name)
+                    "no declaration named {} {}",
+                    crate::cli::printable(&name),
+                    where_it_looked(filtered)
                 )
             } else {
                 found
@@ -3915,6 +3936,43 @@ mod tests {
                 "{tool}: {resp}"
             );
         }
+    }
+
+    /// A declaration or call that the filters leave out is not reported as
+    /// absent from the index: the answer names the filters as the reason.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_name_the_filters_leave_out_is_not_reported_as_absent_from_the_index() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "auth.rs",
+            "pub fn load() {}\n\npub fn run() {\n    load();\n}\n",
+        );
+        dir.write("sync.py", "def refresh():\n    pass\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let symbol = call_tool(&config, "symbol", json!({ "name": "load", "lang": "py" }));
+        assert_eq!(symbol["result"]["isError"], false, "{symbol}");
+        assert_eq!(
+            symbol["result"]["content"][0]["text"],
+            "no declaration named load in the files the filters keep",
+            "{symbol}"
+        );
+
+        let callers = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "lang": "py" }),
+        );
+        let text = callers["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("in the files the filters keep"), "{callers}");
+        assert!(!text.contains("in the index"), "{callers}");
     }
 
     #[test]
