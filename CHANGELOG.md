@@ -37,6 +37,16 @@
   among the best-ranked places, where they said only "No matches.".
 - The MCP `symbol` and `find_callers` tools say that the filters left a name out,
   where they said it was not in the index.
+- `ripsem callers` says a name is declared in the index when `--in`, `--lang`,
+  `-g` or `--since` leave its file out of the search, where it said no
+  declaration of that name existed.
+- `ripsem symbol` with `--in`, `--lang`, `-g` or `--since` says no declaration
+  is found "in the files the filters keep" rather than "in the index", which
+  it still was.
+- `ripsem uninstall` tells you to restart the agent only when it removed
+  something, where it said so even when nothing of ripsem was there.
+- The `callers` line in `ripsem --help` is its one-sentence summary, as the
+  other commands' lines are; its explanation moved to `ripsem callers --help`.
 
 ## 0.4.0 (2026-12-14)
 

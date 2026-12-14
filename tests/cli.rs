@@ -1388,6 +1388,14 @@ fn help_has_examples_for_search_and_short_summaries_at_the_top() {
         .find(|line| line.trim_start().starts_with("similar"))
         .unwrap();
     assert!(similar.len() <= 100, "{similar}");
+    let commands = top
+        .lines()
+        .skip_while(|line| !line.starts_with("Commands:"))
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty());
+    for line in commands {
+        assert!(line.len() <= 100, "{line}");
+    }
 }
 
 #[test]
@@ -1597,6 +1605,27 @@ fn symbol_finds_a_name_in_every_file_of_the_index() {
         stderr(&none).contains("no declaration named missing"),
         "{}",
         stderr(&none)
+    );
+}
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_no_declaration_note_names_the_filters_when_they_leave_it_out() {
+    let dir = repository_with_calls();
+    // `save` is declared in src/store.rs, which `--in web` leaves out.
+    let filtered = ripsem(&dir.path, &["symbol", "save", "--in", "web"]);
+    assert!(filtered.status.success(), "{}", stderr(&filtered));
+    assert_eq!(stdout(&filtered), "");
+    assert!(
+        stderr(&filtered).contains("no declaration named save in the files the filters keep"),
+        "{}",
+        stderr(&filtered)
+    );
+    let plain = ripsem(&dir.path, &["symbol", "missing"]);
+    assert!(
+        stderr(&plain).contains("no declaration named missing in the index"),
+        "{}",
+        stderr(&plain)
     );
 }
 
@@ -4065,6 +4094,20 @@ fn callers_takes_paths_and_reports_nothing_with_the_search_exit_codes() {
 
 #[test]
 #[cfg(feature = "treesitter")]
+fn callers_no_call_note_counts_declarations_outside_the_filter() {
+    let dir = repository_with_calls();
+    // `save` is declared in src/store.rs, which `--in web` leaves out: the note
+    // must still say the index holds it, not that no declaration exists.
+    let plain = ripsem(&dir.path, &["callers", "save", "--in", "web"]);
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    assert_eq!(
+        stdout(&plain).trim(),
+        "no calls of save found, but save is declared 1 time in the index; `ripsem symbol save` shows where"
+    );
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
 fn callers_narrows_to_the_qualifier_a_call_was_written_with() {
     let dir = repository_with_calls();
     let qualified = ripsem(&dir.path, &["callers", "store::load", "--vimgrep"]);
@@ -4492,6 +4535,11 @@ fn uninstall_takes_out_what_install_put_in_and_says_so() {
     let again = ripsem(&dir.path, &["uninstall", "claude-code"]);
     assert!(again.status.success(), "{}", stderr(&again));
     assert!(stdout(&again).contains("nothing to remove"));
+    assert!(
+        !stdout(&again).contains("restart"),
+        "nothing was removed, so there is nothing to restart for: {}",
+        stdout(&again)
+    );
 }
 
 /// `--jsonl` prints the objects of `--json` one to a line, in the same order,
