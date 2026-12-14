@@ -178,6 +178,22 @@ fn outline_of_a_markdown_file_lists_its_headings() {
     assert_eq!(stdout(&out), "1-11  heading Guide\n5-11  heading Install\n");
 }
 
+#[test]
+fn outline_of_a_markdown_file_finds_it_in_another_case_only_where_the_filesystem_does() {
+    let dir = TempDir::new();
+    dir.write("docs/guide.md", "# Guide\n\nIntro.\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let folds = cfg!(any(windows, target_os = "macos"));
+    let out = ripsem(&dir.path, &["outline", "docs/GUIDE.md"]);
+    assert_eq!(out.status.success(), folds, "{}", stderr(&out));
+    if folds {
+        assert_eq!(stdout(&out), "1-3  heading Guide\n");
+    }
+}
+
 #[cfg(feature = "treesitter")]
 #[test]
 fn outline_and_similar_find_a_file_named_in_another_case_only_where_the_filesystem_does() {

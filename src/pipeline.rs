@@ -2048,7 +2048,7 @@ fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declarat
         None => Index::load(&config.index_path())?,
     };
     let found = match crate::markdown::is_markdown(Path::new(path)) {
-        true => match index.records.iter().any(|r| r.path.as_str() == path) {
+        true => match index.records.iter().any(|r| same_file(&r.path, path)) {
             true => markdown_headings(config, path),
             false => Err(not_indexed(path)),
         },
