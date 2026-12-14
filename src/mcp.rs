@@ -703,20 +703,27 @@ fn handle_call(
     };
 
     match result {
-        Ok(page) => ok(id, search_result(page, min_score, offset)),
+        Ok(page) => ok(id, search_result(page, min_score, offset, text.is_some())),
         Err(e) => failed(id, &e),
     }
 }
 
 /// What one page of places answers: its text, where the next page starts, and
-/// the same hits as data for a revision that has structured output.
-fn search_result(page: pipeline::Page, min_score: Option<f32>, offset: usize) -> Value {
+/// the same hits as data for a revision that has structured output. `narrowed`
+/// says a `regex` was given, which is tried only on the best-ranked places.
+fn search_result(
+    page: pipeline::Page,
+    min_score: Option<f32>,
+    offset: usize,
+    narrowed: bool,
+) -> Value {
     let more = page.more(min_score);
     let found = page.hits.len();
     let hits = apply_min_score(page.hits, min_score);
     let mut result = match min_score {
         Some(min) if hits.is_empty() && found > 0 => below_threshold(min, found),
         _ if hits.is_empty() && offset > 0 => nothing_further(offset),
+        _ if hits.is_empty() && narrowed => no_regex_match(),
         _ => tool_result(&hits),
     };
     let next_offset = more.then_some(offset + hits.len());
@@ -779,7 +786,7 @@ fn find_similar(
         }),
     };
     match found {
-        Ok(page) => ok(id, search_result(page, min_score, offset)),
+        Ok(page) => ok(id, search_result(page, min_score, offset, text.is_some())),
         Err(e) => tool_error(id, &e),
     }
 }
@@ -1585,6 +1592,19 @@ fn below_threshold(min: f32, found: usize) -> Value {
     );
     json!({
         "content": [{ "type": "text", "text": text }],
+        "isError": false
+    })
+}
+
+/// No place among those a `regex` was tried on matches it. A bare "No matches."
+/// would read as the code not being there, when the pattern only looked at the
+/// best-ranked places.
+fn no_regex_match() -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": "No matches: none of the best-ranked places for this query matches the regex. The regex narrows the answer rather than searching the whole repository; use grep when every occurrence is needed."
+        }],
         "isError": false
     })
 }
@@ -3481,7 +3501,10 @@ mod tests {
             &searcher,
             json!({ "query": query, "regex": "no such text" }),
         );
-        assert_eq!(none, "No matches.");
+        assert!(
+            none.starts_with("No matches: none of the best-ranked"),
+            "{none}"
+        );
     }
 
     #[test]
@@ -3855,6 +3878,43 @@ mod tests {
             rows["declarations"].as_array().unwrap().is_empty(),
             "{rows}"
         );
+    }
+
+    /// A pattern is tried only on the best-ranked places, so an empty answer
+    /// with a regex says where the search looked and does not read as the code
+    /// being absent.
+    #[test]
+    fn a_regex_no_ranked_place_matches_says_where_it_looked() {
+        let (_dir, config, searcher) = paged_project();
+        for (tool, arguments) in [
+            (
+                "search",
+                json!({ "query": "verify password", "regex": "zzz_nomatch" }),
+            ),
+            (
+                "find_similar",
+                json!({ "path": "src/auth0.rs", "line": 1, "regex": "zzz_nomatch" }),
+            ),
+        ] {
+            let request = req(
+                "tools/call",
+                json!({ "name": tool, "arguments": arguments }),
+            );
+            let resp = handle(&config, Some(&searcher), &request).unwrap();
+            assert_eq!(resp["result"]["isError"], false, "{tool}: {resp}");
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("regex") && text.contains("best-ranked"),
+                "{tool}: {text}"
+            );
+            assert!(
+                resp["result"]["structuredContent"]["hits"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "{tool}: {resp}"
+            );
+        }
     }
 
     #[test]
