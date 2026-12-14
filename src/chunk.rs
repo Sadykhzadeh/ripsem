@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 44;
+const REVISION: u32 = 45;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -110,7 +110,7 @@ fn script_declarations(text: &str) -> Vec<Declaration> {
                     let symbol = crate::symbol::named(kind, &code[start..end], scope.as_ref());
                     out.push(Declaration {
                         symbol: symbol.clone(),
-                        start_line: row + node.start_position().row + 1,
+                        start_line: row + crate::symbol::declaration_row(&node) + 1,
                         end_line: row + node.end_position().row + 1,
                     });
                     Some(symbol)
@@ -328,7 +328,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (44, expected),
+            (45, expected),
             "{seen}"
         );
     }

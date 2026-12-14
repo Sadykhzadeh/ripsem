@@ -42,6 +42,10 @@
 - `callers` reads a call through the type it sits in as a call of that type: `Self::load()`
   in Rust, `self::load()` and `static::load()` in PHP, and `cls.load()` in Python
   are found by `callers Store::load`; before they were found only by the bare name.
+- A declaration's start line is its own keyword or name line in every language:
+  an annotation, attribute or decorator above it is no longer its first line in
+  Java, Kotlin, C#, PHP and TypeScript classes, as it already was in Python and
+  Rust. The annotation stays in the chunk text and in search results.
 - A Java enum constant and a Kotlin enum entry are outlined and found by `symbol`
   as enum members, as a Rust variant is; a Java constant was listed as a `const`
   and a Kotlin entry was not listed at all.

@@ -476,7 +476,7 @@ An array of the declarations of the file, in the order they start:
 | --- | --- | --- |
 | `kind` | string | The declaration kind, such as `fn`, `struct` or `impl`. |
 | `symbol` | string | The declaration's name, such as `Session::refresh`. |
-| `start_line` | number | The first line of the declaration, 1-based. |
+| `start_line` | number | The line the declaration starts on, past any annotation, attribute or decorator above it, 1-based. |
 | `end_line` | number | The last line of the declaration, 1-based and inclusive. |
 
 ### `symbol`
@@ -488,7 +488,7 @@ An array of the declarations with the name, in path and line order:
 | `path` | string | The file, relative to the root. |
 | `kind` | string | The declaration kind, such as `fn`, `struct` or `impl`. |
 | `symbol` | string | The declaration's qualified name, such as `Session::refresh`. |
-| `start_line` | number | The first line of the declaration, 1-based. |
+| `start_line` | number | The line the declaration starts on, past any annotation, attribute or decorator above it, 1-based. |
 | `end_line` | number | The last line of the declaration, 1-based and inclusive. |
 
 ### `callers`

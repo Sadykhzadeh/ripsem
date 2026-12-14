@@ -88,6 +88,31 @@ pub fn declaration(
     Some(named(kind, &text[start..end], enclosing))
 }
 
+/// The row a declaration starts on: the first token of its node that is not in
+/// an annotation, attribute or decorator. Java, Kotlin, C#, PHP and TypeScript
+/// put those inside the declaration's node, Python and Rust keep them outside,
+/// so a declaration starts at its own keyword or name line in every grammar.
+#[cfg(feature = "treesitter")]
+pub fn declaration_row(node: &tree_sitter::Node) -> usize {
+    first_token_past_annotations(*node).map_or(node.start_position().row, |token| {
+        token.start_position().row
+    })
+}
+
+#[cfg(feature = "treesitter")]
+fn first_token_past_annotations<'t>(node: tree_sitter::Node<'t>) -> Option<tree_sitter::Node<'t>> {
+    let kind = node.kind();
+    if kind.contains("annotation") || kind.contains("attribute_") || kind.contains("decorator") {
+        return None;
+    }
+    if node.child_count() == 0 {
+        return Some(node);
+    }
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .find_map(first_token_past_annotations)
+}
+
 /// The kind a node declares and the bytes of its name, before the name of an
 /// enclosing declaration is put in front of it. [`named`] completes it.
 #[cfg(feature = "treesitter")]

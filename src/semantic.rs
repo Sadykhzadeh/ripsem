@@ -296,7 +296,7 @@ impl Emitter<'_> {
                 0,
                 Declaration {
                     symbol,
-                    start_line: node.start_position().row + 1,
+                    start_line: crate::symbol::declaration_row(&node) + 1,
                     end_line: last_row(&node, self.text) + 1,
                 },
             );
@@ -564,7 +564,7 @@ impl Emitter<'_> {
     fn whole(&self, unit: &Unit) -> Declaration {
         Declaration {
             symbol: unit.symbol.clone(),
-            start_line: unit.node.start_position().row + 1,
+            start_line: crate::symbol::declaration_row(&unit.node) + 1,
             end_line: last_row(&unit.node, self.text) + 1,
         }
     }
@@ -671,7 +671,7 @@ impl Emitter<'_> {
         if let Some(symbol) = &declared {
             out.push(Declaration {
                 symbol: symbol.clone(),
-                start_line: node.start_position().row + 1,
+                start_line: crate::symbol::declaration_row(&node) + 1,
                 end_line: last_row(&node, self.text) + 1,
             });
         }
@@ -1115,6 +1115,74 @@ mod tests {
                 "{file}: got {found:?}"
             );
         }
+    }
+
+    /// Every declaration of a file's chunks as its label and lines, once each.
+    fn declared_lines(file: &str, src: &str) -> Vec<(String, usize, usize)> {
+        let mut found: Vec<(String, usize, usize)> = chunk_source(file, src, 200)
+            .iter()
+            .flat_map(|c| {
+                c.declarations
+                    .iter()
+                    .map(|d| (d.symbol.label(), d.start_line, d.end_line))
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn a_declaration_starts_at_its_own_line_past_its_annotations_in_every_grammar() {
+        let java = "@Service\n@Deprecated\npublic class Store {\n    @Override\n    public void load() {}\n}\n";
+        assert_eq!(
+            declared_lines("Store.java", java),
+            [
+                ("class Store".to_string(), 3, 6),
+                ("fn Store::load".to_string(), 5, 5),
+            ]
+        );
+        let kotlin = "@Service\nclass Store {\n    @Override\n    fun load() {}\n}\n";
+        assert_eq!(
+            declared_lines("Store.kt", kotlin),
+            [
+                ("class Store".to_string(), 2, 5),
+                ("fn Store::load".to_string(), 4, 4),
+            ]
+        );
+        let csharp =
+            "[Serializable]\npublic class Store\n{\n    [Obsolete]\n    public void Load() {}\n}\n";
+        assert_eq!(
+            declared_lines("Store.cs", csharp),
+            [
+                ("class Store".to_string(), 2, 6),
+                ("fn Store::Load".to_string(), 5, 5),
+            ]
+        );
+        let php = "<?php\n#[Attr]\nclass Store {\n    #[Route]\n    public function load() {}\n}\n";
+        assert_eq!(
+            declared_lines("Store.php", php),
+            [
+                ("class Store".to_string(), 3, 6),
+                ("fn Store::load".to_string(), 5, 5),
+            ]
+        );
+        let ts = "@Component({})\nclass Store {\n  @Input()\n  load(): void {}\n}\n";
+        assert_eq!(
+            declared_lines("Store.ts", ts),
+            [
+                ("class Store".to_string(), 2, 5),
+                ("fn Store::load".to_string(), 4, 4),
+            ]
+        );
+        let rust = "#[derive(Debug)]\nstruct Store;\n\n#[test]\nfn load() {}\n";
+        assert_eq!(
+            declared_lines("a.rs", rust),
+            [
+                ("fn load".to_string(), 5, 5),
+                ("struct Store".to_string(), 2, 2),
+            ]
+        );
     }
 
     #[test]
