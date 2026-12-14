@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In C, the struct or enum inside `typedef struct Point { ... } Point2;` is named
+  `Point`, where outline and symbol named it `Point2::Point`.
 - `search`, `similar` and `callers` take grep's `-B`, `-A` and `-C` (also
   `--before-context` and `--after-context`) to print the snippet lines before
   and after the line that names most of the query's words. They cannot be

@@ -234,6 +234,21 @@ fn has_body(node: &Node) -> bool {
             .is_some_and(|value| value.child_by_field_name("body").is_some())
 }
 
+/// What the declarations inside a node are named under. A C or C++ typedef
+/// declares the name it aliases, but the struct or enum it wraps is named by its
+/// own tag, so `typedef struct Point {..} Point2;` holds `Point`, not `Point2::Point`.
+fn scope_below<'a>(
+    node: &Node,
+    declared: Option<&'a Symbol>,
+    enclosing: Option<&'a Symbol>,
+) -> Option<&'a Symbol> {
+    if node.kind() == "type_definition" {
+        enclosing
+    } else {
+        declared.or(enclosing)
+    }
+}
+
 /// Comments, attributes and decorators belong to the declaration below them.
 fn is_lead(node: &Node) -> bool {
     let kind = node.kind();
@@ -271,7 +286,7 @@ impl Emitter<'_> {
         }
 
         let declared = self.declared(&node, enclosing);
-        let scope = declared.as_ref().or(enclosing);
+        let scope = scope_below(&node, declared.as_ref(), enclosing);
         let first = self.out.len();
         self.walk_children(node, scope, None);
         if let Some(symbol) = declared
@@ -660,7 +675,7 @@ impl Emitter<'_> {
                 end_line: last_row(&node, self.text) + 1,
             });
         }
-        let scope = declared.as_ref().or(enclosing);
+        let scope = scope_below(&node, declared.as_ref(), enclosing);
         if node.child_count() == 0 {
             return;
         }
@@ -727,7 +742,7 @@ impl Emitter<'_> {
                 }],
             });
         }
-        let scope = declared.as_ref().or(enclosing);
+        let scope = scope_below(&node, declared.as_ref(), enclosing);
         if node.child_count() == 0 {
             return;
         }
