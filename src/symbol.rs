@@ -108,6 +108,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = module_object_function(node, node_kind) {
         return Some(("fn", span));
     }
+    if let Some(span) = kotlin_secondary_constructor(node, node_kind) {
+        return Some(("fn", span));
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
@@ -152,6 +155,24 @@ fn csharp_operator(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
             Some((keyword.start_byte(), target.end_byte()))
         }
     }
+}
+
+/// A Kotlin secondary constructor has no name of its own: it is named by the
+/// class it constructs, as a Java constructor is.
+#[cfg(feature = "treesitter")]
+fn kotlin_secondary_constructor(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+) -> Option<(usize, usize)> {
+    if node_kind != "secondary_constructor" {
+        return None;
+    }
+    let class = node.parent()?.parent()?;
+    if class.kind() != "class_declaration" {
+        return None;
+    }
+    let name = class.child_by_field_name("name")?;
+    Some((name.start_byte(), name.end_byte()))
 }
 
 /// A function held by a property of an object literal at the top of a module,

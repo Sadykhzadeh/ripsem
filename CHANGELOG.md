@@ -24,6 +24,8 @@
   their lines in the page. An HTML file had none of these before.
 - `ripsem callers` reads a namespaced Ruby `Admin::Widget.new(...)` the same way,
   as a construction of `Widget` qualified by `Admin`.
+- A Kotlin secondary constructor is outlined as `fn Box::Box`, named by its class
+  as a Java constructor is; before it was not listed.
 - A function held by a property of an object literal at the top of a module,
   such as `parse` in `module.exports = { parse: function () {} }`, is outlined
   and found by `symbol` under its key.
