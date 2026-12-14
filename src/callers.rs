@@ -245,4 +245,100 @@ mod tests {
         assert!(!q.matches(&site("load", &["Store"])));
         assert!(!q.matches(&site("load", &["Index", "inner"])));
     }
+
+    /// The same call written as `Type.method`, as `Type::method` and as the bare
+    /// name finds the same calls in each language: the type-qualified call is
+    /// found by both qualified forms and the bare name finds it and the call on
+    /// an instance too. The expected lines are the type-qualified calls.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_method_is_found_the_same_way_in_each_language_whatever_the_form() {
+        const CASES: &[(&str, &str, &str, &[usize])] = &[
+            (
+                "a.rs",
+                "struct Store;\nimpl Store {\n    fn load() {}\n}\nfn main() {\n    Store::load();\n    let s = Store;\n    s.load();\n}\n",
+                "load",
+                &[6],
+            ),
+            (
+                "b.py",
+                "class Store:\n    @staticmethod\n    def load():\n        pass\n\ndef main():\n    Store.load()\n    s = Store()\n    s.load()\n",
+                "load",
+                &[7],
+            ),
+            (
+                "c.js",
+                "class Store {\n  static load() {}\n}\nfunction main() {\n  Store.load();\n  const s = new Store();\n  s.load();\n}\n",
+                "load",
+                &[5],
+            ),
+            (
+                "d.ts",
+                "class Store {\n  static load(): void {}\n}\nfunction main(): void {\n  Store.load();\n  const s = new Store();\n  s.load();\n}\n",
+                "load",
+                &[5],
+            ),
+            (
+                "e.go",
+                "package main\n\ntype Store struct{}\n\nfunc (s Store) Load() {}\n\nfunc main() {\n\tStore.Load(Store{})\n\tvar s Store\n\ts.Load()\n}\n",
+                "Load",
+                &[8],
+            ),
+            (
+                "f.java",
+                "class Store {\n    static void load() {}\n}\nclass Main {\n    void run() {\n        Store.load();\n        Store s = new Store();\n        s.load();\n    }\n}\n",
+                "load",
+                &[6],
+            ),
+            (
+                "g.cs",
+                "class Store\n{\n    public static void Load() {}\n}\nclass Main\n{\n    void Run()\n    {\n        Store.Load();\n        var s = new Store();\n        s.Load();\n    }\n}\n",
+                "Load",
+                &[9],
+            ),
+            (
+                "h.kt",
+                "class Store {\n    companion object {\n        fun load() {}\n    }\n}\nfun main() {\n    Store.load()\n    val s = Store()\n    s.load()\n}\n",
+                "load",
+                &[7],
+            ),
+            (
+                "i.rb",
+                "class Store\n  def self.load\n  end\nend\ndef main\n  Store.load\n  Store::load\n  s = Store.new\n  s.load\nend\n",
+                "load",
+                &[6, 7],
+            ),
+            (
+                "j.php",
+                "<?php\nclass Store {\n    public static function load() {}\n}\nfunction main() {\n    Store::load();\n    $s = new Store();\n    $s->load();\n}\n",
+                "load",
+                &[6],
+            ),
+        ];
+        let dir = crate::testutil::TempDir::new();
+        for (file, src, _, _) in CASES {
+            dir.write(file, src);
+        }
+        let root = dir.path();
+        let found = |file: &str, raw: &str| -> Vec<usize> {
+            let query = Query::parse(raw).unwrap();
+            let mut lines: Vec<usize> = find(root, &[file], &query)
+                .iter()
+                .map(|f| f.site.line)
+                .collect();
+            lines.sort_unstable();
+            lines
+        };
+        for (file, _, method, typed) in CASES {
+            let dotted = found(file, &format!("Store.{method}"));
+            let scoped = found(file, &format!("Store::{method}"));
+            let bare = found(file, method);
+            assert_eq!(dotted, *typed, "{file}: Store.{method}");
+            assert_eq!(scoped, *typed, "{file}: Store::{method}");
+            assert!(
+                typed.iter().all(|line| bare.contains(line)) && bare.len() > typed.len(),
+                "{file}: the bare name finds the type call and the instance call, got {bare:?}"
+            );
+        }
+    }
 }

@@ -39,6 +39,9 @@
   finds `Session::refresh` in the CLI and over MCP.
 - A Rust `const` or `static` declared inside a function is not outlined or found
   by `symbol`, as a `let` is not; before it was listed under the function.
+- A Java enum constant and a Kotlin enum entry are outlined and found by `symbol`
+  as enum members, as a Rust variant is; a Java constant was listed as a `const`
+  and a Kotlin entry was not listed at all.
 - A Go variable at the top of a file is outlined and found by `symbol` as a
   constant is, where it was not listed at all.
 - A C# destructor is named `~Box` in outline and symbol, where it was named like

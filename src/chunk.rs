@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 43;
+const REVISION: u32 = 44;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -328,7 +328,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (43, expected),
+            (44, expected),
             "{seen}"
         );
     }
@@ -793,6 +793,24 @@ mod cutting {
     }
 
     #[test]
+    fn a_java_enum_constant_is_declared_as_an_enum_member_like_a_rust_variant() {
+        let java = "enum Color {\n    RED,\n    GREEN\n}\n";
+        assert_eq!(
+            declared_labels("Color.java", java),
+            ["enum Color", "enum Color::RED", "enum Color::GREEN"]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_enum_entry_is_declared_as_an_enum_member_like_a_java_constant() {
+        let kotlin = "enum class Color {\n    RED,\n    GREEN(\"g\")\n}\n";
+        assert_eq!(
+            declared_labels("Color.kt", kotlin),
+            ["enum Color", "enum Color::RED", "enum Color::GREEN"]
+        );
+    }
+
+    #[test]
     fn a_dotted_namespace_is_named_whole() {
         let cs = "namespace Acme.Billing\n{\n    public class Invoice\n    {\n        public int Total()\n        {\n            return 1;\n        }\n    }\n}\n";
         assert_eq!(
@@ -992,6 +1010,7 @@ mod cutting {
                 "interface Named",
                 "fn Named::name",
                 "enum Color",
+                "enum Color::RED",
                 "interface Runner",
                 "fn Runner::run",
                 "class Box",

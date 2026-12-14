@@ -410,6 +410,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn headings_after_front_matter_and_in_setext_form_keep_their_lines_and_levels() {
+        let text = "---\ntitle: x\n# not a heading\n---\n\nGuide\n=====\n\nSetup\n-----\n\nbody\n";
+        let found: Vec<(String, usize, usize)> = headings(text)
+            .into_iter()
+            .map(|d| (d.symbol.name, d.start_line, d.end_line))
+            .collect();
+        assert_eq!(
+            found,
+            [("Guide".to_string(), 6, 12), ("Setup".to_string(), 9, 12),]
+        );
+        let text = "---\nkey: value\n...\n# Real\n\nx\n";
+        let found: Vec<usize> = headings(text).iter().map(|d| d.start_line).collect();
+        assert_eq!(found, [4]);
+    }
+
     fn cut(text: &str) -> Vec<Chunk> {
         chunk(text, 50).expect("headings")
     }
