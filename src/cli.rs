@@ -2094,10 +2094,12 @@ fn line_ending(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
-/// Writes `text` to `path`, making the directories on the way, unless this is a
-/// dry run.
+/// Writes `text` to `path`, making the directories on the way. A dry run prints
+/// the text the file would hold instead, and writes nothing.
 fn put(path: &Path, text: &str, dry: bool) -> Result<()> {
     if dry {
+        out!("resulting {}:", show_path(path));
+        out!("{}", text.trim_end_matches(['\r', '\n']));
         return Ok(());
     }
     if let Some(parent) = path.parent() {

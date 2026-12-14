@@ -4442,6 +4442,26 @@ fn install_dry_run_says_what_it_would_write_in_either_flag_position() {
     }
 }
 
+/// A dry run prints the file it would write as it would read afterwards, the
+/// entries it keeps included, and leaves the file as it was.
+#[test]
+fn install_dry_run_prints_the_file_it_would_write() {
+    let dir = TempDir::new();
+    let before = "{\n  \"mcpServers\": {\n    \"other\": {\"command\": \"other-server\"}\n  }\n}\n";
+    dir.write(".mcp.json", before);
+    let out = ripsem(&dir.path, &["install", "--dry-run", "claude-code"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let said = stdout(&out);
+    assert!(said.contains("resulting"), "{said}");
+    assert!(said.contains("\"other-server\""), "{said}");
+    assert!(said.contains("\"ripsem\""), "{said}");
+    assert!(said.contains("\"args\""), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path.join(".mcp.json")).unwrap(),
+        before
+    );
+}
+
 #[test]
 fn uninstall_takes_out_what_install_put_in_and_says_so() {
     let dir = TempDir::new();

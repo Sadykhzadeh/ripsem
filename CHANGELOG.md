@@ -6,6 +6,9 @@
   `--before-context` and `--after-context`) to print the snippet lines before
   and after the line that names most of the query's words. They cannot be
   combined with `--context`, which works as before.
+- `ripsem install --dry-run` and `ripsem uninstall --dry-run` print the file each
+  agent's config would hold afterwards, where they named only the files they
+  would change.
 
 ## 0.4.0 (2026-12-14)
 
