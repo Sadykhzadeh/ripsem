@@ -18,6 +18,8 @@
   such as `_log?.Info(x)` and `cache.Items?.Clear()`, which it missed before.
 - A C++ member defined outside its template class, as in `void Box<T>::put()`, is
   named `Box::put` as it is inside the class, so `symbol Box::put` finds it.
+- `ripsem install --dry-run` and `ripsem uninstall --dry-run` print the file each agent's config would hold afterwards, where they named only the files they would change.
+- On Windows and macOS, `.gitignore`, `.git/info/exclude` and `.ripsemignore` patterns match names without regard to case, as git does there, so `BUILD/` excludes `build/`.
 
 ## 0.4.0 (2026-12-14)
 

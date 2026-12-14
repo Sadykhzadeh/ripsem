@@ -291,6 +291,7 @@ fn builder(config: &Config, patterns: bool) -> Result<WalkBuilder> {
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
+        .ignore_case_insensitive(cfg!(any(windows, target_os = "macos")))
         .add_custom_ignore_filename(".ripsemignore");
 
     let defaults = match config.skip_generated && patterns {
@@ -695,6 +696,24 @@ mod tests {
         let names = names(&collect(&config).unwrap());
         assert!(names.contains(&"keep.rs".to_string()));
         assert!(!names.contains(&"Cargo.lock".to_string()));
+    }
+
+    /// Git matches ignore patterns without regard to case where the file system
+    /// does not tell names apart (`core.ignorecase` is set by default on Windows
+    /// and macOS), and with regard to case everywhere else.
+    #[test]
+    fn ignore_patterns_fold_case_where_git_does() {
+        let dir = TempDir::new();
+        dir.write(".gitignore", "BUILD/\nSecret.rs\n");
+        dir.write("build/out.rs", "fn o() {}\n");
+        dir.write("secret.rs", "fn s() {}\n");
+        dir.write("keep.rs", "fn k() {}\n");
+
+        let collected = names(&collect(&config_at(dir.path())).unwrap());
+        assert!(collected.contains(&"keep.rs".to_string()));
+        let folds = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(!collected.contains(&"secret.rs".to_string()), folds);
+        assert_eq!(!collected.contains(&"out.rs".to_string()), folds);
     }
 
     #[test]
