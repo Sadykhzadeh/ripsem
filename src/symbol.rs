@@ -102,7 +102,8 @@ pub fn declaration_row(node: &tree_sitter::Node) -> usize {
 #[cfg(feature = "treesitter")]
 fn first_token_past_annotations<'t>(node: tree_sitter::Node<'t>) -> Option<tree_sitter::Node<'t>> {
     let kind = node.kind();
-    if kind.contains("annotation") || kind.contains("attribute_") || kind.contains("decorator") {
+    let annotation = kind.contains("annotation") && !kind.ends_with("declaration");
+    if annotation || kind.contains("attribute_") || kind.contains("decorator") {
         return None;
     }
     if node.child_count() == 0 {

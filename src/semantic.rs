@@ -1133,6 +1133,19 @@ mod tests {
     }
 
     #[test]
+    fn a_java_annotation_type_starts_at_its_keyword_past_its_annotations() {
+        let java = "@Deprecated\npublic @interface Marker {\n    int value();\n}\n\n@Retention\n@interface Other {}\n";
+        assert_eq!(
+            declared_lines("Ann.java", java),
+            [
+                ("type Marker".to_string(), 2, 4),
+                ("type Marker::value".to_string(), 3, 3),
+                ("type Other".to_string(), 7, 7),
+            ]
+        );
+    }
+
+    #[test]
     fn a_declaration_starts_at_its_own_line_past_its_annotations_in_every_grammar() {
         let java = "@Service\n@Deprecated\npublic class Store {\n    @Override\n    public void load() {}\n}\n";
         assert_eq!(
