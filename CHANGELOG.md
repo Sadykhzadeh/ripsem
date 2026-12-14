@@ -19,8 +19,9 @@
 - `ripsem callers` reads a Ruby `Widget.new(...)` on a constant as a construction
   of `Widget`, as it reads `new Widget()` in Java and C#; before it was a call
   of `new` on `Widget`, so `callers Widget` missed it.
-- `ripsem outline` and `symbol` find the functions in an HTML page's `<script>`
-  elements, where an HTML file had no declarations before.
+- `ripsem outline`, `symbol` and `callers` read the JavaScript in an HTML page's
+  `<script>` elements: its functions are declared, and its calls are found at
+  their lines in the page. An HTML file had none of these before.
 - `ripsem callers` reads a namespaced Ruby `Admin::Widget.new(...)` the same way,
   as a construction of `Widget` qualified by `Admin`.
 - A C# destructor is named `~Box` in outline and symbol, where it was named like

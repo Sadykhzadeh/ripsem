@@ -89,40 +89,12 @@ fn with_script_declarations(chunks: Vec<Chunk>, _text: &str) -> Vec<Chunk> {
 fn script_declarations(text: &str) -> Vec<Declaration> {
     use tree_sitter::{Node, Parser};
 
-    let (Some(html), Some(js)) = (
-        crate::lang::detect(Path::new("page.html")),
-        crate::lang::detect(Path::new("page.js")),
-    ) else {
+    let Some(js) = crate::lang::detect(Path::new("page.js")) else {
         return Vec::new();
     };
-    let mut parser = Parser::new();
-    if parser.set_language(&html.language).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(text, None) else {
-        return Vec::new();
-    };
-    let mut scripts: Vec<Node> = Vec::new();
-    let mut pending = vec![tree.root_node()];
-    while let Some(node) = pending.pop() {
-        if node.kind() == "script_element" {
-            scripts.push(node);
-            continue;
-        }
-        let mut cursor = node.walk();
-        pending.extend(node.children(&mut cursor));
-    }
-
     let mut out = Vec::new();
-    for script in scripts {
-        let mut cursor = script.walk();
-        let Some(body) = script
-            .named_children(&mut cursor)
-            .find(|c| c.kind() == "raw_text")
-        else {
-            continue;
-        };
-        let code = &text[body.start_byte()..body.end_byte()];
+    for script in crate::lang::page_scripts(text) {
+        let code = &text[script.start..script.end];
         let mut parser = Parser::new();
         if parser.set_language(&js.language).is_err() {
             continue;
@@ -130,7 +102,7 @@ fn script_declarations(text: &str) -> Vec<Declaration> {
         let Some(tree) = parser.parse(code, None) else {
             continue;
         };
-        let row = body.start_position().row;
+        let row = script.row;
         let mut pending: Vec<(Node, Option<Symbol>)> = vec![(tree.root_node(), None)];
         while let Some((node, scope)) = pending.pop() {
             let inner = match crate::symbol::raw_declaration(&node) {

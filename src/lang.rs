@@ -180,6 +180,53 @@ pub fn detect(path: &Path) -> Option<LangSpec> {
     })
 }
 
+/// The body of a `<script>` element in an HTML page: its byte range in the
+/// page and the row and column where it starts.
+#[cfg(feature = "treesitter")]
+pub struct Script {
+    pub start: usize,
+    pub end: usize,
+    pub row: usize,
+    pub column: usize,
+}
+
+/// The bodies of the `<script>` elements of an HTML page, which hold JavaScript.
+#[cfg(feature = "treesitter")]
+pub fn page_scripts(text: &str) -> Vec<Script> {
+    let Some(html) = detect(Path::new("page.html")) else {
+        return Vec::new();
+    };
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&html.language).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(text, None) else {
+        return Vec::new();
+    };
+    let mut scripts = Vec::new();
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "script_element" {
+            let mut cursor = node.walk();
+            if let Some(body) = node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "raw_text")
+            {
+                scripts.push(Script {
+                    start: body.start_byte(),
+                    end: body.end_byte(),
+                    row: body.start_position().row,
+                    column: body.start_position().column,
+                });
+            }
+            continue;
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.children(&mut cursor));
+    }
+    scripts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

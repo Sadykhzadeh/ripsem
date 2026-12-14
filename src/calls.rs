@@ -33,6 +33,9 @@ pub struct CallSite {
 /// Every call site in `text`, in source order. A language without call syntax
 /// here, such as JSON, has none.
 pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
+    if spec.name == "html" {
+        return page_script_calls(text);
+    }
     let mut parser = Parser::new();
     if parser.set_language(&spec.language).is_err() {
         return Vec::new();
@@ -78,6 +81,27 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             pending.push((child, Some(node), inner.clone()));
+        }
+    }
+    sites.sort_by_key(|site| (site.line, site.column));
+    sites
+}
+
+/// The calls in the `<script>` elements of an HTML page, each at its line in
+/// the page. The first line of a script body starts where the body does, so
+/// its columns move by that.
+fn page_script_calls(text: &str) -> Vec<CallSite> {
+    let Some(js) = crate::lang::detect(std::path::Path::new("page.js")) else {
+        return Vec::new();
+    };
+    let mut sites = Vec::new();
+    for script in crate::lang::page_scripts(text) {
+        for mut site in call_sites(&text[script.start..script.end], &js) {
+            if site.line == 1 {
+                site.column += script.column;
+            }
+            site.line += script.row;
+            sites.push(site);
         }
     }
     sites.sort_by_key(|site| (site.line, site.column));
@@ -769,6 +793,15 @@ mod tests {
         );
         let namespaced = "def make\n  Admin::Widget.new(1)\nend\n";
         assert_eq!(sites("a.rb", namespaced), ["Admin::Widget 2:10 in fn make"]);
+    }
+
+    #[test]
+    fn calls_in_a_page_script_are_calls_at_their_lines_in_the_page() {
+        let page = "<html>\n<body>\n<script>\nfunction run() {\n  startApp(1);\n}\n\
+                    function startApp(x) {}\n</script>\n</body>\n</html>\n";
+        assert_eq!(sites("a.html", page), ["startApp 5:3 in fn run"]);
+        let inline = "<p><script>go()</script></p>\n";
+        assert_eq!(sites("a.html", inline), ["go 1:12 in -"]);
     }
 
     #[test]
