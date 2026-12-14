@@ -105,7 +105,10 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = go_package_variable(node, node_kind) {
         return Some(("var", span));
     }
-    if node_kind == "const_spec" && go_inside_function(node) {
+    if node_kind == "const_spec" && inside_body(node, &GO_BODIES) {
+        return None;
+    }
+    if matches!(node_kind, "const_item" | "static_item") && inside_body(node, &RUST_BODIES) {
         return None;
     }
     if let Some(span) = module_object_function(node, node_kind) {
@@ -212,17 +215,27 @@ fn module_object_function(node: &tree_sitter::Node, node_kind: &str) -> Option<(
     None
 }
 
-/// Whether a Go node sits inside a function body. A constant declared there is
-/// local, and is not declared, as a local variable is not.
+/// The function bodies a constant or static declared inside of is local to them.
 #[cfg(feature = "treesitter")]
-fn go_inside_function(node: &tree_sitter::Node) -> bool {
+const GO_BODIES: [&str; 3] = ["function_declaration", "method_declaration", "func_literal"];
+
+#[cfg(feature = "treesitter")]
+const RUST_BODIES: [&str; 1] = ["function_item"];
+
+/// Whether a node sits inside one of the function bodies `bodies` before the
+/// file's top level. A constant or static there is local, and is not declared,
+/// as a local variable is not.
+#[cfg(feature = "treesitter")]
+fn inside_body(node: &tree_sitter::Node, bodies: &[&str]) -> bool {
     let mut above = node.parent();
     while let Some(at) = above {
-        match at.kind() {
-            "function_declaration" | "method_declaration" | "func_literal" => return true,
-            "source_file" => return false,
-            _ => above = at.parent(),
+        if bodies.contains(&at.kind()) {
+            return true;
         }
+        if at.kind() == "source_file" {
+            return false;
+        }
+        above = at.parent();
     }
     false
 }
