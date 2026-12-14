@@ -111,7 +111,7 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     match is_binding(node_kind) {
         true => Some(("fn", bound_function_name(node)?)),
         false => {
-            let kind = declared_kind(node_kind)?;
+            let kind = kotlin_class_kind(node, node_kind).or_else(|| declared_kind(node_kind))?;
             let (start, end) = declared_name(node)?;
             let start = kotlin_receiver(node).unwrap_or(start);
             Some((kind, (start, end)))
@@ -146,6 +146,34 @@ fn csharp_operator(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
             Some((keyword.start_byte(), target.end_byte()))
         }
     }
+}
+
+/// Kotlin declares an `interface`, a `fun interface` and an `enum class` as a
+/// `class_declaration`, told apart by the keyword: an `interface` token, or
+/// an `enum` among the modifiers.
+#[cfg(feature = "treesitter")]
+fn kotlin_class_kind(node: &tree_sitter::Node, node_kind: &str) -> Option<&'static str> {
+    if node_kind != "class_declaration" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
+    if children.iter().any(|c| c.kind() == "interface") {
+        return Some("interface");
+    }
+    let is_enum = children
+        .iter()
+        .filter(|c| c.kind() == "modifiers")
+        .flat_map(|modifiers| {
+            let mut cursor = modifiers.walk();
+            modifiers.children(&mut cursor).collect::<Vec<_>>()
+        })
+        .filter(|m| m.kind() == "class_modifier")
+        .any(|m| {
+            let mut cursor = m.walk();
+            m.children(&mut cursor).any(|c| c.kind() == "enum")
+        });
+    is_enum.then_some("enum")
 }
 
 /// A C# destructor is named with its tilde, as `~Box`: its identifier alone is

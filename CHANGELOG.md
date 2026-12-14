@@ -21,6 +21,8 @@
   of `new` on `Widget`, so `callers Widget` missed it.
 - A C# destructor is named `~Box` in outline and symbol, where it was named like
   the constructor `Box`, so the two read as one declaration.
+- A Kotlin `interface` and `enum class` are outlined as an interface and an enum,
+  where they were outlined as classes.
 - `ripsem outline` on a Markdown file lists its headings, each over the lines of
   its section, where it listed nothing before.
 - Inside a git repository, a nested repository or submodule is walked with its
