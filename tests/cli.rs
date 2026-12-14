@@ -2068,7 +2068,8 @@ fn files_with_matches_lists_each_file_once_in_ranking_order() {
         &dir.path,
         &["search", "quantum entanglement", "-l", "--min-score", "0.5"],
     );
-    assert_eq!(stdout(&none).trim(), "no matches");
+    assert!(none.stdout.is_empty(), "{}", stdout(&none));
+    assert!(stderr(&none).contains("no matches"), "{}", stderr(&none));
 
     let clash = ripsem(&dir.path, &["search", query, "-l", "--count-by-file"]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
@@ -2166,7 +2167,7 @@ fn null_ends_each_listed_path_with_a_nul_byte() {
         &["search", "verify password", "-l", "-0", "--json"],
     );
     assert_eq!(json.status.code(), Some(2), "{}", stderr(&json));
-    for clash in ["--count-by-file", "--vimgrep"] {
+    for clash in ["--count-by-file", "--vimgrep", "--jsonl"] {
         let out = ripsem(&dir.path, &["search", "verify password", "-0", clash]);
         assert_eq!(out.status.code(), Some(2), "{clash}");
         assert!(stderr(&out).contains("cannot be used"), "{}", stderr(&out));
