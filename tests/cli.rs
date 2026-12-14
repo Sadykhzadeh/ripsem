@@ -2068,7 +2068,8 @@ fn files_with_matches_lists_each_file_once_in_ranking_order() {
         &dir.path,
         &["search", "quantum entanglement", "-l", "--min-score", "0.5"],
     );
-    assert_eq!(stdout(&none).trim(), "no matches");
+    assert!(none.stdout.is_empty(), "{}", stdout(&none));
+    assert!(stderr(&none).contains("no matches"), "{}", stderr(&none));
 
     let clash = ripsem(&dir.path, &["search", query, "-l", "--count-by-file"]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));

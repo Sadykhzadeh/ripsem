@@ -11,6 +11,9 @@
   would change.
 - `-0` with `--jsonl` is refused with exit 2, as `-0` without `-l` is; it was
   silently ignored.
+- `search -l` with no hit says "no matches" on stderr, where it was printed as a
+  line of stdout, so a pipe of paths gets no line that is not a path. Exit codes
+  are unchanged.
 
 ## 0.4.0 (2026-12-14)
 

@@ -1835,7 +1835,7 @@ fn print_hits<P: Place>(
                 stdout_failed(&e);
             }
         } else if paths.is_empty() {
-            out!("{}", no_hits_message(offset));
+            eprintln!("{}", no_hits_message(offset));
         } else {
             for path in paths {
                 out!("{}", printable(path));
