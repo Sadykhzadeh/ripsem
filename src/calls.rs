@@ -921,6 +921,13 @@ mod tests {
     }
 
     #[test]
+    fn a_page_script_type_with_parameters_or_other_case_is_still_javascript() {
+        let page = "<script type=\"text/javascript; charset=utf-8\">go(1);</script>\n\
+                    <script type=\"Application/JavaScript;version=1.8\">go(2);</script>\n";
+        assert_eq!(sites("a.html", page), ["go 1:47 in -", "go 2:51 in -"]);
+    }
+
+    #[test]
     fn calls_in_a_page_script_are_calls_at_their_lines_in_the_page() {
         let page = "<html>\n<body>\n<script>\nfunction run() {\n  startApp(1);\n}\n\
                     function startApp(x) {}\n</script>\n</body>\n</html>\n";

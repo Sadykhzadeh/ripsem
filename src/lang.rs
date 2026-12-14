@@ -228,7 +228,7 @@ fn is_javascript_type(kind: Option<&str>) -> bool {
     match kind {
         None => true,
         Some(kind) => matches!(
-            kind,
+            kind.split(';').next().unwrap_or("").trim(),
             "" | "module"
                 | "text/javascript"
                 | "application/javascript"
