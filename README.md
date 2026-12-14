@@ -613,7 +613,9 @@ agent in the directory and it can call `search` directly.
 
 Running `install` again changes nothing. An agent config that is not plain JSON
 (or TOML for Codex) is left as it is, comments and trailing commas included, and
-the command names the file to fix before it is run again.
+the command names the file to fix before it is run again. The exception is the
+VS Code and OpenCode configs, which those editors read with comments and
+trailing commas: `install` adds its entry to such a file as text, keeping them.
 
 `ripsem install --dry-run <agent>` says which files it would write and writes none.
 
