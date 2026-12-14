@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 35;
+const REVISION: u32 = 41;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -50,10 +50,80 @@ impl Chunking {
 
 pub fn chunk_source(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
     let chunks = cut(path, text, config);
-    match chunks.iter().any(has_long_line) {
+    let chunks = match chunks.iter().any(has_long_line) {
         true => chunks.into_iter().flat_map(split_long_lines).collect(),
         false => chunks,
+    };
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("html" | "htm") => with_script_declarations(chunks, text),
+        _ => chunks,
     }
+}
+
+/// Gives each chunk the declarations of the JavaScript in the page's `<script>`
+/// elements that start within its lines, so a page's functions are outlined and
+/// found by name as a script file's are.
+#[cfg(feature = "treesitter")]
+fn with_script_declarations(mut chunks: Vec<Chunk>, text: &str) -> Vec<Chunk> {
+    let found = script_declarations(text);
+    for chunk in &mut chunks {
+        chunk.declarations.extend(
+            found
+                .iter()
+                .filter(|d| (chunk.start_line..=chunk.end_line).contains(&d.start_line))
+                .cloned(),
+        );
+    }
+    chunks
+}
+
+#[cfg(not(feature = "treesitter"))]
+fn with_script_declarations(chunks: Vec<Chunk>, _text: &str) -> Vec<Chunk> {
+    chunks
+}
+
+/// The declarations of the JavaScript each `<script>` element holds, with the
+/// lines they have in the page. The script is parsed as JavaScript from the
+/// line its body starts on.
+#[cfg(feature = "treesitter")]
+fn script_declarations(text: &str) -> Vec<Declaration> {
+    use tree_sitter::{Node, Parser};
+
+    let Some(js) = crate::lang::detect(Path::new("page.js")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for script in crate::lang::page_scripts(text) {
+        let code = &text[script.start..script.end];
+        let mut parser = Parser::new();
+        if parser.set_language(&js.language).is_err() {
+            continue;
+        }
+        let Some(tree) = parser.parse(code, None) else {
+            continue;
+        };
+        let row = script.row;
+        let mut pending: Vec<(Node, Option<Symbol>)> = vec![(tree.root_node(), None)];
+        while let Some((node, scope)) = pending.pop() {
+            let inner = match crate::symbol::raw_declaration(&node) {
+                Some((kind, (start, end))) => {
+                    let symbol = crate::symbol::named(kind, &code[start..end], scope.as_ref());
+                    out.push(Declaration {
+                        symbol: symbol.clone(),
+                        start_line: row + node.start_position().row + 1,
+                        end_line: row + node.end_position().row + 1,
+                    });
+                    Some(symbol)
+                }
+                None => scope,
+            };
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                pending.push((child, inner.clone()));
+            }
+        }
+    }
+    out
 }
 
 fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
@@ -258,7 +328,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (35, expected),
+            (41, expected),
             "{seen}"
         );
     }
@@ -761,6 +831,39 @@ mod cutting {
     }
 
     #[test]
+    fn a_go_package_variable_is_declared_like_a_constant_and_a_local_is_not() {
+        let go = "package store\n\nvar Version = \"1\"\n\nvar (\n\tDefault = 2\n\tmax int\n)\n\n\
+                  const Limit = 3\n\nfunc load() {\n\tvar local int\n\t_ = local\n}\n";
+        assert_eq!(
+            declared_labels("a.go", go),
+            [
+                "var Version",
+                "var Default",
+                "var max",
+                "const Limit",
+                "fn load",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_secondary_constructor_is_named_by_its_class_like_a_java_one() {
+        let kt = "class Box(val item: Int) {\n    constructor(x: Int, y: Int) : this(x) {\n        println(y)\n    }\n}\n";
+        assert_eq!(declared_labels("a.kt", kt), ["class Box", "fn Box::Box"]);
+    }
+
+    #[test]
+    fn a_function_in_a_module_level_object_is_named_by_its_key() {
+        let js = "module.exports = {\n  parse: function (text) {\n    return text;\n  },\n  \
+                  run: () => 1,\n  name: 'x',\n};\n\
+                  function load() {\n  return { go: function () {} };\n}\n";
+        assert_eq!(
+            declared_labels("a.js", js),
+            ["fn parse", "fn run", "fn load"]
+        );
+    }
+
+    #[test]
     fn a_function_assigned_to_a_property_or_a_name_is_named_by_it() {
         let js = "module.exports.parse = function (text) {\n  return text.trim();\n};\n";
         assert_eq!(declared_labels("a.js", js), ["fn parse"]);
@@ -798,7 +901,7 @@ mod cutting {
             ["class Res", "fn Res::Res", "fn Res::~Res"]
         );
         let cs = "public class Box\n{\n    ~Box()\n    {\n    }\n}\n";
-        assert_eq!(declared_labels("a.cs", cs), ["class Box", "fn Box::Box"]);
+        assert_eq!(declared_labels("a.cs", cs), ["class Box", "fn Box::~Box"]);
     }
 
     #[test]
@@ -825,6 +928,54 @@ mod cutting {
         assert_eq!(
             declared_labels("a.scala", scala),
             ["object Geometry", "fn Geometry::area"]
+        );
+    }
+
+    #[test]
+    fn a_page_declares_only_the_functions_of_its_javascript_scripts() {
+        let html = "<script type=\"text/template\">\nfunction tmpl() {}\n</script>\n\
+                    <script type=\"application/json\">\nfunction json() {}\n</script>\n\
+                    <script type=\"text/x-handlebars\">\nfunction hbs() {}\n</script>\n\
+                    <script type=\"text/javascript\">\nfunction real() {}\n</script>\n";
+        assert_eq!(declared_labels("page.html", html), ["fn real"]);
+    }
+
+    #[test]
+    fn a_page_declares_the_functions_of_its_script_at_their_lines_in_the_page() {
+        let html = "<!DOCTYPE html>\n<html>\n<head>\n<script>\nfunction startApp() {\n  return 1;\n}\n\
+                    const stopApp = () => 2;\n</script>\n</head>\n<body><p>hi</p></body>\n</html>\n";
+        let mut spans: Vec<(String, usize, usize)> =
+            chunk_source(Path::new("page.html"), html, &Config::default())
+                .iter()
+                .flat_map(|c| c.declarations.iter())
+                .map(|d| (d.symbol.label(), d.start_line, d.end_line))
+                .collect();
+        spans.sort();
+        spans.dedup();
+        assert_eq!(
+            spans,
+            [
+                ("fn startApp".to_string(), 5, 7),
+                ("fn stopApp".to_string(), 8, 8),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_interface_and_enum_class_are_named_by_their_keyword() {
+        let kt = "interface Named {\n    fun name(): String\n}\n\n\
+                  enum class Color { RED }\n\nfun interface Runner {\n    fun run()\n}\n\n\
+                  class Box\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            [
+                "interface Named",
+                "fn Named::name",
+                "enum Color",
+                "interface Runner",
+                "fn Runner::run",
+                "class Box",
+            ]
         );
     }
 

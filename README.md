@@ -347,7 +347,9 @@ the order they start: `40-72  fn Session::refresh`, one line each, with the
 JSON form under [JSON output](#json-output). It is the file's outline as the
 index holds it. A file changed since the index was built is read again first,
 as `search` does, and no model runs unless that file has to be embedded again.
-A Markdown file has no declarations, so its outline is empty. `--vimgrep` prints
+A Markdown file's outline is its headings, each over the lines of its section
+down to the next heading of its level or higher, as `1-30  heading Install`;
+they are read from the file as it is on disk. `--vimgrep` prints
 `path:line:column:text` for an editor's quickfix list, as `symbol --vimgrep`
 does, and `-q` prints nothing and exits 0 when the file has a declaration and 1
 when it has none.
@@ -382,7 +384,8 @@ is not one. It walks the files the index holds, after updating the index as
 (`--json`, `--vimgrep`, `-l`, `-0`, `--count-by-file`, `-q`, `-k` and
 `--offset`), and so are `--lang`, `-g` and `--in`. `--min-score` and `-e` are
 refused, since no call is ranked. Rust, Python, JavaScript, TypeScript, Go,
-Java, C#, C, C++, Ruby, PHP, Kotlin, Scala and Bash are read. In Bash a call is
+Java, C#, C, C++, Ruby, PHP, Kotlin, Scala and Bash are read, and so is the
+JavaScript in an HTML page's `<script>` elements, at its lines in the page. In Bash a call is
 a command run by its name, so `callers deploy` finds `deploy` as a function
 call and as a program; a command named by a variable is not found. A script run
 by a path, by a shell or by `source` is found by its file name: `bash run.sh`,

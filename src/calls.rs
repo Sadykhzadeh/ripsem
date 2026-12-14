@@ -33,6 +33,9 @@ pub struct CallSite {
 /// Every call site in `text`, in source order. A language without call syntax
 /// here, such as JSON, has none.
 pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
+    if spec.name == "html" {
+        return page_script_calls(text);
+    }
     let mut parser = Parser::new();
     if parser.set_language(&spec.language).is_err() {
         return Vec::new();
@@ -84,6 +87,27 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     sites
 }
 
+/// The calls in the `<script>` elements of an HTML page, each at its line in
+/// the page. The first line of a script body starts where the body does, so
+/// its columns move by that.
+fn page_script_calls(text: &str) -> Vec<CallSite> {
+    let Some(js) = crate::lang::detect(std::path::Path::new("page.js")) else {
+        return Vec::new();
+    };
+    let mut sites = Vec::new();
+    for script in crate::lang::page_scripts(text) {
+        for mut site in call_sites(&text[script.start..script.end], &js) {
+            if site.line == 1 {
+                site.column += script.column;
+            }
+            site.line += script.row;
+            sites.push(site);
+        }
+    }
+    sites.sort_by_key(|site| (site.line, site.column));
+    sites
+}
+
 /// The name node a call node calls, and the qualifier written before it.
 fn call_of<'t>(
     node: &Node<'t>,
@@ -121,7 +145,7 @@ fn call_of<'t>(
         ("cpp", "new_expression" | "compound_literal_expression") => {
             callee(node.child_by_field_name("type")?, text)
         }
-        ("ruby", "call") => named_call(node, "method", "receiver", text),
+        ("ruby", "call") => ruby_call(node, text),
         // A command is a call by the word it runs; a command named by a
         // variable, a quoted string or a substitution names nothing here.
         ("bash", "command") => {
@@ -249,6 +273,23 @@ fn named_call<'t>(
     ))
 }
 
+/// `Widget.new(3)` on a constant builds a `Widget`, as `new Widget()` does in
+/// Java and C#, so it is a call of the constant rather than of a method `new`.
+fn ruby_call<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let method = node.child_by_field_name("method")?;
+    let receiver = node.child_by_field_name("receiver");
+    let built = receiver.filter(|_| &text[method.start_byte()..method.end_byte()] == "new");
+    match built.map(|r| (r.kind(), r)) {
+        Some(("constant", constant)) => Some((constant, Vec::new())),
+        Some(("scope_resolution", path)) => {
+            let name = path.child_by_field_name("name")?;
+            let scope = qualifier(path.child_by_field_name("scope"), text);
+            Some((name, scope))
+        }
+        _ => named_call(node, "method", "receiver", text),
+    }
+}
+
 /// A Rust call inside a macro's arguments, which the grammar leaves as tokens:
 /// an identifier followed by a parenthesised group, as in `assert_eq!(load(x), 1)`.
 /// A name after `fn` is a declaration inside the macro, not a call.
@@ -311,6 +352,15 @@ fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
         let (name, mut segments) = qualified_name(&node, text)?;
         segments.push(name_text(&name, text));
         return Some(segments);
+    }
+    // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
+    let built = match node.kind() {
+        "new_expression" => node.child_by_field_name("constructor"),
+        "object_creation_expression" => node.child_by_field_name("type"),
+        _ => None,
+    };
+    if let Some(class) = built {
+        return chain(&class, text);
     }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
@@ -599,7 +649,7 @@ mod tests {
                 "db::fetch 4:26 in fn sync",
                 "url 4:34 in fn sync",
                 "Client 5:19 in fn sync",
-                "connect 5:32 in fn sync",
+                "Client::connect 5:32 in fn sync",
                 "render 6:13 in fn sync",
             ]
         );
@@ -676,7 +726,7 @@ mod tests {
             [
                 "File::ReadAllText 8:25 in fn Store::Load",
                 "StringBuilder 9:20 in fn Store::Load",
-                "Append 9:36 in fn Store::Load",
+                "StringBuilder::Append 9:36 in fn Store::Load",
                 "ToString 9:49 in fn Store::Load",
             ]
         );
@@ -735,6 +785,55 @@ mod tests {
                 "strip 4:21 in fn Store::load",
                 "load 8:5 in fn Store::open",
             ]
+        );
+    }
+
+    #[test]
+    fn ruby_new_on_a_constant_is_a_construction_of_the_constant() {
+        let src = "class Widget\n  def self.build\n    Widget.new(3)\n  end\nend\n\n\
+                   def make\n  Widget.new(1)\n  klass.new(2)\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Widget 3:5 in fn Widget::build",
+                "Widget 8:3 in fn make",
+                "klass::new 9:9 in fn make",
+            ]
+        );
+        let namespaced = "def make\n  Admin::Widget.new(1)\nend\n";
+        assert_eq!(sites("a.rb", namespaced), ["Admin::Widget 2:10 in fn make"]);
+    }
+
+    #[test]
+    fn only_javascript_scripts_of_a_page_yield_calls() {
+        let page = "<script type=\"text/template\">\n  go(1);\n</script>\n\
+                    <script type=\"application/json\">{\"a\": go(2)}</script>\n\
+                    <script type=\"text/x-handlebars\">{{go 3}}</script>\n\
+                    <script type=\"module\">\n  go(4);\n</script>\n\
+                    <script type='text/javascript'>go(5);</script>\n";
+        assert_eq!(sites("a.html", page), ["go 7:3 in -", "go 9:32 in -"]);
+    }
+
+    #[test]
+    fn calls_in_a_page_script_are_calls_at_their_lines_in_the_page() {
+        let page = "<html>\n<body>\n<script>\nfunction run() {\n  startApp(1);\n}\n\
+                    function startApp(x) {}\n</script>\n</body>\n</html>\n";
+        assert_eq!(sites("a.html", page), ["startApp 5:3 in fn run"]);
+        let inline = "<p><script>go()</script></p>\n";
+        assert_eq!(sites("a.html", inline), ["go 1:12 in -"]);
+    }
+
+    #[test]
+    fn a_call_on_a_new_expression_is_qualified_by_the_class_built() {
+        let js = "function f() {\n  return new Panel(1).create();\n}\n";
+        assert_eq!(
+            sites("a.js", js),
+            ["Panel 2:14 in fn f", "Panel::create 2:23 in fn f"]
+        );
+        let java = "class A {\n  void f() {\n    new Store().load();\n  }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            ["Store 3:9 in fn A::f", "Store::load 3:17 in fn A::f"]
         );
     }
 

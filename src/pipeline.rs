@@ -2030,11 +2030,24 @@ fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declarat
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
-    let found = declarations_of(&index, path);
+    let found = match crate::markdown::is_markdown(Path::new(path)) {
+        true => match index.records.iter().any(|r| r.path.as_str() == path) {
+            true => markdown_headings(config, path),
+            false => Err(not_indexed(path)),
+        },
+        false => declarations_of(&index, path),
+    };
     if exiting {
         leave_to_exit(index);
     }
     found
+}
+
+/// The headings of a Markdown file, read from the file on disk: the index keeps
+/// its sections as chunks, not as declarations, so ranking is left as it was.
+fn markdown_headings(config: &Config, path: &str) -> Result<Vec<Declaration>> {
+    let bytes = std::fs::read(config.root.join(path))?;
+    Ok(crate::markdown::headings(&walk::decode_text(&bytes)))
 }
 
 /// The declarations `index` holds for the file `path`, in the order they start.
@@ -2155,7 +2168,7 @@ fn definitions_of(
 /// index holds for it. `None` when the file changed or the index does not hold
 /// it, and [`outline`] has to read it again.
 pub fn held_outline(held: &Searcher, path: &str) -> Option<Result<Vec<Declaration>>> {
-    held.holds_current(path)
+    (held.holds_current(path) && !crate::markdown::is_markdown(Path::new(path)))
         .then(|| declarations_of(&held.index, path))
 }
 

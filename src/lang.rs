@@ -180,6 +180,108 @@ pub fn detect(path: &Path) -> Option<LangSpec> {
     })
 }
 
+/// The body of a `<script>` element in an HTML page: its byte range in the
+/// page and the row and column where it starts.
+#[cfg(feature = "treesitter")]
+pub struct Script {
+    pub start: usize,
+    pub end: usize,
+    pub row: usize,
+    pub column: usize,
+}
+
+/// The value of a `<script>` element's `type` attribute, unquoted, when it has one.
+#[cfg(feature = "treesitter")]
+fn script_type(element: &tree_sitter::Node, text: &str) -> Option<String> {
+    let mut cursor = element.walk();
+    let start_tag = element
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "start_tag")?;
+    let mut cursor = start_tag.walk();
+    for attribute in start_tag.named_children(&mut cursor) {
+        if attribute.kind() != "attribute" {
+            continue;
+        }
+        let mut inner = attribute.walk();
+        let parts: Vec<tree_sitter::Node> = attribute.named_children(&mut inner).collect();
+        let named = parts.first().is_some_and(|name| {
+            text[name.start_byte()..name.end_byte()].eq_ignore_ascii_case("type")
+        });
+        if !named {
+            continue;
+        }
+        let value = parts.get(1)?;
+        let raw = &text[value.start_byte()..value.end_byte()];
+        return Some(
+            raw.trim_matches(|c| c == '"' || c == '\'')
+                .trim()
+                .to_ascii_lowercase(),
+        );
+    }
+    None
+}
+
+/// Whether a `<script>` of this type holds JavaScript: no type, an empty one,
+/// or a JavaScript MIME type. A template, JSON or any other type is not code.
+#[cfg(feature = "treesitter")]
+fn is_javascript_type(kind: Option<&str>) -> bool {
+    match kind {
+        None => true,
+        Some(kind) => matches!(
+            kind,
+            "" | "module"
+                | "text/javascript"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "text/x-javascript"
+                | "text/ecmascript"
+                | "application/ecmascript"
+                | "application/x-ecmascript"
+                | "text/jscript"
+                | "text/livescript"
+        ),
+    }
+}
+
+/// The bodies of the `<script>` elements of an HTML page, which hold JavaScript.
+#[cfg(feature = "treesitter")]
+pub fn page_scripts(text: &str) -> Vec<Script> {
+    let Some(html) = detect(Path::new("page.html")) else {
+        return Vec::new();
+    };
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&html.language).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(text, None) else {
+        return Vec::new();
+    };
+    let mut scripts = Vec::new();
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "script_element" {
+            let mut cursor = node.walk();
+            let javascript = is_javascript_type(script_type(&node, text).as_deref());
+            if let Some(body) = node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "raw_text")
+                .filter(|_| javascript)
+            {
+                scripts.push(Script {
+                    start: body.start_byte(),
+                    end: body.end_byte(),
+                    row: body.start_position().row,
+                    column: body.start_position().column,
+                });
+            }
+            continue;
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.children(&mut cursor));
+    }
+    scripts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

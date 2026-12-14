@@ -102,13 +102,25 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = kotlin_property(node, node_kind) {
         return Some(("val", span));
     }
+    if let Some(span) = go_package_variable(node, node_kind) {
+        return Some(("var", span));
+    }
+    if let Some(span) = module_object_function(node, node_kind) {
+        return Some(("fn", span));
+    }
+    if let Some(span) = kotlin_secondary_constructor(node, node_kind) {
+        return Some(("fn", span));
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
+        return Some(("fn", span));
+    }
+    if let Some(span) = csharp_destructor(node, node_kind) {
         return Some(("fn", span));
     }
     match is_binding(node_kind) {
         true => Some(("fn", bound_function_name(node)?)),
         false => {
-            let kind = declared_kind(node_kind)?;
+            let kind = kotlin_class_kind(node, node_kind).or_else(|| declared_kind(node_kind))?;
             let (start, end) = declared_name(node)?;
             let start = kotlin_receiver(node).unwrap_or(start);
             Some((kind, (start, end)))
@@ -143,6 +155,117 @@ fn csharp_operator(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
             Some((keyword.start_byte(), target.end_byte()))
         }
     }
+}
+
+/// A Kotlin secondary constructor has no name of its own: it is named by the
+/// class it constructs, as a Java constructor is.
+#[cfg(feature = "treesitter")]
+fn kotlin_secondary_constructor(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+) -> Option<(usize, usize)> {
+    if node_kind != "secondary_constructor" {
+        return None;
+    }
+    let class = node.parent()?.parent()?;
+    if class.kind() != "class_declaration" {
+        return None;
+    }
+    let name = class.child_by_field_name("name")?;
+    Some((name.start_byte(), name.end_byte()))
+}
+
+/// A function held by a property of an object literal at the top of a module,
+/// as `parse` in `module.exports = { parse: function () {} }`, is named by its
+/// key. One inside a function body is not, as a variable there is not.
+#[cfg(feature = "treesitter")]
+fn module_object_function(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "pair" {
+        return None;
+    }
+    let value = node.child_by_field_name("value")?;
+    if !value.kind().contains("function") {
+        return None;
+    }
+    let key = node.child_by_field_name("key")?;
+    if !is_name_leaf(key.kind()) {
+        return None;
+    }
+    let mut above = node.parent();
+    while let Some(at) = above {
+        match at.kind() {
+            "program" => return Some((key.start_byte(), key.end_byte())),
+            "statement_block"
+            | "class_body"
+            | "function_declaration"
+            | "function_expression"
+            | "generator_function_declaration"
+            | "generator_function"
+            | "arrow_function"
+            | "method_definition" => return None,
+            _ => above = at.parent(),
+        }
+    }
+    None
+}
+
+/// A Go variable at the top of a file is declared as a package-level constant
+/// is, and a variable inside a function is not, as a Rust `let` is not.
+#[cfg(feature = "treesitter")]
+fn go_package_variable(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "var_spec" {
+        return None;
+    }
+    let mut declaration = node.parent()?;
+    if declaration.kind() == "var_spec_list" {
+        declaration = declaration.parent()?;
+    }
+    if declaration.kind() != "var_declaration" || declaration.parent()?.kind() != "source_file" {
+        return None;
+    }
+    let name = node.child_by_field_name("name")?;
+    Some((name.start_byte(), name.end_byte()))
+}
+
+/// Kotlin declares an `interface`, a `fun interface` and an `enum class` as a
+/// `class_declaration`, told apart by the keyword: an `interface` token, or
+/// an `enum` among the modifiers.
+#[cfg(feature = "treesitter")]
+fn kotlin_class_kind(node: &tree_sitter::Node, node_kind: &str) -> Option<&'static str> {
+    if node_kind != "class_declaration" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
+    if children.iter().any(|c| c.kind() == "interface") {
+        return Some("interface");
+    }
+    let is_enum = children
+        .iter()
+        .filter(|c| c.kind() == "modifiers")
+        .flat_map(|modifiers| {
+            let mut cursor = modifiers.walk();
+            modifiers.children(&mut cursor).collect::<Vec<_>>()
+        })
+        .filter(|m| m.kind() == "class_modifier")
+        .any(|m| {
+            let mut cursor = m.walk();
+            m.children(&mut cursor).any(|c| c.kind() == "enum")
+        });
+    is_enum.then_some("enum")
+}
+
+/// A C# destructor is named with its tilde, as `~Box`: its identifier alone is
+/// the class's name, and would read as a second constructor of the class.
+#[cfg(feature = "treesitter")]
+fn csharp_destructor(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "destructor_declaration" {
+        return None;
+    }
+    let name = node.child_by_field_name("name")?;
+    let mut cursor = node.walk();
+    let tilde = node.children(&mut cursor).find(|c| c.kind() == "~")?;
+    Some((tilde.start_byte(), name.end_byte()))
 }
 
 /// A Kotlin property names what it declares in a `variable_declaration` child,

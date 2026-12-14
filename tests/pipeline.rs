@@ -1106,6 +1106,15 @@ fn new_chunk_settings_keep_the_vectors_of_unchanged_chunks() {
 fn a_repository_with_nothing_to_index_is_written_once() {
     let dir = TempDir::new();
     dir.write("empty.txt", "   \n");
+    // A file written just before a walk is racy and is read again once it
+    // ages past the margin, which re-saves the index; backdate it so the
+    // test only sees the second run's own decision.
+    std::fs::File::options()
+        .write(true)
+        .open(dir.path.join("empty.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
     let config = config_for(&dir.path);
     pipeline::index_repo(&config, false).unwrap();
     stamp_index(&config.index_path());

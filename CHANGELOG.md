@@ -16,6 +16,31 @@
   was not in the index.
 - A repository on a network share is named as `\\server\share\...` in messages,
   where it was named `UNC\server\share\...`.
+- `ripsem callers` reads a Ruby `Widget.new(...)` on a constant as a construction
+  of `Widget`, as it reads `new Widget()` in Java and C#; before it was a call
+  of `new` on `Widget`, so `callers Widget` missed it.
+- `ripsem outline`, `symbol` and `callers` read the JavaScript in an HTML page's
+  `<script>` elements: its functions are declared, and its calls are found at
+  their lines in the page. An HTML file had none of these before. Scripts of
+  another type, such as a template or JSON, are not read.
+- `ripsem callers` qualifies a method called on a new object by its class, so
+  `new Client(opts).connect()` is a call of `Client::connect`, as `callers
+  Client.connect` needs; before the qualifier was empty.
+- `ripsem callers` reads a namespaced Ruby `Admin::Widget.new(...)` the same way,
+  as a construction of `Widget` qualified by `Admin`.
+- A Kotlin secondary constructor is outlined as `fn Box::Box`, named by its class
+  as a Java constructor is; before it was not listed.
+- A function held by a property of an object literal at the top of a module,
+  such as `parse` in `module.exports = { parse: function () {} }`, is outlined
+  and found by `symbol` under its key.
+- A Go variable at the top of a file is outlined and found by `symbol` as a
+  constant is, where it was not listed at all.
+- A C# destructor is named `~Box` in outline and symbol, where it was named like
+  the constructor `Box`, so the two read as one declaration.
+- A Kotlin `interface` and `enum class` are outlined as an interface and an enum,
+  where they were outlined as classes.
+- `ripsem outline` on a Markdown file lists its headings, each over the lines of
+  its section, where it listed nothing before.
 - Inside a git repository, a nested repository or submodule is walked with its
   own ignore rules only, as git does: a parent's `.gitignore` no longer hides
   its files from the index.

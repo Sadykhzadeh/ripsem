@@ -162,6 +162,22 @@ fn outline_takes_vimgrep_and_quiet_as_symbol_does() {
     }
 }
 
+#[test]
+fn outline_of_a_markdown_file_lists_its_headings() {
+    let dir = TempDir::new();
+    dir.write(
+        "docs/guide.md",
+        "# Guide\n\nIntro.\n\n## Install\n\nRun it.\n\n```\n# not a heading\n```\n",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["outline", "docs/guide.md"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "1-11  heading Guide\n5-11  heading Install\n");
+}
+
 #[cfg(feature = "treesitter")]
 #[test]
 fn outline_and_similar_find_a_file_named_in_another_case_only_where_the_filesystem_does() {
