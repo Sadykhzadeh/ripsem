@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 31;
+const REVISION: u32 = 32;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -258,7 +258,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (31, expected),
+            (32, expected),
             "{seen}"
         );
     }
@@ -580,6 +580,24 @@ mod cutting {
         assert_eq!(declared_labels("a.cpp", cpp), ["fn geo::helper"]);
         let call = "class Box {\n  int as() const { return static_cast<int>(v); }\n};\n";
         assert_eq!(declared_labels("a.cpp", call), ["class Box", "fn Box::as"]);
+    }
+
+    #[test]
+    fn a_template_member_defined_outside_its_class_is_named_as_inside_it() {
+        let src = "template <typename T>\nclass Box {\n  T get() const { return v_; }\n};\n\n\
+                   template <typename T>\nvoid Box<T>::put(T v) { v_ = v; }\n\n\
+                   void Box<int>::clear() {}\n\
+                   bool Box<int>::operator<(const Box &o) const { return true; }\n";
+        assert_eq!(
+            declared_labels("a.cpp", src),
+            [
+                "class Box",
+                "fn Box::get",
+                "fn Box::put",
+                "fn Box::clear",
+                "fn Box::operator<"
+            ]
+        );
     }
 
     #[test]

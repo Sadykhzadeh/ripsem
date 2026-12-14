@@ -16,6 +16,8 @@
   are unchanged.
 - `ripsem callers` finds the calls made with C#'s null-conditional operator,
   such as `_log?.Info(x)` and `cache.Items?.Clear()`, which it missed before.
+- A C++ member defined outside its template class, as in `void Box<T>::put()`, is
+  named `Box::put` as it is inside the class, so `symbol Box::put` finds it.
 
 ## 0.4.0 (2026-12-14)
 
