@@ -771,6 +771,15 @@ pub(crate) fn path_in_scope(path: &str, prefix: &str) -> bool {
     scope_matches(path, prefix, cfg!(any(windows, target_os = "macos")))
 }
 
+/// Whether two paths name one file: equal, or equal in ASCII case where the file
+/// system folds case, as [`path_in_scope`] does.
+pub(crate) fn same_file(path: &str, other: &str) -> bool {
+    match cfg!(any(windows, target_os = "macos")) {
+        true => path.eq_ignore_ascii_case(other),
+        false => path == other,
+    }
+}
+
 /// Whether `path` is `prefix` or lies under it. Windows and macOS fold the case
 /// of ASCII letters, as their default file systems do, while the index keeps the
 /// casing the walk found. The byte after the prefix is `/` or the end, so `src`
