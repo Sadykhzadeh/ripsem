@@ -33,12 +33,14 @@ pub struct CallSite {
 /// Replaces the keyword a call uses for the type it sits in by that type, so a
 /// call on `Self` inside `impl Store` is a call of `Store`, as `Store::load`
 /// names it. Rust's `Self`, PHP's `self` and `static`, and the `cls` of a Python
-/// method name the enclosing class. `self::` is left alone in Rust, which
-/// names the current module there, and `self` in Python is an instance.
+/// method name the innermost enclosing type, which `owner` holds; a function
+/// nested in a method keeps the type of the method, and one at module level has
+/// none, so the keyword stays. `self::` is left alone in Rust, which names the
+/// current module there, and `self` in Python is an instance.
 fn qualify_by_enclosing_type(
     qualifier: Vec<String>,
     lang: &str,
-    enclosing: Option<&Symbol>,
+    owner: Option<&Symbol>,
 ) -> Vec<String> {
     let names_own_type = match (lang, qualifier.as_slice()) {
         ("rust", [word]) => word == "Self",
@@ -46,12 +48,8 @@ fn qualify_by_enclosing_type(
         ("python", [word]) => word == "cls",
         _ => false,
     };
-    match enclosing {
-        Some(scope) if names_own_type && scope.name.contains("::") => {
-            let mut parts: Vec<String> = scope.name.split("::").map(str::to_string).collect();
-            parts.pop();
-            parts
-        }
+    match owner {
+        Some(owner) if names_own_type => owner.name.split("::").map(str::to_string).collect(),
         _ => qualifier,
     }
 }
@@ -74,9 +72,14 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     // overflow the stack of a worker thread.
     // The parent travels with each node: asking a node for its parent walks down
     // from the root, which on a deeply nested file makes the walk quadratic.
-    type Pending<'t> = (Node<'t>, Option<Node<'t>>, Option<Rc<Symbol>>);
-    let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None)];
-    while let Some((node, parent, scope)) = pending.pop() {
+    type Pending<'t> = (
+        Node<'t>,
+        Option<Node<'t>>,
+        Option<Rc<Symbol>>,
+        Option<Rc<Symbol>>,
+    );
+    let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None)];
+    while let Some((node, parent, scope, owner)) = pending.pop() {
         if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text) {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
@@ -87,7 +90,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 ),
             };
             let file_name = spec.name == "bash" && !qualifier.is_empty();
-            let qualifier = qualify_by_enclosing_type(qualifier, spec.name, scope.as_deref());
+            let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
             sites.push(CallSite {
                 callee,
                 qualifier,
@@ -105,9 +108,13 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             ))),
             None => scope,
         };
+        let within_type = match inner.as_deref() {
+            Some(declared) if declared.is_container() && declared.kind != "mod" => inner.clone(),
+            _ => owner,
+        };
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            pending.push((child, Some(node), inner.clone()));
+            pending.push((child, Some(node), inner.clone(), within_type.clone()));
         }
     }
     sites.sort_by_key(|site| (site.line, site.column));
@@ -811,6 +818,41 @@ mod tests {
                 "File::read 4:10 in fn Store::load",
                 "strip 4:21 in fn Store::load",
                 "load 8:5 in fn Store::open",
+            ]
+        );
+    }
+
+    #[test]
+    fn python_cls_in_a_function_nested_in_a_method_is_the_class_and_at_module_level_none() {
+        let src = "class Store:\n    @classmethod\n    def load(cls):\n        pass\n\n    @classmethod\n    def run(cls):\n        def inner():\n            cls.load()\n        inner()\n\ndef outer():\n    def helper():\n        cls.load()\n    helper()\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "Store::load 9:17 in fn Store::run::inner",
+                "inner 10:9 in fn Store::run",
+                "cls::load 14:13 in fn outer::helper",
+                "helper 15:5 in fn outer",
+            ]
+        );
+    }
+
+    #[test]
+    fn php_self_in_a_function_nested_in_a_method_is_the_class() {
+        let src = "<?php\nclass Store {\n    public static function load() {}\n    public static function run() {\n        function inner() {\n            self::load();\n        }\n    }\n}\n";
+        assert_eq!(
+            sites("a.php", src),
+            ["Store::load 6:19 in fn Store::run::inner",]
+        );
+    }
+
+    #[test]
+    fn rust_self_in_a_closure_in_a_method_is_the_impl_type() {
+        let src = "struct Store;\nimpl Store {\n    fn load() {}\n    fn run() {\n        let f = || Self::load();\n        f();\n    }\n}\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "Store::load 5:26 in fn Store::run",
+                "f 6:9 in fn Store::run",
             ]
         );
     }
