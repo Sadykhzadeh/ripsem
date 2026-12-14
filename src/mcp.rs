@@ -3700,6 +3700,163 @@ mod tests {
         assert!(text.contains("'end_line' needs 'line'"), "{text}");
     }
 
+    /// `find_callers` pages its calls and says where each page ends. Every
+    /// answer that has calls holds to the outputSchema of the tool, including
+    /// the last page, a page past the end, a name that is declared but never
+    /// called, one the index does not hold and a qualifier that narrows.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_callers_holds_to_the_output_schema_declared_for_it() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "auth.rs",
+            "pub fn load() {}\n\npub fn run() {\n    load();\n    Index::load();\n}\n",
+        );
+        dir.write("cache.rs", "fn warm() {\n    load();\n}\n");
+        dir.write("idle.rs", "fn unused() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let listed = handle(&config, None, &req("tools/list", json!({}))).unwrap();
+        let schema = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "find_callers")
+            .unwrap()["outputSchema"]
+            .clone();
+
+        for arguments in [
+            json!({ "name": "load" }),
+            json!({ "name": "load", "limit": 1 }),
+            json!({ "name": "load", "limit": 1, "offset": 2 }),
+            json!({ "name": "load", "offset": 99 }),
+            json!({ "name": "unused" }),
+            json!({ "name": "absent" }),
+            json!({ "name": "Index::load" }),
+            json!({ "name": "load", "path": "nowhere" }),
+        ] {
+            let resp = call_tool(&config, "find_callers", arguments.clone());
+            if resp["result"]["isError"] == true {
+                continue;
+            }
+            let structured = &resp["result"]["structuredContent"];
+            assert!(structured.is_object(), "{arguments}: {resp}");
+            conforms(structured, &schema, "find_callers")
+                .unwrap_or_else(|e| panic!("{arguments}: {e}"));
+            let lines = structured["calls"].as_array().unwrap().len();
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.lines().count() >= lines, "{arguments}: {text}");
+        }
+
+        let first = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "limit": 1 }),
+        );
+        assert_eq!(first["result"]["structuredContent"]["next_offset"], 1);
+        let last = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "limit": 1, "offset": 2 }),
+        );
+        assert!(
+            last["result"]["structuredContent"]["next_offset"].is_null(),
+            "{last}"
+        );
+        let past = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "offset": 99 }),
+        );
+        assert!(
+            past["result"]["structuredContent"]["calls"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            past["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("No further results"),
+            "{past}"
+        );
+
+        let qualified = call_tool(&config, "find_callers", json!({ "name": "Index::load" }));
+        assert_eq!(
+            qualified["result"]["structuredContent"]["calls"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "{qualified}"
+        );
+        let unused = call_tool(&config, "find_callers", json!({ "name": "unused" }));
+        assert!(
+            unused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("is declared"),
+            "{unused}"
+        );
+    }
+
+    /// A file the index holds with no declaration in it is an answer with no
+    /// rows, and the structured rows still hold to the outputSchema.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn outline_and_symbol_of_a_file_without_declarations_hold_to_their_schemas() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("notes.rs", "// nothing declared here\n");
+        dir.write("auth.rs", "fn refresh() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let listed = handle(&config, None, &req("tools/list", json!({}))).unwrap();
+        let schema_of = |tool: &str| -> Value {
+            listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == tool)
+                .unwrap()["outputSchema"]
+                .clone()
+        };
+
+        let outline = call_tool(&config, "outline", json!({ "path": "notes.rs" }));
+        assert_eq!(outline["result"]["isError"], false, "{outline}");
+        let rows = &outline["result"]["structuredContent"];
+        conforms(rows, &schema_of("outline"), "outline").unwrap();
+        assert!(
+            rows["declarations"].as_array().unwrap().is_empty(),
+            "{rows}"
+        );
+
+        let symbol = call_tool(
+            &config,
+            "symbol",
+            json!({ "name": "refresh", "path": "notes.rs" }),
+        );
+        assert_eq!(symbol["result"]["isError"], false, "{symbol}");
+        let rows = &symbol["result"]["structuredContent"];
+        conforms(rows, &schema_of("symbol"), "symbol").unwrap();
+        assert!(
+            rows["declarations"].as_array().unwrap().is_empty(),
+            "{rows}"
+        );
+    }
+
     #[test]
     fn the_readme_states_the_search_limit() {
         let readme = include_str!("../README.md");
