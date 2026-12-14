@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-14)
 
 - An MCP `offset` too large for a 64-bit integer, such as `1e20`, is a tool error
   like any other offset outside the schema, where it was read as the largest
