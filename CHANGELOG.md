@@ -42,6 +42,10 @@
 - `callers` reads a call through the type it sits in as a call of that type: `Self::load()`
   in Rust, `self::load()` and `static::load()` in PHP, and `cls.load()` in Python
   are found by `callers Store::load`; before they were found only by the bare name.
+- `similar` and the `find_similar` tool take a declaration's name, such as
+  `refresh` or `Session::refresh`, as `symbol` finds it: one declaration gives
+  its span, and several are refused with their places listed to pick from; a
+  name that is not declared gets the usual not-in-the-index message.
 - The `find_similar` tool takes the place as a suffix on `path`, `src/auth.rs:40-72`
   or `src/auth.rs:40:5`, as `ripsem similar` does, as well as `line` and `end_line`;
   giving both is an error.

@@ -491,7 +491,7 @@ fn similar_schema() -> Value {
     let mut properties = json!({
         "path": {
             "type": "string",
-            "description": "The file to look from, relative to the repository, e.g. 'src/auth.rs'. A place can follow it as a suffix, as on the command line: ':LINE' or ':LINE:COLUMN' for one line, ':START-END' for a range, e.g. 'src/auth.rs:40-72'. Give the place either this way or with 'line' and 'end_line', not both."
+            "description": "The file to look from, relative to the repository, e.g. 'src/auth.rs'. A place can follow it as a suffix, as on the command line: ':LINE' or ':LINE:COLUMN' for one line, ':START-END' for a range, e.g. 'src/auth.rs:40-72'. Give the place either this way or with 'line' and 'end_line', not both. Or give the name of a declaration instead of a file, such as 'refresh' or 'Session::refresh': it is looked up as the 'symbol' tool looks it up, and must name exactly one declaration, else the answer lists the places to pick from."
         },
         "line": {
             "type": "integer",
@@ -738,6 +738,20 @@ fn search_result(
 
 /// `find_similar`: the places nearest to a place already in the index. The
 /// searcher answers it through the same function the CLI's `similar` uses.
+/// The place of a declaration's name as `symbol` finds it: its span when there
+/// is one declaration, an error listing the places when there are several, and
+/// a target that is not in the index when there is none, which `similar`
+/// answers with its usual message.
+fn named_target(config: &Config, name: &str) -> Result<pipeline::Target> {
+    let found = pipeline::definitions(config, name, None)?;
+    Ok(
+        pipeline::symbol_target(name, &found)?.unwrap_or(pipeline::Target {
+            path: name.to_string(),
+            lines: None,
+        }),
+    )
+}
+
 fn find_similar(
     config: &Config,
     session: Option<&pipeline::Searcher>,
@@ -748,8 +762,16 @@ fn find_similar(
         Ok(similar) => similar,
         Err(e) => return tool_error(id, &e),
     };
+    let target = match similar.place {
+        Place::File(target) => Ok(target),
+        Place::Name(name) => named_target(config, &name),
+    };
+    let target = match target {
+        Ok(target) => target,
+        Err(e) => return tool_error(id, &e),
+    };
     let Similar {
-        target,
+        place: _,
         filters:
             Filters {
                 limit,
@@ -1034,9 +1056,16 @@ fn tool_error(id: Value, e: &anyhow::Error) -> Value {
 /// The arguments of `find_similar`: the place to look from, and the filters
 /// `search` takes. `scope` holds the language and glob filters.
 struct Similar {
-    target: pipeline::Target,
+    place: Place,
     filters: Filters,
     scope: Option<Scope>,
+}
+
+/// Where `find_similar` looks from: a file and its lines, or a declaration's
+/// name, which is looked up as `symbol` looks it up.
+enum Place {
+    File(pipeline::Target),
+    Name(String),
 }
 
 const SIMILAR_ARGUMENTS: [&str; 11] = [
@@ -1073,7 +1102,6 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         Some(other) => bail!("'path' must be a string, not {other}"),
     };
     let (file, suffix) = crate::cli::parse_target(raw)?;
-    let path = scope_prefix(file, root)?.ok_or_else(|| anyhow!("'{file}' names no file"))?;
     let line = |name: &str| -> Result<Option<usize>> {
         match given(name) {
             None => Ok(None),
@@ -1110,8 +1138,16 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         &filters.globs,
         filters.since.as_deref(),
     )?;
+    let place = match lines {
+        None if crate::cli::is_symbol_name(file, root) => Place::Name(file.trim().to_string()),
+        _ => {
+            let path =
+                scope_prefix(file, root)?.ok_or_else(|| anyhow!("'{file}' names no file"))?;
+            Place::File(pipeline::Target { path, lines })
+        }
+    };
     Ok(Similar {
-        target: pipeline::Target { path, lines },
+        place,
         filters,
         scope,
     })
@@ -2141,6 +2177,45 @@ mod tests {
             );
             assert!(end < 5 || start > 14, "a place of the impl itself: {hit}");
         }
+    }
+
+    /// A `path` that is a declaration's name, not a file, finds the places of
+    /// that declaration as `symbol` finds it: one gives its span, several are
+    /// listed for the agent to pick from.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_similar_takes_a_symbol_name_in_its_path_as_symbol_finds_it() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "src/auth.rs",
+            "pub struct Session {\n    token: String,\n}\n\nimpl Session {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.token = token.to_string();\n        token.len() > 8\n    }\n\n    pub fn expired(&self) -> bool {\n        self.token.is_empty()\n    }\n}\n",
+        );
+        dir.write(
+            "src/cache.rs",
+            "pub struct Cache {\n    items: Vec<String>,\n}\n\nimpl Cache {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.items.push(token.to_string());\n        token.len() > 8\n    }\n}\n",
+        );
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let hits_of = |args: Value| -> Value {
+            let resp = call_tool(&config, "find_similar", args.clone());
+            assert_eq!(resp["result"]["isError"], false, "{args}: {resp}");
+            resp["result"]["structuredContent"]["hits"].clone()
+        };
+        let by_span = hits_of(json!({ "path": "src/auth.rs", "line": 6, "end_line": 9 }));
+        assert!(!by_span.as_array().unwrap().is_empty());
+        assert_eq!(hits_of(json!({ "path": "Session::refresh" })), by_span);
+
+        let several = call_tool(&config, "find_similar", json!({ "path": "refresh" }));
+        assert_eq!(several["result"]["isError"], true, "{several}");
+        let text = several["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("declared 2 times"), "{text}");
+        assert!(text.contains("src/cache.rs:6"), "{text}");
     }
 
     /// A place written as a suffix on `path`, as on the command line, finds the

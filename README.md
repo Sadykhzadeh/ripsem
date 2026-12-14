@@ -332,7 +332,10 @@ more results below this; pass --offset 2 to see them
 
 `ripsem similar <path>[:LINE[-LINE]]` finds the code nearest to a place
 already in the index: `ripsem similar src/auth.rs:40-72`, one line
-`src/auth.rs:40`, or a bare path for the whole file. It reads the vectors the
+`src/auth.rs:40`, or a bare path for the whole file. A name that is not a path,
+such as `refresh` or `Session::refresh`, is looked up as `symbol` looks it up:
+one declaration gives its span, and several are listed with their places for
+you to pick one as `similar path:line`. It reads the vectors the
 index stores, so it runs no model and works offline. Its time is mostly loading
 the index, not the search: 1.15 s at the fastest of five runs on 978 794 chunks
 with the hashing backend. The lines asked about are left out of the answer. A whole file, or a range covering several chunks, is
@@ -651,7 +654,10 @@ what is expected, so the agent can correct the call.
 The `find_similar` tool is `ripsem similar` for the agent: a `path`, and
 either `line` and `end_line` or a place written as a suffix on `path`, as the
 command line takes it (`src/auth.rs:40-72`); with neither, the whole file is
-meant. It returns the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
+meant. `path` may also be the name of a declaration, such as `refresh` or
+`Session::refresh`, looked up as the `symbol` tool does: one declaration gives
+its span, and several are an error that lists them with their places. It returns
+the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
 `glob`, `regex` and `since` as `search` takes them, and `within`, a directory
 or a list of them to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
 messages, such as a file that is not in the index or a line past its end.

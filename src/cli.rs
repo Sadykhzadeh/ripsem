@@ -1354,6 +1354,14 @@ fn cmd_search(root: &Path, words: &[String], opts: &SearchOpts) -> Result<()> {
     Ok(())
 }
 
+/// Whether a `similar` target names a declaration rather than a file: it has
+/// no path separator and no file of that name exists under the root. The name
+/// may still be qualified with `::` or `.`, as `symbol` takes it.
+pub(crate) fn is_symbol_name(raw: &str, root: &Path) -> bool {
+    let raw = raw.trim();
+    !raw.is_empty() && !raw.contains(['/', '\\']) && !root.join(from_here(raw, root)).exists()
+}
+
 fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     anyhow::ensure!(
         !target.trim().is_empty(),
@@ -1361,20 +1369,32 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     );
     let config = load_config(root)?;
     let (raw, lines) = parse_target(target)?;
-    anyhow::ensure!(
-        !config.root.join(from_here(raw, &config.root)).is_dir(),
-        "{raw} is a directory; `similar` takes a file, or a line range in one such as src/auth.rs:40-72"
-    );
-    let path = mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?
-        .ok_or_else(|| anyhow::anyhow!("'{target}' names no file"))?;
     let text = opts
         .regex
         .as_deref()
         .map(crate::scope::text_pattern)
         .transpose()?;
     let scope = scope_for(&config, opts)?;
-    let target = pipeline::Target { path, lines };
     pipeline::build_first_index(&config)?;
+    let named = match lines {
+        None if is_symbol_name(raw, &config.root) => {
+            let found = pipeline::definitions_once(&config, raw.trim(), None)?;
+            pipeline::symbol_target(raw.trim(), &found)?
+        }
+        _ => None,
+    };
+    let target = match named {
+        Some(target) => target,
+        None => {
+            anyhow::ensure!(
+                !config.root.join(from_here(raw, &config.root)).is_dir(),
+                "{raw} is a directory; `similar` takes a file, or a line range in one such as src/auth.rs:40-72"
+            );
+            let path = mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?
+                .ok_or_else(|| anyhow::anyhow!("'{target}' names no file"))?;
+            pipeline::Target { path, lines }
+        }
+    };
     let page = pipeline::similar_page(
         &config,
         &target,

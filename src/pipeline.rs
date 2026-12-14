@@ -2106,6 +2106,30 @@ pub fn definitions(
     definitions_in(config, name, scope, false)
 }
 
+/// The place `similar` looks from when its target is a declaration's name: the
+/// span of the one declaration `symbol` finds, None when it finds none, and a
+/// refusal listing the places when there are several.
+pub fn symbol_target(name: &str, found: &[(String, Declaration)]) -> Result<Option<Target>> {
+    match found {
+        [] => Ok(None),
+        [(path, declaration)] => Ok(Some(Target {
+            path: path.clone(),
+            lines: Some((declaration.start_line, declaration.end_line)),
+        })),
+        many => {
+            let places: Vec<String> = many
+                .iter()
+                .map(|(path, d)| format!("  {path}:{}  {}", d.start_line, d.symbol.label()))
+                .collect();
+            anyhow::bail!(
+                "'{name}' is declared {} times; say which with its place, as `ripsem similar path:line`:\n{}",
+                many.len(),
+                places.join("\n")
+            )
+        }
+    }
+}
+
 /// [`definitions`] for a process that exits soon after, such as `ripsem symbol`.
 pub fn definitions_once(
     config: &Config,

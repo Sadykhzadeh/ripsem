@@ -295,6 +295,47 @@ fn similar_of_a_closing_brace_is_its_innermost_declaration_and_leaves_it_out() {
     }
 }
 
+/// A name that is not a path is looked up as `symbol` looks it up: one
+/// declaration gives its span, several are listed for the user to pick from,
+/// and none is the error for a path the index does not hold.
+#[cfg(feature = "treesitter")]
+#[test]
+fn similar_takes_a_symbol_name_as_symbol_finds_it() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "pub struct Session {\n    token: String,\n}\n\nimpl Session {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.token = token.to_string();\n        token.len() > 8\n    }\n\n    pub fn expired(&self) -> bool {\n        self.token.is_empty()\n    }\n}\n",
+    );
+    dir.write(
+        "src/cache.rs",
+        "pub struct Cache {\n    items: Vec<String>,\n}\n\nimpl Cache {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.items.push(token.to_string());\n        token.len() > 8\n    }\n}\n",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let by_qualified = ripsem(&dir.path, &["similar", "Session::refresh"]);
+    assert!(by_qualified.status.success(), "{}", stderr(&by_qualified));
+    let by_span = ripsem(&dir.path, &["similar", "src/auth.rs:6-9"]);
+    assert!(by_span.status.success(), "{}", stderr(&by_span));
+    assert_eq!(stdout(&by_qualified), stdout(&by_span));
+
+    let several = ripsem(&dir.path, &["similar", "refresh"]);
+    assert!(!several.status.success(), "{}", stdout(&several));
+    let message = stderr(&several);
+    assert!(message.contains("declared 2 times"), "{message}");
+    assert!(message.contains("src/auth.rs:6"), "{message}");
+    assert!(message.contains("src/cache.rs:6"), "{message}");
+
+    let none = ripsem(&dir.path, &["similar", "nothing_declared_here"]);
+    assert!(!none.status.success(), "{}", stdout(&none));
+    assert!(
+        stderr(&none).contains("is not in the index"),
+        "{}",
+        stderr(&none)
+    );
+}
+
 #[cfg(all(feature = "treesitter", windows))]
 #[test]
 fn similar_takes_a_windows_path_with_backslashes_as_the_forward_one() {
