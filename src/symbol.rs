@@ -105,6 +105,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = go_package_variable(node, node_kind) {
         return Some(("var", span));
     }
+    if let Some(span) = module_object_function(node, node_kind) {
+        return Some(("fn", span));
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
@@ -149,6 +152,40 @@ fn csharp_operator(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
             Some((keyword.start_byte(), target.end_byte()))
         }
     }
+}
+
+/// A function held by a property of an object literal at the top of a module,
+/// as `parse` in `module.exports = { parse: function () {} }`, is named by its
+/// key. One inside a function body is not, as a variable there is not.
+#[cfg(feature = "treesitter")]
+fn module_object_function(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "pair" {
+        return None;
+    }
+    let value = node.child_by_field_name("value")?;
+    if !value.kind().contains("function") {
+        return None;
+    }
+    let key = node.child_by_field_name("key")?;
+    if !is_name_leaf(key.kind()) {
+        return None;
+    }
+    let mut above = node.parent();
+    while let Some(at) = above {
+        match at.kind() {
+            "program" => return Some((key.start_byte(), key.end_byte())),
+            "statement_block"
+            | "class_body"
+            | "function_declaration"
+            | "function_expression"
+            | "generator_function_declaration"
+            | "generator_function"
+            | "arrow_function"
+            | "method_definition" => return None,
+            _ => above = at.parent(),
+        }
+    }
+    None
 }
 
 /// A Go variable at the top of a file is declared as a package-level constant
