@@ -4527,6 +4527,11 @@ fn uninstall_takes_out_what_install_put_in_and_says_so() {
     let again = ripsem(&dir.path, &["uninstall", "claude-code"]);
     assert!(again.status.success(), "{}", stderr(&again));
     assert!(stdout(&again).contains("nothing to remove"));
+    assert!(
+        !stdout(&again).contains("restart"),
+        "nothing was removed, so there is nothing to restart for: {}",
+        stdout(&again)
+    );
 }
 
 /// `--jsonl` prints the objects of `--json` one to a line, in the same order,

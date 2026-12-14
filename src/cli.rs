@@ -2332,14 +2332,15 @@ fn add_jsonc_server(path: &Path, key: &str, entry: &Value, text: &str, dry: bool
 /// The `.ripsem` directory stays, since the index and the config in it are of
 /// use without an agent.
 fn cmd_uninstall(root: &Path, target: InstallCmd, dry_run: bool) -> Result<()> {
-    remove_server(root, &target, dry_run)?;
-    remove_note(root, &target, dry_run)?;
+    let server = remove_server(root, &target, dry_run)?;
+    let note = remove_note(root, &target, dry_run)?;
     match dry_run {
         true => out!("dry run: nothing was written"),
-        false => out!(
+        false if server || note => out!(
             "restart {} in this directory so it stops starting ripsem",
             agent_name(&target)
         ),
+        false => {}
     }
     Ok(())
 }
@@ -2414,7 +2415,9 @@ fn without_server(text: &str, key: &str) -> Result<Option<Edited>, String> {
     }))
 }
 
-fn remove_server(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
+/// Takes the ripsem entry out of the agent's server file. The result says
+/// whether there was one to take out, or would be.
+fn remove_server(root: &Path, target: &InstallCmd, dry: bool) -> Result<bool> {
     let (rel, key) = server_file(target);
     let path = root.join(rel);
     check_inside_root(root, &path)?;
@@ -2422,7 +2425,7 @@ fn remove_server(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             out!("{} does not exist; nothing to remove", show_path(&path));
-            return Ok(());
+            return Ok(false);
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", show_path(&path))),
     };
@@ -2433,17 +2436,21 @@ fn remove_server(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
     }
     .map_err(|what| anyhow::anyhow!("{what} in {}; fix it and run this again", show_path(&path)))?;
     match edited {
-        None => out!("ripsem is not in {}; left as it is", show_path(&path)),
+        None => {
+            out!("ripsem is not in {}; left as it is", show_path(&path));
+            Ok(false)
+        }
         Some(Edited::Text(text)) => {
             put(&path, &text, dry)?;
             out!("{} ripsem from {}", removed(dry), show_path(&path));
+            Ok(true)
         }
         Some(Edited::Empty) => {
             out!("{} ripsem from {}", removed(dry), show_path(&path));
             discard(root, &path, dry)?;
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 /// The part of a TOML header line that names the table, without the brackets,
@@ -2519,20 +2526,22 @@ fn without_codex_table(text: &str) -> Result<Option<Edited>, String> {
     }))
 }
 
-fn remove_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
+/// Takes the ripsem note out of the agent's notes file. The result says whether
+/// there was one to take out, or would be.
+fn remove_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<bool> {
     let (path, note) = note_for(root, target);
     check_inside_root(root, &path)?;
     let text = match crate::config::read_config(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             out!("{} does not exist; nothing to remove", show_path(&path));
-            return Ok(());
+            return Ok(false);
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", show_path(&path))),
     };
     if !text.contains(NOTE_MARKER) {
         out!("{} has no ripsem note; left as it is", show_path(&path));
-        return Ok(());
+        return Ok(false);
     }
     // The note is found as `install` wrote it, with either line break.
     let found = ["\n", "\r\n"].into_iter().find_map(|newline| {
@@ -2544,7 +2553,7 @@ fn remove_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
             "the ripsem note in {} was changed after it was added; remove it by hand",
             show_path(&path)
         );
-        return Ok(());
+        return Ok(false);
     };
     let before = text[..at].trim_end();
     let mut after = &text[at + len..];
@@ -2565,6 +2574,7 @@ fn remove_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
         true => discard(root, &path, dry),
         false => put(&path, &kept, dry),
     }
+    .map(|()| true)
 }
 
 /// The layout a member written into `object` takes, read from the file: its line

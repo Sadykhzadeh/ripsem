@@ -43,6 +43,8 @@
 - `ripsem symbol` with `--in`, `--lang`, `-g` or `--since` says no declaration
   is found "in the files the filters keep" rather than "in the index", which
   it still was.
+- `ripsem uninstall` tells you to restart the agent only when it removed
+  something, where it said so even when nothing of ripsem was there.
 
 ## 0.4.0 (2026-12-14)
 
