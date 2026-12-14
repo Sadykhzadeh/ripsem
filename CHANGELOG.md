@@ -14,6 +14,8 @@
 - `search -l` with no hit says "no matches" on stderr, where it was printed as a
   line of stdout, so a pipe of paths gets no line that is not a path. Exit codes
   are unchanged.
+- `ripsem callers` finds the calls made with C#'s null-conditional operator,
+  such as `_log?.Info(x)` and `cache.Items?.Clear()`, which it missed before.
 
 ## 0.4.0 (2026-12-14)
 
