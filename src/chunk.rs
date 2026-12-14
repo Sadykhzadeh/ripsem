@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 41;
+const REVISION: u32 = 43;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -328,7 +328,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (41, expected),
+            (43, expected),
             "{seen}"
         );
     }
@@ -827,6 +827,26 @@ mod cutting {
         assert_eq!(
             declared_labels("a.go", go),
             ["type Set", "fn Set::Add", "fn Set::Len"]
+        );
+    }
+
+    #[test]
+    fn a_rust_local_constant_or_static_is_not_declared() {
+        let rs = "const TOP: u8 = 1;\n\nfn load() {\n    const LIMIT: u8 = 3;\n    static HOLD: u8 = 1;\n    let local = 2;\n    LIMIT + HOLD + local\n}\n\n\
+                  impl Store {\n    const CAP: usize = 4;\n}\n";
+        assert_eq!(
+            declared_labels("a.rs", rs),
+            ["const TOP", "fn load", "impl Store", "const Store::CAP"]
+        );
+    }
+
+    #[test]
+    fn a_go_local_constant_is_not_declared_as_a_package_constant_is() {
+        let go = "package store\n\nconst Top = 1\n\nfunc load() {\n\tconst Limit = 3\n\t_ = Limit\n}\n\n\
+                  func (s *Set) Add() {\n\tconst (\n\t\tInner = 2\n\t)\n}\n";
+        assert_eq!(
+            declared_labels("a.go", go),
+            ["const Top", "fn load", "fn Set::Add"]
         );
     }
 
