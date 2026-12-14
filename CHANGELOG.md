@@ -9,6 +9,8 @@
 - `ripsem install --dry-run` and `ripsem uninstall --dry-run` print the file each
   agent's config would hold afterwards, where they named only the files they
   would change.
+- `-0` with `--jsonl` is refused with exit 2, as `-0` without `-l` is; it was
+  silently ignored.
 
 ## 0.4.0 (2026-12-14)
 

@@ -271,7 +271,7 @@ pub struct SearchOpts {
     /// `--json`, `-l`, `-c`, `-q` or `--vimgrep`.
     #[arg(
         long,
-        conflicts_with_all = ["json", "files_with_matches", "count_by_file", "quiet", "vimgrep"]
+        conflicts_with_all = ["json", "files_with_matches", "count_by_file", "quiet", "vimgrep", "null"]
     )]
     jsonl: bool,
     /// Colour the path and line numbers of each hit, and the query's words in
