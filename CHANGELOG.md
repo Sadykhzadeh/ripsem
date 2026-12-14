@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `find_similar` tool refuses a directory in `path` with the message `ripsem
+  similar` gives for one; before, it said the directory was not in the index.
 - A carriage return that no line feed follows ends a line, as in classic Mac OS
   text, so `outline`, `symbol`, `callers` and search give each declaration its
   own line; before, a whole such file was line 1.
