@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A repository on a network share is named as `\\server\share\...` in messages,
+  where it was named `UNC\server\share\...`.
 - Inside a git repository, a nested repository or submodule is walked with its
   own ignore rules only, as git does: a parent's `.gitignore` no longer hides
   its files from the index.

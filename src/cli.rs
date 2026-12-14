@@ -937,10 +937,13 @@ fn is_bidi_control(c: char) -> bool {
 
 pub(crate) fn show_path(path: &Path) -> String {
     let shown = path.display().to_string();
-    shown
-        .strip_prefix(r"\\?\")
-        .map(str::to_string)
-        .unwrap_or(shown)
+    match shown.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => shown
+            .strip_prefix(r"\\?\")
+            .map(str::to_string)
+            .unwrap_or(shown),
+    }
 }
 
 fn human_size(bytes: u64) -> String {
@@ -2872,6 +2875,14 @@ mod tests {
     fn strips_the_windows_verbatim_prefix() {
         assert_eq!(show_path(Path::new(r"\\?\C:\repo")), r"C:\repo");
         assert_eq!(show_path(Path::new("/home/user/repo")), "/home/user/repo");
+    }
+
+    #[test]
+    fn a_unc_path_keeps_its_leading_double_backslash() {
+        assert_eq!(
+            show_path(Path::new(r"\\?\UNC\server\share\repo")),
+            r"\\server\share\repo"
+        );
     }
 
     #[test]

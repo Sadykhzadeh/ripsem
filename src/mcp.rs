@@ -1546,10 +1546,9 @@ pub(crate) fn scope_prefixes<S: AsRef<str>>(raws: &[S], root: &Path) -> Result<V
 pub(crate) fn scope_prefix(raw: &str, root: &Path) -> Result<Option<String>> {
     let raw = raw.trim();
     let outside = || {
-        let root = root.display().to_string();
         anyhow!(
             "'{raw}' is outside the indexed directory {}",
-            root.strip_prefix(r"\\?\").unwrap_or(&root)
+            crate::cli::show_path(root)
         )
     };
     let relative: PathBuf = if Path::new(raw).is_absolute() {
