@@ -4065,6 +4065,20 @@ fn callers_takes_paths_and_reports_nothing_with_the_search_exit_codes() {
 
 #[test]
 #[cfg(feature = "treesitter")]
+fn callers_no_call_note_counts_declarations_outside_the_filter() {
+    let dir = repository_with_calls();
+    // `save` is declared in src/store.rs, which `--in web` leaves out: the note
+    // must still say the index holds it, not that no declaration exists.
+    let plain = ripsem(&dir.path, &["callers", "save", "--in", "web"]);
+    assert!(plain.status.success(), "{}", stderr(&plain));
+    assert_eq!(
+        stdout(&plain).trim(),
+        "no calls of save found, but save is declared 1 time in the index; `ripsem symbol save` shows where"
+    );
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
 fn callers_narrows_to_the_qualifier_a_call_was_written_with() {
     let dir = repository_with_calls();
     let qualified = ripsem(&dir.path, &["callers", "store::load", "--vimgrep"]);

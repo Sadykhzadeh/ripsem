@@ -37,6 +37,9 @@
   among the best-ranked places, where they said only "No matches.".
 - The MCP `symbol` and `find_callers` tools say that the filters left a name out,
   where they said it was not in the index.
+- `ripsem callers` says a name is declared in the index when `--in`, `--lang`,
+  `-g` or `--since` leave its file out of the search, where it said no
+  declaration of that name existed.
 
 ## 0.4.0 (2026-12-14)
 

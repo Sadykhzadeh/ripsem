@@ -1484,7 +1484,7 @@ impl Searcher {
         let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
         let declared = match found.is_empty() && offset == 0 {
-            true => definitions_of(&self.index, &query.callee, scope).map_or(0, |all| all.len()),
+            true => definitions_of(&self.index, &query.callee, None).map_or(0, |all| all.len()),
             false => 0,
         };
         Ok(CallPage {

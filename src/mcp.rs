@@ -3970,9 +3970,11 @@ mod tests {
             "find_callers",
             json!({ "name": "load", "lang": "py" }),
         );
-        let text = callers["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("in the files the filters keep"), "{callers}");
-        assert!(!text.contains("in the index"), "{callers}");
+        assert_eq!(
+            callers["result"]["content"][0]["text"],
+            "No calls of load found, but load is declared 1 time in the index; the symbol tool shows where.",
+            "{callers}"
+        );
     }
 
     #[test]
