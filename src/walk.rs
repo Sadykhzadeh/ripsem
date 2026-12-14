@@ -461,8 +461,31 @@ fn utf8_or_windows_1252(bytes: &[u8]) -> Cow<'_, str> {
 /// Windows tools save them, are decoded and the mark dropped; anything else is
 /// read as UTF-8, or as Windows-1252 when it is not UTF-8, after a UTF-8 mark
 /// if there is one. Every reader of a file's text goes through here, so a line
-/// number means the same line in the index and in the snippets.
+/// number means the same line in the index and in the snippets. A carriage
+/// return that no line feed follows ends a line as well, as classic Mac OS
+/// text does, and is read as one.
 pub fn decode_text(bytes: &[u8]) -> Cow<'_, str> {
+    let text = decode_bytes(bytes);
+    let raw = text.as_bytes();
+    let bare = raw
+        .iter()
+        .enumerate()
+        .any(|(i, &b)| b == b'\r' && raw.get(i + 1) != Some(&b'\n'));
+    if !bare {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() != Some(&'\n') => out.push('\n'),
+            _ => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn decode_bytes(bytes: &[u8]) -> Cow<'_, str> {
     let units = |order: fn([u8; 2]) -> u16, rest: &[u8]| {
         let units: Vec<u16> = rest
             .as_chunks::<2>()
@@ -1014,6 +1037,15 @@ mod tests {
         let names = names(&collect(&config).unwrap());
         assert!(names.contains(&"edge.txt".to_string()));
         assert!(!names.contains(&"over.txt".to_string()));
+    }
+
+    /// A carriage return ends a line when no line feed follows it; one that
+    /// belongs to a CRLF pair is left as it is for the line reader to strip.
+    #[test]
+    fn a_lone_carriage_return_is_a_line_break_and_a_crlf_pair_is_kept() {
+        assert_eq!(decode_text(b"a\rb\r"), "a\nb\n");
+        assert_eq!(decode_text(b"a\r\nb\rc\r\n"), "a\r\nb\nc\r\n");
+        assert!(matches!(decode_text(b"a\r\nb\r\n"), Cow::Borrowed(_)));
     }
 
     /// Git calls a file binary when a NUL shows up in its first 8000 bytes. One

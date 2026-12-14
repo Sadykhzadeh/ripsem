@@ -186,6 +186,26 @@ fn outline_and_similar_find_a_file_named_in_another_case_only_where_the_filesyst
 
 #[test]
 #[cfg(feature = "treesitter")]
+fn a_file_with_only_carriage_returns_is_numbered_by_them() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/old.rs",
+        "fn first_one() {}\rfn second_one() {\r    second_helper();\r}\rfn third_one() {}\r",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["outline", "src/old.rs"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "1-1  fn first_one\n2-4  fn second_one\n5-5  fn third_one\n"
+    );
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
 fn a_doc_comment_hit_past_the_first_shows_its_code_not_its_prose() {
     let dir = TempDir::new();
     for name in ["a", "b", "c", "d", "e"] {
