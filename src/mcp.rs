@@ -703,20 +703,27 @@ fn handle_call(
     };
 
     match result {
-        Ok(page) => ok(id, search_result(page, min_score, offset)),
+        Ok(page) => ok(id, search_result(page, min_score, offset, text.is_some())),
         Err(e) => failed(id, &e),
     }
 }
 
 /// What one page of places answers: its text, where the next page starts, and
-/// the same hits as data for a revision that has structured output.
-fn search_result(page: pipeline::Page, min_score: Option<f32>, offset: usize) -> Value {
+/// the same hits as data for a revision that has structured output. `narrowed`
+/// says a `regex` was given, which is tried only on the best-ranked places.
+fn search_result(
+    page: pipeline::Page,
+    min_score: Option<f32>,
+    offset: usize,
+    narrowed: bool,
+) -> Value {
     let more = page.more(min_score);
     let found = page.hits.len();
     let hits = apply_min_score(page.hits, min_score);
     let mut result = match min_score {
         Some(min) if hits.is_empty() && found > 0 => below_threshold(min, found),
         _ if hits.is_empty() && offset > 0 => nothing_further(offset),
+        _ if hits.is_empty() && narrowed => no_regex_match(),
         _ => tool_result(&hits),
     };
     let next_offset = more.then_some(offset + hits.len());
@@ -779,7 +786,7 @@ fn find_similar(
         }),
     };
     match found {
-        Ok(page) => ok(id, search_result(page, min_score, offset)),
+        Ok(page) => ok(id, search_result(page, min_score, offset, text.is_some())),
         Err(e) => tool_error(id, &e),
     }
 }
@@ -857,6 +864,7 @@ fn find_callers(
         Err(e) => return tool_error(id, &e),
     };
     let (limit, offset) = (filters.limit, filters.offset);
+    let filtered = scope.is_some() || !prefixes.is_empty();
     let found = match session {
         Some(s) => s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
@@ -866,7 +874,7 @@ fn find_callers(
             .and_then(|s| s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes)),
     };
     match found {
-        Ok(page) => ok(id, callers_result(page, offset, &query)),
+        Ok(page) => ok(id, callers_result(page, offset, &query, filtered)),
         Err(e) => tool_error(id, &e),
     }
 }
@@ -917,15 +925,19 @@ fn parse_callers(
 }
 
 /// The text of a `find_callers` answer with no call: a name that is declared
-/// but never called is told from one the index does not hold.
+/// but never called is told from one the index does not hold, and a name the
+/// filters leave out is not said to be absent from the index.
 #[cfg(feature = "treesitter")]
-fn no_calls_text(query: &crate::callers::Query, declared: usize) -> String {
+fn no_calls_text(query: &crate::callers::Query, declared: usize, filtered: bool) -> String {
     let (name, callee) = (
         crate::cli::printable(&query.raw),
         crate::cli::printable(&query.callee),
     );
     match declared {
-        0 => format!("No calls of {name} found, and no declaration named {callee} in the index."),
+        0 => format!(
+            "No calls of {name} found, and no declaration named {callee} {}.",
+            where_it_looked(filtered)
+        ),
         n => format!(
             "No calls of {name} found, but {callee} is declared {} in the index; the symbol tool shows where.",
             crate::cli::plural(n, "time")
@@ -933,15 +945,29 @@ fn no_calls_text(query: &crate::callers::Query, declared: usize) -> String {
     }
 }
 
+/// Where a lookup looked, for the answers that name nothing: the whole index,
+/// or only the files the filters keep.
+fn where_it_looked(filtered: bool) -> &'static str {
+    match filtered {
+        true => "in the files the filters keep",
+        false => "in the index",
+    }
+}
+
 /// What one page of call sites answers: a line per call, where the next page
 /// starts, and the calls as data.
 #[cfg(feature = "treesitter")]
-fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::callers::Query) -> Value {
+fn callers_result(
+    page: pipeline::CallPage,
+    offset: usize,
+    query: &crate::callers::Query,
+    filtered: bool,
+) -> Value {
     let next_offset = page.more.then_some(offset + page.hits.len());
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => nothing_further(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_calls_text(query, page.declared) }],
+            "content": [{ "type": "text", "text": no_calls_text(query, page.declared, filtered) }],
             "isError": false
         }),
         false => {
@@ -1170,6 +1196,7 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         Err(e) => return tool_error(id, &e),
     };
     let name = call.name;
+    let filtered = call.scope.is_some();
     let held = session.and_then(|searcher| {
         pipeline::held_definitions(config, searcher, &name, call.scope.as_ref())
     });
@@ -1184,8 +1211,9 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         Ok(found) => {
             let text = if found.is_empty() {
                 format!(
-                    "no declaration named {} in the index",
-                    crate::cli::printable(&name)
+                    "no declaration named {} {}",
+                    crate::cli::printable(&name),
+                    where_it_looked(filtered)
                 )
             } else {
                 found
@@ -1585,6 +1613,19 @@ fn below_threshold(min: f32, found: usize) -> Value {
     );
     json!({
         "content": [{ "type": "text", "text": text }],
+        "isError": false
+    })
+}
+
+/// No place among those a `regex` was tried on matches it. A bare "No matches."
+/// would read as the code not being there, when the pattern only looked at the
+/// best-ranked places.
+fn no_regex_match() -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": "No matches: none of the best-ranked places for this query matches the regex. The regex narrows the answer rather than searching the whole repository; use grep when every occurrence is needed."
+        }],
         "isError": false
     })
 }
@@ -3481,7 +3522,10 @@ mod tests {
             &searcher,
             json!({ "query": query, "regex": "no such text" }),
         );
-        assert_eq!(none, "No matches.");
+        assert!(
+            none.starts_with("No matches: none of the best-ranked"),
+            "{none}"
+        );
     }
 
     #[test]
@@ -3698,6 +3742,237 @@ mod tests {
         assert_eq!(resp["result"]["isError"], true, "{resp}");
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("'end_line' needs 'line'"), "{text}");
+    }
+
+    /// `find_callers` pages its calls and says where each page ends. Every
+    /// answer that has calls holds to the outputSchema of the tool, including
+    /// the last page, a page past the end, a name that is declared but never
+    /// called, one the index does not hold and a qualifier that narrows.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_callers_holds_to_the_output_schema_declared_for_it() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "auth.rs",
+            "pub fn load() {}\n\npub fn run() {\n    load();\n    Index::load();\n}\n",
+        );
+        dir.write("cache.rs", "fn warm() {\n    load();\n}\n");
+        dir.write("idle.rs", "fn unused() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let listed = handle(&config, None, &req("tools/list", json!({}))).unwrap();
+        let schema = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "find_callers")
+            .unwrap()["outputSchema"]
+            .clone();
+
+        for arguments in [
+            json!({ "name": "load" }),
+            json!({ "name": "load", "limit": 1 }),
+            json!({ "name": "load", "limit": 1, "offset": 2 }),
+            json!({ "name": "load", "offset": 99 }),
+            json!({ "name": "unused" }),
+            json!({ "name": "absent" }),
+            json!({ "name": "Index::load" }),
+            json!({ "name": "load", "path": "nowhere" }),
+        ] {
+            let resp = call_tool(&config, "find_callers", arguments.clone());
+            if resp["result"]["isError"] == true {
+                continue;
+            }
+            let structured = &resp["result"]["structuredContent"];
+            assert!(structured.is_object(), "{arguments}: {resp}");
+            conforms(structured, &schema, "find_callers")
+                .unwrap_or_else(|e| panic!("{arguments}: {e}"));
+            let lines = structured["calls"].as_array().unwrap().len();
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.lines().count() >= lines, "{arguments}: {text}");
+        }
+
+        let first = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "limit": 1 }),
+        );
+        assert_eq!(first["result"]["structuredContent"]["next_offset"], 1);
+        let last = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "limit": 1, "offset": 2 }),
+        );
+        assert!(
+            last["result"]["structuredContent"]["next_offset"].is_null(),
+            "{last}"
+        );
+        let past = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "offset": 99 }),
+        );
+        assert!(
+            past["result"]["structuredContent"]["calls"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            past["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("No further results"),
+            "{past}"
+        );
+
+        let qualified = call_tool(&config, "find_callers", json!({ "name": "Index::load" }));
+        assert_eq!(
+            qualified["result"]["structuredContent"]["calls"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "{qualified}"
+        );
+        let unused = call_tool(&config, "find_callers", json!({ "name": "unused" }));
+        assert!(
+            unused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("is declared"),
+            "{unused}"
+        );
+    }
+
+    /// A file the index holds with no declaration in it is an answer with no
+    /// rows, and the structured rows still hold to the outputSchema.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn outline_and_symbol_of_a_file_without_declarations_hold_to_their_schemas() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("notes.rs", "// nothing declared here\n");
+        dir.write("auth.rs", "fn refresh() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let listed = handle(&config, None, &req("tools/list", json!({}))).unwrap();
+        let schema_of = |tool: &str| -> Value {
+            listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == tool)
+                .unwrap()["outputSchema"]
+                .clone()
+        };
+
+        let outline = call_tool(&config, "outline", json!({ "path": "notes.rs" }));
+        assert_eq!(outline["result"]["isError"], false, "{outline}");
+        let rows = &outline["result"]["structuredContent"];
+        conforms(rows, &schema_of("outline"), "outline").unwrap();
+        assert!(
+            rows["declarations"].as_array().unwrap().is_empty(),
+            "{rows}"
+        );
+
+        let symbol = call_tool(
+            &config,
+            "symbol",
+            json!({ "name": "refresh", "path": "notes.rs" }),
+        );
+        assert_eq!(symbol["result"]["isError"], false, "{symbol}");
+        let rows = &symbol["result"]["structuredContent"];
+        conforms(rows, &schema_of("symbol"), "symbol").unwrap();
+        assert!(
+            rows["declarations"].as_array().unwrap().is_empty(),
+            "{rows}"
+        );
+    }
+
+    /// A pattern is tried only on the best-ranked places, so an empty answer
+    /// with a regex says where the search looked and does not read as the code
+    /// being absent.
+    #[test]
+    fn a_regex_no_ranked_place_matches_says_where_it_looked() {
+        let (_dir, config, searcher) = paged_project();
+        for (tool, arguments) in [
+            (
+                "search",
+                json!({ "query": "verify password", "regex": "zzz_nomatch" }),
+            ),
+            (
+                "find_similar",
+                json!({ "path": "src/auth0.rs", "line": 1, "regex": "zzz_nomatch" }),
+            ),
+        ] {
+            let request = req(
+                "tools/call",
+                json!({ "name": tool, "arguments": arguments }),
+            );
+            let resp = handle(&config, Some(&searcher), &request).unwrap();
+            assert_eq!(resp["result"]["isError"], false, "{tool}: {resp}");
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("regex") && text.contains("best-ranked"),
+                "{tool}: {text}"
+            );
+            assert!(
+                resp["result"]["structuredContent"]["hits"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "{tool}: {resp}"
+            );
+        }
+    }
+
+    /// A declaration or call that the filters leave out is not reported as
+    /// absent from the index: the answer names the filters as the reason.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_name_the_filters_leave_out_is_not_reported_as_absent_from_the_index() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "auth.rs",
+            "pub fn load() {}\n\npub fn run() {\n    load();\n}\n",
+        );
+        dir.write("sync.py", "def refresh():\n    pass\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let symbol = call_tool(&config, "symbol", json!({ "name": "load", "lang": "py" }));
+        assert_eq!(symbol["result"]["isError"], false, "{symbol}");
+        assert_eq!(
+            symbol["result"]["content"][0]["text"],
+            "no declaration named load in the files the filters keep",
+            "{symbol}"
+        );
+
+        let callers = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "lang": "py" }),
+        );
+        let text = callers["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("in the files the filters keep"), "{callers}");
+        assert!(!text.contains("in the index"), "{callers}");
     }
 
     #[test]
