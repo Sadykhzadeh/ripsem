@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ripsem callers` finds the C++ constructions `new Foo()` and `Foo{1}`, which it
+  missed before, as it finds `new Foo()` in Java and C#.
 - In C, the struct or enum inside `typedef struct Point { ... } Point2;` is named
   `Point`, where outline and symbol named it `Point2::Point`.
 - `search`, `similar` and `callers` take grep's `-B`, `-A` and `-C` (also

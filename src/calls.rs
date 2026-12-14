@@ -112,6 +112,9 @@ fn call_of<'t>(
         ("csharp", "invocation_expression") => callee(node.child_by_field_name("function")?, text),
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("cpp", "new_expression" | "compound_literal_expression") => {
+            callee(node.child_by_field_name("type")?, text)
+        }
         ("ruby", "call") => named_call(node, "method", "receiver", text),
         // A command is a call by the word it runs; a command named by a
         // variable, a quoted string or a substitution names nothing here.
@@ -719,6 +722,18 @@ mod tests {
                 "strip 4:21 in fn Store::load",
                 "load 8:5 in fn Store::open",
             ]
+        );
+    }
+
+    #[test]
+    fn cpp_new_expressions_and_braced_constructions_are_constructor_calls() {
+        let src = "struct Foo { Foo() {} Foo(int x) {} };\n\nvoid f() {\n\
+                   \x20   Foo *p = new Foo();\n\
+                   \x20   auto r = new Foo(2);\n\
+                   \x20   Foo q = Foo{1};\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            ["Foo 4:18 in fn f", "Foo 5:18 in fn f", "Foo 6:13 in fn f",]
         );
     }
 
