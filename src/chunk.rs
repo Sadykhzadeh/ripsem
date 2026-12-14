@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 36;
+const REVISION: u32 = 37;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -50,10 +50,108 @@ impl Chunking {
 
 pub fn chunk_source(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
     let chunks = cut(path, text, config);
-    match chunks.iter().any(has_long_line) {
+    let chunks = match chunks.iter().any(has_long_line) {
         true => chunks.into_iter().flat_map(split_long_lines).collect(),
         false => chunks,
+    };
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("html" | "htm") => with_script_declarations(chunks, text),
+        _ => chunks,
     }
+}
+
+/// Gives each chunk the declarations of the JavaScript in the page's `<script>`
+/// elements that start within its lines, so a page's functions are outlined and
+/// found by name as a script file's are.
+#[cfg(feature = "treesitter")]
+fn with_script_declarations(mut chunks: Vec<Chunk>, text: &str) -> Vec<Chunk> {
+    let found = script_declarations(text);
+    for chunk in &mut chunks {
+        chunk.declarations.extend(
+            found
+                .iter()
+                .filter(|d| (chunk.start_line..=chunk.end_line).contains(&d.start_line))
+                .cloned(),
+        );
+    }
+    chunks
+}
+
+#[cfg(not(feature = "treesitter"))]
+fn with_script_declarations(chunks: Vec<Chunk>, _text: &str) -> Vec<Chunk> {
+    chunks
+}
+
+/// The declarations of the JavaScript each `<script>` element holds, with the
+/// lines they have in the page. The script is parsed as JavaScript from the
+/// line its body starts on.
+#[cfg(feature = "treesitter")]
+fn script_declarations(text: &str) -> Vec<Declaration> {
+    use tree_sitter::{Node, Parser};
+
+    let (Some(html), Some(js)) = (
+        crate::lang::detect(Path::new("page.html")),
+        crate::lang::detect(Path::new("page.js")),
+    ) else {
+        return Vec::new();
+    };
+    let mut parser = Parser::new();
+    if parser.set_language(&html.language).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(text, None) else {
+        return Vec::new();
+    };
+    let mut scripts: Vec<Node> = Vec::new();
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "script_element" {
+            scripts.push(node);
+            continue;
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.children(&mut cursor));
+    }
+
+    let mut out = Vec::new();
+    for script in scripts {
+        let mut cursor = script.walk();
+        let Some(body) = script
+            .named_children(&mut cursor)
+            .find(|c| c.kind() == "raw_text")
+        else {
+            continue;
+        };
+        let code = &text[body.start_byte()..body.end_byte()];
+        let mut parser = Parser::new();
+        if parser.set_language(&js.language).is_err() {
+            continue;
+        }
+        let Some(tree) = parser.parse(code, None) else {
+            continue;
+        };
+        let row = body.start_position().row;
+        let mut pending: Vec<(Node, Option<Symbol>)> = vec![(tree.root_node(), None)];
+        while let Some((node, scope)) = pending.pop() {
+            let inner = match crate::symbol::raw_declaration(&node) {
+                Some((kind, (start, end))) => {
+                    let symbol = crate::symbol::named(kind, &code[start..end], scope.as_ref());
+                    out.push(Declaration {
+                        symbol: symbol.clone(),
+                        start_line: row + node.start_position().row + 1,
+                        end_line: row + node.end_position().row + 1,
+                    });
+                    Some(symbol)
+                }
+                None => scope,
+            };
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                pending.push((child, inner.clone()));
+            }
+        }
+    }
+    out
 }
 
 fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
@@ -258,7 +356,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (36, expected),
+            (37, expected),
             "{seen}"
         );
     }
@@ -825,6 +923,27 @@ mod cutting {
         assert_eq!(
             declared_labels("a.scala", scala),
             ["object Geometry", "fn Geometry::area"]
+        );
+    }
+
+    #[test]
+    fn a_page_declares_the_functions_of_its_script_at_their_lines_in_the_page() {
+        let html = "<!DOCTYPE html>\n<html>\n<head>\n<script>\nfunction startApp() {\n  return 1;\n}\n\
+                    const stopApp = () => 2;\n</script>\n</head>\n<body><p>hi</p></body>\n</html>\n";
+        let mut spans: Vec<(String, usize, usize)> =
+            chunk_source(Path::new("page.html"), html, &Config::default())
+                .iter()
+                .flat_map(|c| c.declarations.iter())
+                .map(|d| (d.symbol.label(), d.start_line, d.end_line))
+                .collect();
+        spans.sort();
+        spans.dedup();
+        assert_eq!(
+            spans,
+            [
+                ("fn startApp".to_string(), 5, 7),
+                ("fn stopApp".to_string(), 8, 8),
+            ]
         );
     }
 
