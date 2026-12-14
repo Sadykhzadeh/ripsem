@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::chunk::Chunk;
-use crate::symbol::Symbol;
+use crate::symbol::{Declaration, Symbol};
 
 /// A section shorter than this many non-blank lines is glued to the next one.
 const TINY: usize = 3;
@@ -63,6 +63,29 @@ pub fn chunk(text: &str, max_lines: usize) -> Option<Vec<Chunk>> {
         }
     }
     Some(chunks)
+}
+
+/// The headings of a document as declarations, each spanning its section: from
+/// its line to the line before the next heading of its level or higher.
+pub fn headings(text: &str) -> Vec<Declaration> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let heads = heading_lines(&lines, &classify(&lines));
+    heads
+        .iter()
+        .enumerate()
+        .map(|(i, (start, level, name))| {
+            let end = heads[i + 1..]
+                .iter()
+                .find(|(_, next, _)| next <= level)
+                .map_or(lines.len(), |(at, _, _)| *at);
+            Declaration {
+                symbol: Symbol::heading(name.clone()),
+                start_line: start + 1,
+                end_line: end,
+            }
+        })
+        .collect()
 }
 
 fn classify(lines: &[&str]) -> Vec<Kind> {
@@ -161,24 +184,38 @@ fn line_kind(line: &str) -> Kind {
     }
 }
 
-/// Where each section starts, ending at the next heading of any level. A
-/// paragraph followed by a line of `=` or `-` is a heading too; the same line
+/// Each heading as its first line, its level and its name. An `#` line is
+/// levelled by its count of `#`. A paragraph followed by a line of `=` or `-`
+/// is a heading too, levelled by its underline (`=` is level one); the same line
 /// after a blank one is a thematic break and starts nothing.
-fn sections(lines: &[&str], kinds: &[Kind]) -> Option<Vec<Section>> {
-    let mut heads: Vec<(usize, String)> = Vec::new();
+fn heading_lines(lines: &[&str], kinds: &[Kind]) -> Vec<(usize, u8, String)> {
+    let mut heads: Vec<(usize, u8, String)> = Vec::new();
     for (i, kind) in kinds.iter().enumerate() {
         match kind {
-            Kind::Heading => heads.push((i, atx_name(lines[i]))),
+            Kind::Heading => {
+                let rest = lines[i].trim_start_matches(' ');
+                let level = rest.bytes().take_while(|&b| b == b'#').count() as u8;
+                heads.push((i, level, atx_name(lines[i])));
+            }
             Kind::Underline if i > 0 && kinds[i - 1] == Kind::Para => {
                 let mut start = i - 1;
                 while start > 0 && kinds[start - 1] == Kind::Para {
                     start -= 1;
                 }
-                heads.push((start, plain(&lines[start..i].join(" "))));
+                let level = match lines[i].trim_start().starts_with('=') {
+                    true => 1,
+                    false => 2,
+                };
+                heads.push((start, level, plain(&lines[start..i].join(" "))));
             }
             _ => {}
         }
     }
+    heads
+}
+
+fn sections(lines: &[&str], kinds: &[Kind]) -> Option<Vec<Section>> {
+    let heads = heading_lines(lines, kinds);
     if heads.is_empty() {
         return None;
     }
@@ -190,7 +227,11 @@ fn sections(lines: &[&str], kinds: &[Kind]) -> Option<Vec<Section>> {
     if heads[0].0 > front {
         bounds.push((front, None, false));
     }
-    bounds.extend(heads.into_iter().map(|(at, name)| (at, Some(name), false)));
+    bounds.extend(
+        heads
+            .into_iter()
+            .map(|(at, _, name)| (at, Some(name), false)),
+    );
     let mut out = Vec::new();
     for (i, (start, name, fixed)) in bounds.iter().enumerate() {
         let end = bounds.get(i + 1).map_or(lines.len(), |next| next.0);
@@ -349,6 +390,25 @@ fn split(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_outline_each_section_over_its_lines_and_its_level() {
+        let text = "# Top\n\nintro\n\n## Sub\n\ntext\n\n```\n# not a heading\n```\n\n\
+                    Setup\n=====\n\nbody\n\n## Other\n";
+        let found: Vec<(String, usize, usize)> = headings(text)
+            .into_iter()
+            .map(|d| (d.symbol.name, d.start_line, d.end_line))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Top".to_string(), 1, 12),
+                ("Sub".to_string(), 5, 12),
+                ("Setup".to_string(), 13, 18),
+                ("Other".to_string(), 18, 18),
+            ]
+        );
+    }
 
     fn cut(text: &str) -> Vec<Chunk> {
         chunk(text, 50).expect("headings")
