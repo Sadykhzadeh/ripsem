@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ripsem callers` finds the Go and Rust struct literals `Foo{x: 1}` and
+  `Foo { x: 1 }` as constructions of `Foo`, which it missed before.
 - `ripsem callers` finds the C++ constructions `new Foo()` and `Foo{1}`, which it
   missed before, as it finds `new Foo()` in Java and C#.
 - In C, the struct or enum inside `typedef struct Point { ... } Point2;` is named

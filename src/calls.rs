@@ -92,6 +92,7 @@ fn call_of<'t>(
     match (lang, kind) {
         ("rust", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("rust", "macro_invocation") => callee(node.child_by_field_name("macro")?, text),
+        ("rust", "struct_expression") => callee(node.child_by_field_name("name")?, text),
         ("rust", "identifier") => token_call(node, parent_kind, text),
         // A decorator's own call names the decorator, not a call made in the
         // body; the calls in its arguments are real calls and are kept.
@@ -107,6 +108,7 @@ fn call_of<'t>(
             callee(node.child_by_field_name("constructor")?, text)
         }
         ("go", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("go", "composite_literal") => callee(node.child_by_field_name("type")?, text),
         ("java", "method_invocation") => named_call(node, "name", "object", text),
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("csharp", "invocation_expression") => callee(node.child_by_field_name("function")?, text),
@@ -723,6 +725,15 @@ mod tests {
                 "load 8:5 in fn Store::open",
             ]
         );
+    }
+
+    #[test]
+    fn go_and_rust_struct_literals_are_constructor_calls() {
+        let go = "package main\n\ntype Foo struct{ x int }\n\n\
+                  func f() {\n\ta := Foo{x: 1}\n\tb := &Foo{}\n\tc := []Foo{}\n\t_, _ = a, b\n\t_ = c\n}\n";
+        assert_eq!(sites("a.go", go), ["Foo 6:7 in fn f", "Foo 7:8 in fn f"]);
+        let rust = "struct Foo { x: i32 }\n\nfn f() -> Foo {\n    Foo { x: 1 }\n}\n";
+        assert_eq!(sites("a.rs", rust), ["Foo 4:5 in fn f"]);
     }
 
     #[test]
