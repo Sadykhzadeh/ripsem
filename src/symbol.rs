@@ -105,6 +105,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
+    if let Some(span) = csharp_destructor(node, node_kind) {
+        return Some(("fn", span));
+    }
     match is_binding(node_kind) {
         true => Some(("fn", bound_function_name(node)?)),
         false => {
@@ -143,6 +146,19 @@ fn csharp_operator(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
             Some((keyword.start_byte(), target.end_byte()))
         }
     }
+}
+
+/// A C# destructor is named with its tilde, as `~Box`: its identifier alone is
+/// the class's name, and would read as a second constructor of the class.
+#[cfg(feature = "treesitter")]
+fn csharp_destructor(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "destructor_declaration" {
+        return None;
+    }
+    let name = node.child_by_field_name("name")?;
+    let mut cursor = node.walk();
+    let tilde = node.children(&mut cursor).find(|c| c.kind() == "~")?;
+    Some((tilde.start_byte(), name.end_byte()))
 }
 
 /// A Kotlin property names what it declares in a `variable_declaration` child,

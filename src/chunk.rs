@@ -798,7 +798,7 @@ mod cutting {
             ["class Res", "fn Res::Res", "fn Res::~Res"]
         );
         let cs = "public class Box\n{\n    ~Box()\n    {\n    }\n}\n";
-        assert_eq!(declared_labels("a.cs", cs), ["class Box", "fn Box::Box"]);
+        assert_eq!(declared_labels("a.cs", cs), ["class Box", "fn Box::~Box"]);
     }
 
     #[test]

@@ -19,6 +19,8 @@
 - `ripsem callers` reads a Ruby `Widget.new(...)` on a constant as a construction
   of `Widget`, as it reads `new Widget()` in Java and C#; before it was a call
   of `new` on `Widget`, so `callers Widget` missed it.
+- A C# destructor is named `~Box` in outline and symbol, where it was named like
+  the constructor `Box`, so the two read as one declaration.
 - `ripsem outline` on a Markdown file lists its headings, each over the lines of
   its section, where it listed nothing before.
 - Inside a git repository, a nested repository or submodule is walked with its
