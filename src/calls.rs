@@ -349,6 +349,7 @@ fn is_name(node: &Node) -> bool {
         "self"
             | "this"
             | "super"
+            | "base"
             | "crate"
             | "name"
             | "constant"
@@ -723,6 +724,18 @@ mod tests {
                 "File::read 4:10 in fn Store::load",
                 "strip 4:21 in fn Store::load",
                 "load 8:5 in fn Store::open",
+            ]
+        );
+    }
+
+    #[test]
+    fn csharp_base_calls_keep_base_as_their_qualifier() {
+        let src = "class A : B\n{\n    public void Run() { base.Helper(); this.Helper(); }\n}\n";
+        assert_eq!(
+            sites("a.cs", src),
+            [
+                "base::Helper 3:30 in fn A::Run",
+                "this::Helper 3:45 in fn A::Run"
             ]
         );
     }

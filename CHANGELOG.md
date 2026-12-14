@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ripsem callers` keeps `base` as the qualifier of a C# call such as
+  `base.Helper()`, as it keeps `super` in Java and `this` in C#.
 - `ripsem callers` finds the Go and Rust struct literals `Foo{x: 1}` and
   `Foo { x: 1 }` as constructions of `Foo`, which it missed before.
 - `ripsem callers` finds the C++ constructions `new Foo()` and `Foo{1}`, which it
