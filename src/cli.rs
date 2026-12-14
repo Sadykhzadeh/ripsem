@@ -1646,10 +1646,11 @@ fn cmd_callers(_: &Path, _: &str, _: &[String], _: &SearchOpts) -> Result<()> {
     )
 }
 
-/// Splits `path`, `path:LINE` or `path:START-END`. A colon that is not
-/// followed by line numbers belongs to the path.
+/// Splits `path`, `path:LINE`, `path:START-END` or `path:LINE:COLUMN`, the last
+/// as compilers and grep print a place. A colon that is not followed by line
+/// numbers belongs to the path.
 pub(crate) fn parse_target(raw: &str) -> Result<(&str, Option<(usize, usize)>)> {
-    let (path, spec) = match raw.rsplit_once(':') {
+    let (path, spec) = match without_column(raw).rsplit_once(':') {
         Some((path, spec)) if !path.is_empty() && is_line_spec(spec) => (path, spec),
         _ => return Ok((raw, None)),
     };
@@ -1664,6 +1665,21 @@ pub(crate) fn parse_target(raw: &str) -> Result<(&str, Option<(usize, usize)>)> 
     };
     let (first, last) = line_range(raw, number(first)?, number(last)?)?;
     Ok((path, Some((first, last))))
+}
+
+/// `path:LINE` for a `path:LINE:COLUMN`, which is `raw` as it is otherwise.
+fn without_column(raw: &str) -> &str {
+    let Some((head, column)) = raw.rsplit_once(':') else {
+        return raw;
+    };
+    let Some((path, line)) = head.rsplit_once(':') else {
+        return raw;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match !path.is_empty() && digits(line) && digits(column) {
+        true => head,
+        false => raw,
+    }
 }
 
 /// `LINE` or `START-END`, both made of digits and neither empty.

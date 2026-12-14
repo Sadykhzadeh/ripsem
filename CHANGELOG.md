@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `similar` takes a place written with a column, `path:LINE:COLUMN` as compilers
+  and grep print it, and reads it as `path:LINE`; before, it said the file
+  `path:LINE` was not in the index.
 - On Windows and macOS, `outline` and `similar` find a file whose name is typed
   in another case, as `--in` and the path scope already do; before, they said it
   was not in the index.

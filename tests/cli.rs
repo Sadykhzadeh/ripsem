@@ -184,6 +184,23 @@ fn outline_and_similar_find_a_file_named_in_another_case_only_where_the_filesyst
     assert_eq!(similar.status.success(), folds, "{}", stderr(&similar));
 }
 
+#[test]
+#[cfg(feature = "treesitter")]
+fn similar_takes_a_place_with_a_column_as_compilers_and_grep_print_it() {
+    let dir = TempDir::new();
+    dir.write("src/a.rs", "fn one() {}\nfn two() {}\n");
+    dir.write("src/b.rs", "fn one() {}\nfn two() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let by_line = ripsem(&dir.path, &["similar", "src/a.rs:2"]);
+    assert!(by_line.status.success(), "{}", stderr(&by_line));
+    let by_column = ripsem(&dir.path, &["similar", "src/a.rs:2:5"]);
+    assert!(by_column.status.success(), "{}", stderr(&by_column));
+    assert_eq!(stdout(&by_column), stdout(&by_line));
+}
+
 #[cfg(feature = "treesitter")]
 #[test]
 fn outline_lists_the_declarations_of_a_file_in_order() {
