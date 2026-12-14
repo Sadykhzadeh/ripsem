@@ -1596,6 +1596,27 @@ fn help_has_examples_for_search_and_short_summaries_at_the_top() {
 }
 
 #[test]
+fn help_states_the_name_forms_and_the_call_qualifiers_it_now_resolves() {
+    let dir = TempDir::new();
+    let similar = stdout(&ripsem(&dir.path, &["similar", "--help"]));
+    assert!(similar.contains("declaration's name"), "{similar}");
+    assert!(similar.contains("path:LINE:COLUMN"), "{similar}");
+
+    let symbol = stdout(&ripsem(&dir.path, &["symbol", "--help"]));
+    assert!(symbol.contains("`Session.refresh`"), "{symbol}");
+
+    let callers = stdout(&ripsem(&dir.path, &["callers", "--help"]));
+    assert!(
+        callers.contains("`Self::load()` in `impl Index`"),
+        "{callers}"
+    );
+    assert!(callers.contains("`self::load()`"), "{callers}");
+
+    let outline = stdout(&ripsem(&dir.path, &["outline", "--help"]));
+    assert!(outline.contains("front matter"), "{outline}");
+}
+
+#[test]
 fn install_takes_opencode_by_the_name_the_docs_use() {
     let dir = TempDir::new();
     let out = ripsem(&dir.path, &["install", "opencode"]);

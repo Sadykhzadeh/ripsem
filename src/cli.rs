@@ -117,20 +117,30 @@ pub enum Command {
     },
     /// Find the code nearest to a location already in the index.
     ///
-    /// Takes `src/auth.rs:40-72`, a single line such as `src/auth.rs:40`, or a
-    /// bare path for the whole file. It uses the stored vectors, so no model runs.
+    /// Takes `src/auth.rs:40-72`, a single line such as `src/auth.rs:40` (or
+    /// `src/auth.rs:40:5` with a column), a bare path for the whole file, or a
+    /// declaration's name such as `refresh` or `Session::refresh`. It uses the
+    /// stored vectors, so no model runs.
     #[command(after_long_help = "Examples:
   ripsem similar src/auth.rs:40-72
   ripsem similar src/auth.rs:40
+  ripsem similar Session::refresh
   ripsem similar src/auth.rs --lang rust -k 5")]
     Similar {
-        /// `path`, `path:LINE` or `path:START-END`, relative to the current
-        /// directory. The lines are 1-based.
+        /// `path`, `path:LINE`, `path:LINE:COLUMN` or `path:START-END`, relative
+        /// to the current directory, or a declaration's name. The lines are
+        /// 1-based. A name must declare exactly one place; with several, the
+        /// error lists them with their `path:line` to pick from.
         target: String,
         #[command(flatten)]
         opts: SearchOpts,
     },
     /// List the declarations the index holds for a file, in order.
+    ///
+    /// Each declaration starts at its own keyword or name line, past any
+    /// annotation, attribute or decorator above it. A Markdown file lists its
+    /// headings, and a front matter block is skipped. An HTML file lists the
+    /// declarations in its JavaScript `<script>` elements, at their lines in the page.
     #[command(after_long_help = "Examples:
   ripsem outline src/auth.rs
   ripsem outline src/auth.rs --json | jq -r '.[].symbol'")]
@@ -154,8 +164,10 @@ pub enum Command {
     /// Find where a declaration with this name is defined.
     ///
     /// Matches the whole qualified name, such as `Session::refresh`, or the
-    /// last part of it, such as `refresh`. No model runs unless a changed file
-    /// has to be embedded again.
+    /// last part of it, such as `refresh`. A `.` may stand for the `::` between
+    /// the parts, so `Session.refresh` finds the same declarations; a dotted
+    /// namespace such as `App.Models` is matched as written. No model runs
+    /// unless a changed file has to be embedded again.
     #[command(after_long_help = "Examples:
   ripsem symbol refresh
   ripsem symbol refresh --in src --lang rust
@@ -174,9 +186,12 @@ pub enum Command {
     Callers {
         /// The function or method name, such as `load`. A qualifier narrows
         /// the match to calls written with it: `Index::load` or `module.load`.
-        /// The type of a receiver is not known, so `self.load()` and
-        /// `Self::load()` are not narrowed to `Index` and do not match
-        /// `Index::load`.
+        /// A receiver's type is not known, so `s.load()` on a variable is not
+        /// narrowed to `Index`. A call through the class it sits in is: `Self`
+        /// in a Rust `impl`, `self` or `static` in a PHP class, and `cls` in a
+        /// Python method, all name that class, so `Self::load()` in `impl Index`
+        /// matches `Index::load`. Rust's `self::load()` names the module and is
+        /// not narrowed.
         name: String,
         /// Only files under these paths, as `--in` reads them. With none,
         /// every indexed file is searched.
