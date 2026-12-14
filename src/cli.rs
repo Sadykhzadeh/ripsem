@@ -312,6 +312,29 @@ pub struct SearchOpts {
     /// always returns the whole snippet.
     #[arg(long, value_name = "LINES")]
     context: Option<usize>,
+    /// Snippet lines to print before the line that names most of the query's
+    /// words, as grep's `-B` does. Cannot be combined with `--context`.
+    #[arg(
+        short = 'B',
+        long = "before-context",
+        value_name = "N",
+        conflicts_with = "context"
+    )]
+    before: Option<usize>,
+    /// Snippet lines to print after that line, as grep's `-A` does. Cannot be
+    /// combined with `--context`.
+    #[arg(
+        short = 'A',
+        long = "after-context",
+        value_name = "N",
+        conflicts_with = "context"
+    )]
+    after: Option<usize>,
+    /// Snippet lines to print on each side of that line, as grep's `-C` does.
+    /// `-B` and `-A` take their side over from it. Cannot be combined with
+    /// `--context`.
+    #[arg(short = 'C', value_name = "N", conflicts_with = "context")]
+    around: Option<usize>,
     /// Drop hits scoring below this, keeping only strong matches. A score
     /// runs from 0, no closer than unrelated text in this repository, to
     /// 1, every term of the query found literally or an identical text,
@@ -1059,6 +1082,24 @@ fn snippet_lines<'a>(snippet: &'a str, context: usize, words: &[String]) -> Vec<
     lines[start..start + context].to_vec()
 }
 
+/// The `before` lines above and `after` lines below the line that names most
+/// of the query's words, as grep shows the lines around a match. Clipped to
+/// the snippet at both ends.
+fn snippet_around<'a>(
+    snippet: &'a str,
+    before: usize,
+    after: usize,
+    words: &[String],
+) -> Vec<&'a str> {
+    let lines: Vec<&str> = snippet.lines().collect();
+    let best = pipeline::best_line(&lines, words).unwrap_or(0);
+    let start = best.saturating_sub(before);
+    let end = lines
+        .len()
+        .min(best.saturating_add(after).saturating_add(1));
+    lines[start..end].to_vec()
+}
+
 /// Width a snippet line is broken at in the human output. A doc record is one
 /// run of prose, which a terminal would otherwise split in the middle of a word.
 const WRAP: usize = 96;
@@ -1257,6 +1298,25 @@ fn query_text(words: &[String]) -> Result<String> {
     Ok(words.join(" "))
 }
 
+/// Which snippet lines the human output prints for each hit.
+#[derive(Clone, Copy)]
+enum Shown {
+    /// The first lines, or the lines around the best one: `--context`.
+    Lines(usize),
+    /// The lines before and after the best one: `-B`, `-A` and `-C`.
+    Around { before: usize, after: usize },
+}
+
+fn shown(opts: &SearchOpts) -> Shown {
+    if opts.before.is_none() && opts.after.is_none() && opts.around.is_none() {
+        return Shown::Lines(context_lines(opts));
+    }
+    Shown::Around {
+        before: opts.before.or(opts.around).unwrap_or(0),
+        after: opts.after.or(opts.around).unwrap_or(0),
+    }
+}
+
 fn context_lines(opts: &SearchOpts) -> usize {
     opts.context
         .unwrap_or(match std::io::stdout().is_terminal() {
@@ -1285,12 +1345,7 @@ fn cmd_search(root: &Path, words: &[String], opts: &SearchOpts) -> Result<()> {
     if !opts.quiet && !page.unreadable.is_empty() {
         eprintln!("warning: {}", skipped_line(&page.unreadable));
     }
-    show(
-        page,
-        opts,
-        context_lines(opts),
-        &pipeline::query_words(&query),
-    )?;
+    show(page, opts, shown(opts), &pipeline::query_words(&query))?;
     warn_about_backend(&config);
     Ok(())
 }
@@ -1325,7 +1380,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
         text.as_ref(),
     )
     .map_err(|e| similar_line_hint(raw, e))?;
-    show(page, opts, context_lines(opts), &[])?;
+    show(page, opts, shown(opts), &[])?;
     warn_about_backend(&config);
     Ok(())
 }
@@ -1559,7 +1614,7 @@ fn cmd_callers(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> 
         out!("{}", no_calls_message(&query, page.declared));
         return Ok(());
     }
-    show_places(page.hits, page.more, opts, context_lines(opts), &[])
+    show_places(page.hits, page.more, opts, shown(opts), &[])
 }
 
 /// What a `callers` lookup with no call says. A name the index declares but
@@ -1659,10 +1714,10 @@ fn scope_from(
 
 /// Prints one page of results as the options ask, after `-q` and
 /// `--min-score` have had their say.
-fn show(page: pipeline::Page, opts: &SearchOpts, context: usize, words: &[String]) -> Result<()> {
+fn show(page: pipeline::Page, opts: &SearchOpts, shown: Shown, words: &[String]) -> Result<()> {
     let more = page.more(opts.min_score);
     let hits = apply_min_score(page.hits, opts.min_score);
-    show_places(hits, more, opts, context, words)
+    show_places(hits, more, opts, shown, words)
 }
 
 /// Prints one page of places as the options ask, after `-q` has had its say.
@@ -1670,7 +1725,7 @@ fn show_places<P: Place>(
     mut hits: Vec<P>,
     more: bool,
     opts: &SearchOpts,
-    context: usize,
+    shown: Shown,
     words: &[String],
 ) -> Result<()> {
     if opts.quiet {
@@ -1698,7 +1753,7 @@ fn show_places<P: Place>(
     print_hits(
         &hits,
         opts.json,
-        context,
+        shown,
         words,
         opts.count_by_file,
         opts.files_with_matches,
@@ -1740,7 +1795,7 @@ fn no_hits_message(offset: usize) -> &'static str {
 fn print_hits<P: Place>(
     hits: &[P],
     as_json: bool,
-    context: usize,
+    shown: Shown,
     words: &[String],
     count_by_file: bool,
     files_with_matches: bool,
@@ -1819,7 +1874,11 @@ fn print_hits<P: Place>(
     }
     for h in hits {
         out!("{}", h.header(color));
-        for l in snippet_lines(h.snippet(), context, words) {
+        let lines = match shown {
+            Shown::Lines(n) => snippet_lines(h.snippet(), n, words),
+            Shown::Around { before, after } => snippet_around(h.snippet(), before, after, words),
+        };
+        for l in lines {
             for piece in wrap(&printable(l)) {
                 out!("    {}", highlight(&piece, words, color));
             }
@@ -2035,10 +2094,12 @@ fn line_ending(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
-/// Writes `text` to `path`, making the directories on the way, unless this is a
-/// dry run.
+/// Writes `text` to `path`, making the directories on the way. A dry run prints
+/// the text the file would hold instead, and writes nothing.
 fn put(path: &Path, text: &str, dry: bool) -> Result<()> {
     if dry {
+        out!("resulting {}:", show_path(path));
+        out!("{}", text.trim_end_matches(['\r', '\n']));
         return Ok(());
     }
     if let Some(parent) = path.parent() {
@@ -2703,6 +2764,26 @@ mod tests {
             snippet_lines(snippet, 10, &[]),
             vec!["one", "two", "three", "four"]
         );
+    }
+
+    #[test]
+    fn snippet_around_shows_the_lines_either_side_of_the_best_line() {
+        let snippet = "one\ntwo\nthree\nfour\nfive";
+        let words = pipeline::query_words("four");
+        assert_eq!(
+            snippet_around(snippet, 1, 1, &words),
+            vec!["three", "four", "five"]
+        );
+        assert_eq!(snippet_around(snippet, 0, 0, &words), vec!["four"]);
+        assert_eq!(
+            snippet_around(snippet, 9, 0, &words),
+            vec!["one", "two", "three", "four"]
+        );
+        assert_eq!(
+            snippet_around(snippet, 0, 9, &[]),
+            vec!["one", "two", "three", "four", "five"]
+        );
+        assert!(snippet_around("", 1, 1, &words).is_empty());
     }
 
     #[test]

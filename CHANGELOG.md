@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `search`, `similar` and `callers` take grep's `-B`, `-A` and `-C` (also
+  `--before-context` and `--after-context`) to print the snippet lines before
+  and after the line that names most of the query's words. They cannot be
+  combined with `--context`, which works as before.
+- `ripsem install --dry-run` and `ripsem uninstall --dry-run` print the file each
+  agent's config would hold afterwards, where they named only the files they
+  would change.
+
 ## 0.4.0 (2026-12-14)
 
 - An MCP `offset` too large for a 64-bit integer, such as `1e20`, is a tool error
