@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A carriage return that no line feed follows ends a line, as in classic Mac OS
+  text, so `outline`, `symbol`, `callers` and search give each declaration its
+  own line; before, a whole such file was line 1.
+- A search hit that is a doc comment and not one of the first few shows its
+  declaration's code, not the comment text, when the query words are not in
+  the code; before, it showed the comment alone.
 - `similar` takes a place written with a column, `path:LINE:COLUMN` as compilers
   and grep print it, and reads it as `path:LINE`; before, it said the file
   `path:LINE` was not in the index.
