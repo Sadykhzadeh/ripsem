@@ -115,6 +115,9 @@
   something, where it said so even when nothing of ripsem was there.
 - The `callers` line in `ripsem --help` is its one-sentence summary, as the
   other commands' lines are; its explanation moved to `ripsem callers --help`.
+- `--since` with a revision missing from a shallow clone says that it is a
+  shallow clone and names `git fetch --unshallow`, where it said only that the
+  revision is unknown.
 
 ## 0.4.0 (2026-12-14)
 

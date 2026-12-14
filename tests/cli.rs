@@ -2598,6 +2598,34 @@ fn commit_all(dir: &TempDir) {
 }
 
 #[test]
+fn a_revision_missing_from_a_shallow_clone_says_so_and_how_to_fetch_it() {
+    let origin = TempDir::new();
+    origin.write("src/a.rs", "fn a() {}\n");
+    commit_all(&origin);
+    origin.write("src/a.rs", "fn a() { b(); }\n");
+    commit_all(&origin);
+
+    let base = TempDir::new();
+    let url = format!(
+        "file://{}",
+        origin.path.display().to_string().replace('\\', "/")
+    );
+    git(
+        &base.path,
+        &["clone", "-q", "--depth", "1", &url, "shallow"],
+    );
+    let clone = base.path.join("shallow");
+    ripsem(&clone, &["index"]);
+
+    let out = ripsem(&clone, &["search", "fn", "--since", "HEAD~1", "-l"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("unknown revision 'HEAD~1'"), "{err}");
+    assert!(err.contains("shallow clone"), "{err}");
+    assert!(err.contains("git fetch --unshallow"), "{err}");
+}
+
+#[test]
 fn since_takes_a_revision_named_like_a_directory() {
     let dir = paged_tree();
     commit_all(&dir);

@@ -29,7 +29,7 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
             &format!("{rev}^{{commit}}"),
         ],
     )
-    .map_err(|_| anyhow::anyhow!("unknown revision '{rev}'"))?;
+    .map_err(|_| unknown_revision(&dir, rev))?;
     let tracked = git(
         &dir,
         &["diff", "--name-only", "-z", "--relative", rev, "--"],
@@ -41,6 +41,18 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
         .filter(|path| !path.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+fn unknown_revision(dir: &str, rev: &str) -> anyhow::Error {
+    let shallow =
+        git(dir, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|out| out.trim() == "true");
+    if shallow {
+        anyhow::anyhow!(
+            "unknown revision '{rev}': this is a shallow clone, which holds only part of the history; `git fetch --unshallow` fetches the rest"
+        )
+    } else {
+        anyhow::anyhow!("unknown revision '{rev}'")
+    }
 }
 
 fn git(dir: &str, args: &[&str]) -> Result<String> {
