@@ -253,12 +253,14 @@ fn named_call<'t>(
 /// Java and C#, so it is a call of the constant rather than of a method `new`.
 fn ruby_call<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     let method = node.child_by_field_name("method")?;
-    let receiver = node
-        .child_by_field_name("receiver")
-        .filter(|r| r.kind() == "constant");
-    match receiver {
-        Some(receiver) if &text[method.start_byte()..method.end_byte()] == "new" => {
-            Some((receiver, Vec::new()))
+    let receiver = node.child_by_field_name("receiver");
+    let built = receiver.filter(|_| &text[method.start_byte()..method.end_byte()] == "new");
+    match built.map(|r| (r.kind(), r)) {
+        Some(("constant", constant)) => Some((constant, Vec::new())),
+        Some(("scope_resolution", path)) => {
+            let name = path.child_by_field_name("name")?;
+            let scope = qualifier(path.child_by_field_name("scope"), text);
+            Some((name, scope))
         }
         _ => named_call(node, "method", "receiver", text),
     }
@@ -765,6 +767,8 @@ mod tests {
                 "klass::new 9:9 in fn make",
             ]
         );
+        let namespaced = "def make\n  Admin::Widget.new(1)\nend\n";
+        assert_eq!(sites("a.rb", namespaced), ["Admin::Widget 2:10 in fn make"]);
     }
 
     #[test]

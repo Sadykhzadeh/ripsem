@@ -19,6 +19,8 @@
 - `ripsem callers` reads a Ruby `Widget.new(...)` on a constant as a construction
   of `Widget`, as it reads `new Widget()` in Java and C#; before it was a call
   of `new` on `Widget`, so `callers Widget` missed it.
+- `ripsem callers` reads a namespaced Ruby `Admin::Widget.new(...)` the same way,
+  as a construction of `Widget` qualified by `Admin`.
 - A C# destructor is named `~Box` in outline and symbol, where it was named like
   the constructor `Box`, so the two read as one declaration.
 - A Kotlin `interface` and `enum class` are outlined as an interface and an enum,
