@@ -353,6 +353,15 @@ fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
         segments.push(name_text(&name, text));
         return Some(segments);
     }
+    // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
+    let built = match node.kind() {
+        "new_expression" => node.child_by_field_name("constructor"),
+        "object_creation_expression" => node.child_by_field_name("type"),
+        _ => None,
+    };
+    if let Some(class) = built {
+        return chain(&class, text);
+    }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
         return None;
@@ -640,7 +649,7 @@ mod tests {
                 "db::fetch 4:26 in fn sync",
                 "url 4:34 in fn sync",
                 "Client 5:19 in fn sync",
-                "connect 5:32 in fn sync",
+                "Client::connect 5:32 in fn sync",
                 "render 6:13 in fn sync",
             ]
         );
@@ -717,7 +726,7 @@ mod tests {
             [
                 "File::ReadAllText 8:25 in fn Store::Load",
                 "StringBuilder 9:20 in fn Store::Load",
-                "Append 9:36 in fn Store::Load",
+                "StringBuilder::Append 9:36 in fn Store::Load",
                 "ToString 9:49 in fn Store::Load",
             ]
         );
@@ -802,6 +811,20 @@ mod tests {
         assert_eq!(sites("a.html", page), ["startApp 5:3 in fn run"]);
         let inline = "<p><script>go()</script></p>\n";
         assert_eq!(sites("a.html", inline), ["go 1:12 in -"]);
+    }
+
+    #[test]
+    fn a_call_on_a_new_expression_is_qualified_by_the_class_built() {
+        let js = "function f() {\n  return new Panel(1).create();\n}\n";
+        assert_eq!(
+            sites("a.js", js),
+            ["Panel 2:14 in fn f", "Panel::create 2:23 in fn f"]
+        );
+        let java = "class A {\n  void f() {\n    new Store().load();\n  }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            ["Store 3:9 in fn A::f", "Store::load 3:17 in fn A::f"]
+        );
     }
 
     #[test]

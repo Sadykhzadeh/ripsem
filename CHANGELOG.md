@@ -22,6 +22,9 @@
 - `ripsem outline`, `symbol` and `callers` read the JavaScript in an HTML page's
   `<script>` elements: its functions are declared, and its calls are found at
   their lines in the page. An HTML file had none of these before.
+- `ripsem callers` qualifies a method called on a new object by its class, so
+  `new Client(opts).connect()` is a call of `Client::connect`, as `callers
+  Client.connect` needs; before the qualifier was empty.
 - `ripsem callers` reads a namespaced Ruby `Admin::Widget.new(...)` the same way,
   as a construction of `Widget` qualified by `Admin`.
 - A Kotlin secondary constructor is outlined as `fn Box::Box`, named by its class
