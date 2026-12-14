@@ -186,6 +186,31 @@ fn outline_and_similar_find_a_file_named_in_another_case_only_where_the_filesyst
 
 #[test]
 #[cfg(feature = "treesitter")]
+fn a_doc_comment_hit_past_the_first_shows_its_code_not_its_prose() {
+    let dir = TempDir::new();
+    for name in ["a", "b", "c", "d", "e"] {
+        dir.write(
+            &format!("src/{name}.rs"),
+            &format!("// menu of the place\nfn {name}_target() {{}}\n"),
+        );
+    }
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let found = ripsem(&dir.path, &["search", "menu", "--json"]);
+    assert!(found.status.success(), "{}", stderr(&found));
+    let hits: serde_json::Value = serde_json::from_str(&stdout(&found)).unwrap();
+    let hits = hits.as_array().unwrap();
+    assert_eq!(hits.len(), 5, "{}", stdout(&found));
+    for hit in hits {
+        let snippet = hit["snippet"].as_str().unwrap();
+        assert!(snippet.starts_with("fn "), "{hit}");
+    }
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
 fn similar_takes_a_place_with_a_column_as_compilers_and_grep_print_it() {
     let dir = TempDir::new();
     dir.write("src/a.rs", "fn one() {}\nfn two() {}\n");

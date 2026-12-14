@@ -1611,18 +1611,31 @@ impl Searcher {
     /// long chunk is often a signature and a doc comment. When the query's
     /// words appear only further down, it shows the code from there.
     fn near(&self, record: &Record, hit: &SearchHit, words: &[String]) -> Option<String> {
-        let head: Vec<&str> = hit.snippet.lines().collect();
-        if words.is_empty() || best_line(&head, words).is_some() {
+        if words.is_empty() {
             return None;
         }
         let code = self.lines(record, hit.start_line, hit.end_line, usize::MAX)?;
         let lines: Vec<&str> = code.lines().collect();
-        let from = best_line(&lines, words)?.saturating_sub(1);
-        let shown = cut_for_display(&dedent(&lines[from..].join("\n")), SNIPPET_BYTES);
-        Some(match from {
+        let head = truncate(&dedent(&code), SNIPPET_BYTES);
+        let head_lines: Vec<&str> = head.lines().collect();
+        let from = match best_line(&head_lines, words) {
+            Some(_) => 0,
+            None => best_line(&lines, words).map_or(0, |line| line.saturating_sub(1)),
+        };
+        // A doc record's stored snippet is its prose, so its code is shown
+        // even when the query words are not in the code.
+        let body = dedent(&lines[from..].join("\n"));
+        if truncate(&body, SNIPPET_BYTES) == truncate(&dedent(&hit.snippet), SNIPPET_BYTES)
+            && from == 0
+        {
+            return None;
+        }
+        let shown = cut_for_display(&body, SNIPPET_BYTES);
+        let shown = match from {
             0 => shown,
             _ => format!("…\n{shown}"),
-        })
+        };
+        Some(shown)
     }
 
     /// A piece of a line too long for one chunk shows the stretch around the
