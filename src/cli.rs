@@ -166,10 +166,11 @@ pub enum Command {
         #[command(flatten)]
         opts: SymbolOpts,
     },
-    /// Find the calls to a function or method, by its name, in the indexed
-    /// files: where is `load` called? Calls are read from the syntax tree, so
-    /// a name in a string or a comment is not one. Matching is by name, not by
-    /// type: a method `open` on two types gives the calls of both.
+    /// Find the calls to a function or method, by its name, in the indexed files.
+    ///
+    /// Where is `load` called? Calls are read from the syntax tree, so a name in
+    /// a string or a comment is not one. Matching is by name, not by type: a
+    /// method `open` on two types gives the calls of both.
     Callers {
         /// The function or method name, such as `load`. A qualifier narrows
         /// the match to calls written with it: `Index::load` or `module.load`.

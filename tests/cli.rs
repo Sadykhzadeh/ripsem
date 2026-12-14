@@ -1388,6 +1388,14 @@ fn help_has_examples_for_search_and_short_summaries_at_the_top() {
         .find(|line| line.trim_start().starts_with("similar"))
         .unwrap();
     assert!(similar.len() <= 100, "{similar}");
+    let commands = top
+        .lines()
+        .skip_while(|line| !line.starts_with("Commands:"))
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty());
+    for line in commands {
+        assert!(line.len() <= 100, "{line}");
+    }
 }
 
 #[test]

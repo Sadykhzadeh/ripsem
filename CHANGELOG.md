@@ -45,6 +45,8 @@
   it still was.
 - `ripsem uninstall` tells you to restart the agent only when it removed
   something, where it said so even when nothing of ripsem was there.
+- The `callers` line in `ripsem --help` is its one-sentence summary, as the
+  other commands' lines are; its explanation moved to `ripsem callers --help`.
 
 ## 0.4.0 (2026-12-14)
 
