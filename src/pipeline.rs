@@ -1618,7 +1618,7 @@ impl Searcher {
         let code = self.lines(record, hit.start_line, hit.end_line, usize::MAX)?;
         let lines: Vec<&str> = code.lines().collect();
         let from = best_line(&lines, words)?.saturating_sub(1);
-        let shown = truncate(&dedent(&lines[from..].join("\n")), SNIPPET_BYTES);
+        let shown = cut_for_display(&dedent(&lines[from..].join("\n")), SNIPPET_BYTES);
         Some(match from {
             0 => shown,
             _ => format!("…\n{shown}"),
@@ -1671,7 +1671,7 @@ impl Searcher {
             start_line: r.start_line,
             end_line: r.end_line,
             score,
-            snippet: r.snippet.to_string(),
+            snippet: end_at_word(&r.snippet),
             symbol: r.symbol.clone(),
         };
         let Some(declaration) = r.declaration_named(names) else {
@@ -1684,7 +1684,7 @@ impl Searcher {
         }
         .max(start_line);
         let snippet = match (start_line, end_line) == (r.start_line, r.end_line) {
-            true => Some(r.snippet.to_string()),
+            true => Some(end_at_word(&r.snippet)),
             false => self.lines(r, start_line, end_line, SNIPPET_BYTES),
         };
         match snippet {
@@ -1769,7 +1769,7 @@ impl Searcher {
         if wanted.iter().any(|l| l.len() > chunk::MAX_CHUNK_BYTES) {
             return None;
         }
-        Some(truncate(&dedent(&wanted.join("\n")), budget))
+        Some(cut_for_display(&dedent(&wanted.join("\n")), budget))
     }
 }
 
@@ -2287,6 +2287,18 @@ fn around(text: &str, words: &[String], max: usize) -> Option<String> {
         while !text.is_char_boundary(to) {
             to -= 1;
         }
+        // A query word holds no whitespace, so the first whitespace on either
+        // side of the match lies outside the word.
+        if at < to
+            && to < text.len()
+            && let Some(w) = text[at..to].rfind(char::is_whitespace).filter(|&w| w > 0)
+        {
+            to = at + w;
+        }
+        if let Some(w) = text[from..at].find(char::is_whitespace) {
+            let sep = text[from + w..].chars().next().map_or(1, char::len_utf8);
+            from += w + sep;
+        }
         (from, to)
     };
     let (from, to) = words
@@ -2328,6 +2340,35 @@ fn truncate(s: &str, max: usize) -> String {
         end -= 1;
     }
     format!("{}…", &s[..end])
+}
+
+/// `s` cut for display to at most `max` bytes: at the last whitespace before the
+/// limit, or on the limit's character boundary when there is none, and marked.
+fn cut_for_display(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = match s[..end].rfind(char::is_whitespace) {
+        Some(at) if at > 0 => &s[..at],
+        _ => &s[..end],
+    };
+    format!("{}…", kept.trim_end())
+}
+
+/// A stored snippet the index cut mid-word, which ends in the mark `truncate`
+/// put there, shown up to its last whitespace. Other snippets are unchanged.
+fn end_at_word(snippet: &str) -> String {
+    match snippet.strip_suffix('…') {
+        Some(body) => match body.rfind(char::is_whitespace) {
+            Some(at) if at > 0 => format!("{}…", body[..at].trim_end()),
+            _ => snippet.to_string(),
+        },
+        None => snippet.to_string(),
+    }
 }
 
 fn progress(len: u64) -> ProgressBar {
@@ -2632,6 +2673,40 @@ mod tests {
         assert!(shown.starts_with('…'));
         assert!(shown.contains("CAFÉ au lait"));
         assert_eq!(around("ΟΔΟΣ", &query_words("οδος"), 80).unwrap(), "ΟΔΟΣ");
+    }
+
+    #[test]
+    fn a_display_cut_lands_on_the_last_word_before_the_limit() {
+        assert_eq!(cut_for_display("alpha beta gamma delta", 12), "alpha beta…");
+        assert_eq!(cut_for_display("fn a() {}\nfn b() {}", 12), "fn a() {}…");
+        assert_eq!(cut_for_display("short", 12), "short");
+    }
+
+    #[test]
+    fn a_display_cut_without_a_space_stops_on_a_character_boundary() {
+        assert_eq!(cut_for_display("abcdef", 3), "abc…");
+        assert_eq!(cut_for_display("ééééé", 3), "é…");
+    }
+
+    #[test]
+    fn a_snippet_the_index_cut_mid_word_is_shown_up_to_the_last_word() {
+        assert_eq!(
+            end_at_word("fn refresh(&mut self) { self.tok…"),
+            "fn refresh(&mut self) {…"
+        );
+        assert_eq!(end_at_word("no cut here"), "no cut here");
+    }
+
+    #[test]
+    fn a_window_around_a_word_begins_and_ends_on_whole_words() {
+        let text = "alpha beta gamma verify password delta epsilon zeta eta theta";
+        let shown = around(text, &query_words("password"), 30).unwrap();
+        assert!(shown.contains("password"), "{shown}");
+        let body = shown.trim_start_matches('…').trim_end_matches('…');
+        let at = text.find(body).unwrap();
+        assert!(at == 0 || text[..at].ends_with(' '), "{shown}");
+        let end = at + body.len();
+        assert!(end == text.len() || text[end..].starts_with(' '), "{shown}");
     }
 
     #[test]
