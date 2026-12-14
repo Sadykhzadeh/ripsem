@@ -121,7 +121,7 @@ fn call_of<'t>(
         ("cpp", "new_expression" | "compound_literal_expression") => {
             callee(node.child_by_field_name("type")?, text)
         }
-        ("ruby", "call") => named_call(node, "method", "receiver", text),
+        ("ruby", "call") => ruby_call(node, text),
         // A command is a call by the word it runs; a command named by a
         // variable, a quoted string or a substitution names nothing here.
         ("bash", "command") => {
@@ -247,6 +247,21 @@ fn named_call<'t>(
         name_node,
         qualifier(node.child_by_field_name(receiver), text),
     ))
+}
+
+/// `Widget.new(3)` on a constant builds a `Widget`, as `new Widget()` does in
+/// Java and C#, so it is a call of the constant rather than of a method `new`.
+fn ruby_call<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let method = node.child_by_field_name("method")?;
+    let receiver = node
+        .child_by_field_name("receiver")
+        .filter(|r| r.kind() == "constant");
+    match receiver {
+        Some(receiver) if &text[method.start_byte()..method.end_byte()] == "new" => {
+            Some((receiver, Vec::new()))
+        }
+        _ => named_call(node, "method", "receiver", text),
+    }
 }
 
 /// A Rust call inside a macro's arguments, which the grammar leaves as tokens:
@@ -734,6 +749,20 @@ mod tests {
                 "File::read 4:10 in fn Store::load",
                 "strip 4:21 in fn Store::load",
                 "load 8:5 in fn Store::open",
+            ]
+        );
+    }
+
+    #[test]
+    fn ruby_new_on_a_constant_is_a_construction_of_the_constant() {
+        let src = "class Widget\n  def self.build\n    Widget.new(3)\n  end\nend\n\n\
+                   def make\n  Widget.new(1)\n  klass.new(2)\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Widget 3:5 in fn Widget::build",
+                "Widget 8:3 in fn make",
+                "klass::new 9:9 in fn make",
             ]
         );
     }

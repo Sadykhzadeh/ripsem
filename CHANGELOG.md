@@ -16,6 +16,9 @@
   was not in the index.
 - A repository on a network share is named as `\\server\share\...` in messages,
   where it was named `UNC\server\share\...`.
+- `ripsem callers` reads a Ruby `Widget.new(...)` on a constant as a construction
+  of `Widget`, as it reads `new Widget()` in Java and C#; before it was a call
+  of `new` on `Widget`, so `callers Widget` missed it.
 - Inside a git repository, a nested repository or submodule is walked with its
   own ignore rules only, as git does: a parent's `.gitignore` no longer hides
   its files from the index.
