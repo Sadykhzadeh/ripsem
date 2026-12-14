@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::fingerprint::FileStat;
 #[cfg(feature = "treesitter")]
 use crate::index::path_in_scope;
-use crate::index::{Index, Record};
+use crate::index::{Index, Record, same_file};
 use crate::lexical::TermHash;
 use crate::scope::Scope;
 use crate::symbol::Declaration;
@@ -1219,7 +1219,7 @@ impl Searcher {
         self.index
             .records
             .iter()
-            .find(|record| record.path.as_str() == path)
+            .find(|record| same_file(&record.path, path))
             .is_some_and(|record| {
                 bytes_matching(&self.root, path, record.file_hash, record.stat).is_some()
             })
@@ -1368,7 +1368,7 @@ impl Searcher {
         text: Option<&Regex>,
     ) -> Result<Page> {
         let own: Vec<usize> = (0..self.index.records.len())
-            .filter(|&i| self.index.records[i].path.as_str() == target.path)
+            .filter(|&i| same_file(&self.index.records[i].path, &target.path))
             .collect();
         let Some(&first) = own.first() else {
             return Err(not_indexed(&target.path));
@@ -1438,7 +1438,7 @@ impl Searcher {
         let mut hits = self.index.similar(
             &query,
             k,
-            |r| r.path.as_str() == target.path && covered(r),
+            |r| same_file(&r.path, &target.path) && covered(r),
             scope,
         );
         let mut stale = Vec::new();
@@ -2029,7 +2029,7 @@ fn declarations_of(index: &Index, path: &str) -> Result<Vec<Declaration>> {
     let records: Vec<&Record> = index
         .records
         .iter()
-        .filter(|record| record.path.as_str() == path)
+        .filter(|record| same_file(&record.path, path))
         .collect();
     if records.is_empty() {
         return Err(not_indexed(path));

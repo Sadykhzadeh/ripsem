@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Windows and macOS, `outline` and `similar` find a file whose name is typed
+  in another case, as `--in` and the path scope already do; before, they said it
+  was not in the index.
 - A repository on a network share is named as `\\server\share\...` in messages,
   where it was named `UNC\server\share\...`.
 - Inside a git repository, a nested repository or submodule is walked with its
