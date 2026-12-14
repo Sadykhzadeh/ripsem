@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 45;
+const REVISION: u32 = 46;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -55,7 +55,9 @@ pub fn chunk_source(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
         false => chunks,
     };
     match path.extension().and_then(|e| e.to_str()) {
-        Some("html" | "htm") => with_script_declarations(chunks, text),
+        Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => {
+            with_script_declarations(chunks, text)
+        }
         _ => chunks,
     }
 }
@@ -328,7 +330,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (45, expected),
+            (46, expected),
             "{seen}"
         );
     }
@@ -976,6 +978,17 @@ mod cutting {
                     <script type=\"text/x-handlebars\">\nfunction hbs() {}\n</script>\n\
                     <script type=\"text/javascript\">\nfunction real() {}\n</script>\n";
         assert_eq!(declared_labels("page.html", html), ["fn real"]);
+    }
+
+    #[test]
+    fn a_page_with_an_upper_case_extension_declares_its_script_functions_too() {
+        let html = "<script>\nfunction startApp() {}\n</script>\n";
+        let found: Vec<String> = chunk_source(Path::new("PAGE.HTML"), html, &Config::default())
+            .iter()
+            .flat_map(|c| c.declarations.iter())
+            .map(|d| d.symbol.label())
+            .collect();
+        assert_eq!(found, ["fn startApp"]);
     }
 
     #[test]

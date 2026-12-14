@@ -886,7 +886,6 @@ fn find_callers(
         Err(e) => return tool_error(id, &e),
     };
     let (limit, offset) = (filters.limit, filters.offset);
-    let filtered = scope.is_some() || !prefixes.is_empty();
     let found = match session {
         Some(s) => s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
@@ -896,7 +895,7 @@ fn find_callers(
             .and_then(|s| s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes)),
     };
     match found {
-        Ok(page) => ok(id, callers_result(page, offset, &query, filtered)),
+        Ok(page) => ok(id, callers_result(page, offset, &query)),
         Err(e) => tool_error(id, &e),
     }
 }
@@ -947,19 +946,15 @@ fn parse_callers(
 }
 
 /// The text of a `find_callers` answer with no call: a name that is declared
-/// but never called is told from one the index does not hold, and a name the
-/// filters leave out is not said to be absent from the index.
+/// but never called is told from one the index does not hold.
 #[cfg(feature = "treesitter")]
-fn no_calls_text(query: &crate::callers::Query, declared: usize, filtered: bool) -> String {
+fn no_calls_text(query: &crate::callers::Query, declared: usize) -> String {
     let (name, callee) = (
         crate::cli::printable(&query.raw),
         crate::cli::printable(&query.callee),
     );
     match declared {
-        0 => format!(
-            "No calls of {name} found, and no declaration named {callee} {}.",
-            where_it_looked(filtered)
-        ),
+        0 => format!("No calls of {name} found, and no declaration named {callee} in the index."),
         n => format!(
             "No calls of {name} found, but {callee} is declared {} in the index; the symbol tool shows where.",
             crate::cli::plural(n, "time")
@@ -979,17 +974,12 @@ fn where_it_looked(filtered: bool) -> &'static str {
 /// What one page of call sites answers: a line per call, where the next page
 /// starts, and the calls as data.
 #[cfg(feature = "treesitter")]
-fn callers_result(
-    page: pipeline::CallPage,
-    offset: usize,
-    query: &crate::callers::Query,
-    filtered: bool,
-) -> Value {
+fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::callers::Query) -> Value {
     let next_offset = page.more.then_some(offset + page.hits.len());
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => nothing_further(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_calls_text(query, page.declared, filtered) }],
+            "content": [{ "type": "text", "text": no_calls_text(query, page.declared) }],
             "isError": false
         }),
         false => {
@@ -1143,6 +1133,11 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         _ => {
             let path =
                 scope_prefix(file, root)?.ok_or_else(|| anyhow!("'{file}' names no file"))?;
+            if root.join(&path).is_dir() {
+                bail!(
+                    "{file} is a directory; `similar` takes a file, or a line range in one such as src/auth.rs:40-72"
+                );
+            }
             Place::File(pipeline::Target { path, lines })
         }
     };
@@ -2268,6 +2263,27 @@ mod tests {
             let text = resp["result"]["content"][0]["text"].as_str().unwrap();
             assert!(text.contains("not both"), "{args}: {text}");
         }
+    }
+
+    /// A directory is refused by `find_similar` as the command line refuses it,
+    /// rather than reported as a file the index does not hold.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_similar_refuses_a_directory_as_the_command_line_does() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("src/auth.rs", "fn verify() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let resp = call_tool(&config, "find_similar", json!({ "path": "src" }));
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("src is a directory"), "{text}");
     }
 
     /// The name an agent sent is echoed back in the answer, so a control
@@ -4173,6 +4189,34 @@ mod tests {
         assert_eq!(
             callers["result"]["content"][0]["text"],
             "No calls of load found, but load is declared 1 time in the index; the symbol tool shows where.",
+            "{callers}"
+        );
+    }
+
+    /// A name no file of the index declares is absent from the index, whatever
+    /// filters the call gives: the filters are not what left it out.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_name_no_file_declares_is_absent_from_the_index_even_under_a_filter() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("auth.rs", "pub fn run() {\n    absent();\n}\n");
+        dir.write("sync.py", "def refresh():\n    pass\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let callers = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "nowhere", "lang": "py" }),
+        );
+        assert_eq!(
+            callers["result"]["content"][0]["text"],
+            "No calls of nowhere found, and no declaration named nowhere in the index.",
             "{callers}"
         );
     }
