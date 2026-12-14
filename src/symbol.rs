@@ -102,6 +102,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = kotlin_property(node, node_kind) {
         return Some(("val", span));
     }
+    if let Some(span) = kotlin_enum_entry(node, node_kind) {
+        return Some(("enum", span));
+    }
     if let Some(span) = go_package_variable(node, node_kind) {
         return Some(("var", span));
     }
@@ -318,6 +321,20 @@ fn kotlin_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
     identifier_span(&variable)
 }
 
+/// A Kotlin enum entry names itself in an `identifier` child, with no
+/// `name` field, so the generic lookup finds no name for it.
+#[cfg(feature = "treesitter")]
+fn kotlin_enum_entry(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "enum_entry" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let name = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "identifier")?;
+    Some((name.start_byte(), name.end_byte()))
+}
+
 /// A Kotlin extension function is named with its receiver type, as in
 /// `fun String.shout()`, so the name runs from the receiver to the function's
 /// own name. The receiver is the type that comes before the name; a return type
@@ -454,6 +471,7 @@ const KINDS: &[(&str, &str)] = &[
     ("class", "class"),
     ("macro", "macro"),
     ("union", "union"),
+    ("enum_constant", "enum"),
     ("const", "const"),
     ("static", "static"),
     ("trait", "trait"),
