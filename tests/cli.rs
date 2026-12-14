@@ -1833,6 +1833,51 @@ fn piped_output_shows_the_first_hits_in_full() {
     assert!(!short.contains("finish();"), "{short}");
 }
 
+#[cfg(feature = "treesitter")]
+#[test]
+fn grep_style_context_flags_show_lines_around_the_matching_line() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/ledger.rs",
+        "fn compute_total() {\n    let a = 1;\n    let b = 2;\n    let ledger_balance = a + b;\n    let c = 3;\n    let d = 4;\n    finish();\n}\n",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    assert!(
+        ripsem(&dir.path, &["model", "backend", "hash"])
+            .status
+            .success()
+    );
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let after = stdout(&ripsem(&dir.path, &["search", "ledger_balance", "-A", "1"]));
+    assert!(after.contains("let ledger_balance = a + b;"), "{after}");
+    assert!(after.contains("let c = 3;"), "{after}");
+    assert!(!after.contains("let b = 2;"), "{after}");
+    assert!(!after.contains("let d = 4;"), "{after}");
+
+    let before = stdout(&ripsem(&dir.path, &["search", "ledger_balance", "-B", "1"]));
+    assert!(before.contains("let b = 2;"), "{before}");
+    assert!(!before.contains("let c = 3;"), "{before}");
+
+    let around = stdout(&ripsem(&dir.path, &["search", "ledger_balance", "-C", "1"]));
+    assert!(around.contains("let b = 2;"), "{around}");
+    assert!(around.contains("let c = 3;"), "{around}");
+    assert!(!around.contains("let a = 1;"), "{around}");
+
+    let split = stdout(&ripsem(
+        &dir.path,
+        &["search", "ledger_balance", "-C", "2", "-A", "0"],
+    ));
+    assert!(split.contains("let a = 1;"), "{split}");
+    assert!(!split.contains("let c = 3;"), "{split}");
+
+    let clash = ripsem(
+        &dir.path,
+        &["search", "ledger_balance", "-C", "1", "--context", "2"],
+    );
+    assert!(!clash.status.success(), "{}", stdout(&clash));
+}
+
 #[test]
 fn a_reader_that_goes_away_is_not_a_panic() {
     let dir = TempDir::new();

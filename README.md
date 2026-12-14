@@ -285,6 +285,10 @@ more results below this; pass --offset 2 to see them
 - `--context <N>` sets how many snippet lines print per hit (3 in a terminal,
   the whole snippet when the output goes to another program; `0` prints just
   the locations).
+- `-B, --before-context <N>`, `-A, --after-context <N>` and `-C <N>` print the
+  snippet lines before and after the line that names most of the query's
+  words, as grep prints lines around a match; `-C` sets both sides and `-B` or
+  `-A` overrides its side. They cannot be combined with `--context`.
 - `--color <auto|always|never>` colours the path and the line numbers of each
   hit, and the query's words where they appear in a snippet. `auto`, the
   default, colours a terminal and leaves output piped to another program
