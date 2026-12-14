@@ -450,7 +450,9 @@ fn declared_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
 #[cfg(feature = "treesitter")]
 fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
     if is_name_leaf(node.kind()) || is_qualified_name(node.kind()) {
-        return Some((node.start_byte(), node.end_byte()));
+        // The `#` of a JavaScript private name is not part of the name.
+        let hash = usize::from(node.kind() == "private_property_identifier");
+        return Some((node.start_byte() + hash, node.end_byte()));
     }
     let mut cursor = node.walk();
     node.named_children(&mut cursor)

@@ -51,7 +51,11 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
         if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text) {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
-                _ => (name_text(&name, text), qualifier, 0),
+                _ => (
+                    name_text(&name, text),
+                    qualifier,
+                    usize::from(is_private_name(&name)),
+                ),
             };
             let file_name = spec.name == "bash" && !qualifier.is_empty();
             sites.push(CallSite {
@@ -362,8 +366,14 @@ fn is_name(node: &Node) -> bool {
 
 fn name_text(node: &Node, text: &str) -> String {
     text[node.start_byte()..node.end_byte()]
-        .trim_start_matches('$')
+        .trim_start_matches(|c: char| c == '$' || (c == '#' && is_private_name(node)))
         .to_string()
+}
+
+/// A JavaScript private name is written `#secret`, and the `#` is not part of
+/// the name: `this.#secret()` calls `secret`.
+fn is_private_name(node: &Node) -> bool {
+    node.kind() == "private_property_identifier"
 }
 
 /// The receiver and the name of a member access, by the grammar's kind and
@@ -726,6 +736,12 @@ mod tests {
                 "load 8:5 in fn Store::open",
             ]
         );
+    }
+
+    #[test]
+    fn a_javascript_private_method_is_called_by_its_name_without_the_hash() {
+        let src = "class Box {\n  #secret() { return 2; }\n  run() { return this.#secret(); }\n}\n";
+        assert_eq!(sites("a.js", src), ["this::secret 3:24 in fn Box::run"]);
     }
 
     #[test]

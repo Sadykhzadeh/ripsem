@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A JavaScript private method such as `#secret()` is named `secret` in outline
+  and symbol, and `this.#secret()` is a call of `secret` for `callers`; before,
+  the `#` was part of the name, so `symbol secret` and `callers secret` found nothing.
 - `ripsem callers` keeps `base` as the qualifier of a C# call such as
   `base.Helper()`, as it keeps `super` in Java and `this` in C#.
 - `ripsem callers` finds the Go and Rust struct literals `Foo{x: 1}` and

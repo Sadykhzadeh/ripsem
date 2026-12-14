@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 33;
+const REVISION: u32 = 34;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -258,7 +258,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (33, expected),
+            (34, expected),
             "{seen}"
         );
     }
@@ -570,6 +570,12 @@ mod cutting {
             .iter()
             .flat_map(|c| c.declarations.iter().map(|d| d.symbol.label()))
             .collect()
+    }
+
+    #[test]
+    fn a_javascript_private_method_is_declared_without_the_hash() {
+        let js = "class Box {\n  #secret() { return 2; }\n}\n";
+        assert_eq!(declared_labels("a.js", js), ["class Box", "fn Box::secret"]);
     }
 
     #[test]
