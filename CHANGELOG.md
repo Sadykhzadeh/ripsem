@@ -33,6 +33,8 @@
 - A function held by a property of an object literal at the top of a module,
   such as `parse` in `module.exports = { parse: function () {} }`, is outlined
   and found by `symbol` under its key.
+- A Go constant declared inside a function is not outlined or found by `symbol`,
+  as a local variable is not; before it was listed under the function.
 - A Go variable at the top of a file is outlined and found by `symbol` as a
   constant is, where it was not listed at all.
 - A C# destructor is named `~Box` in outline and symbol, where it was named like

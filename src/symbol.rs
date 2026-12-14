@@ -105,6 +105,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = go_package_variable(node, node_kind) {
         return Some(("var", span));
     }
+    if node_kind == "const_spec" && go_inside_function(node) {
+        return None;
+    }
     if let Some(span) = module_object_function(node, node_kind) {
         return Some(("fn", span));
     }
@@ -207,6 +210,21 @@ fn module_object_function(node: &tree_sitter::Node, node_kind: &str) -> Option<(
         }
     }
     None
+}
+
+/// Whether a Go node sits inside a function body. A constant declared there is
+/// local, and is not declared, as a local variable is not.
+#[cfg(feature = "treesitter")]
+fn go_inside_function(node: &tree_sitter::Node) -> bool {
+    let mut above = node.parent();
+    while let Some(at) = above {
+        match at.kind() {
+            "function_declaration" | "method_declaration" | "func_literal" => return true,
+            "source_file" => return false,
+            _ => above = at.parent(),
+        }
+    }
+    false
 }
 
 /// A Go variable at the top of a file is declared as a package-level constant
