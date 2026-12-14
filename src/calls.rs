@@ -91,6 +91,15 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             };
             let file_name = spec.name == "bash" && !qualifier.is_empty();
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
+            let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
+                ("php", "self" | "static", Some(owner)) if qualifier.is_empty() => {
+                    let mut parts: Vec<String> =
+                        owner.name.split("::").map(str::to_string).collect();
+                    let last = parts.pop().unwrap_or_default();
+                    (last, parts)
+                }
+                _ => (callee, qualifier),
+            };
             sites.push(CallSite {
                 callee,
                 qualifier,
@@ -378,7 +387,12 @@ fn qualifier(receiver: Option<Node>, text: &str) -> Vec<String> {
 }
 
 fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
-    let node = unwrap(*node);
+    let mut node = unwrap(*node);
+    // Parentheses do not change the receiver: `(new Store)` is a `Store`.
+    while node.kind() == "parenthesized_expression" {
+        let mut cursor = node.walk();
+        node = unwrap(node.named_children(&mut cursor).next()?);
+    }
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
     }
@@ -390,7 +404,11 @@ fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
     // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
     let built = match node.kind() {
         "new_expression" => node.child_by_field_name("constructor"),
-        "object_creation_expression" => node.child_by_field_name("type"),
+        "object_creation_expression" => node.child_by_field_name("type").or_else(|| {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .find(|c| matches!(c.kind(), "name" | "qualified_name" | "relative_scope"))
+        }),
         _ => None,
     };
     if let Some(class) = built {
@@ -870,6 +888,22 @@ mod tests {
     }
 
     #[test]
+    fn php_a_method_called_on_a_new_self_or_static_is_qualified_by_the_class() {
+        let src = "<?php\nclass Store {\n    public static function load() {}\n    public function run() {\n        (new self)->load();\n        (new static)->load();\n        (new self())->load();\n    }\n}\n";
+        assert_eq!(
+            sites("a.php", src),
+            [
+                "Store 5:14 in fn Store::run",
+                "Store::load 5:21 in fn Store::run",
+                "Store 6:14 in fn Store::run",
+                "Store::load 6:23 in fn Store::run",
+                "Store 7:14 in fn Store::run",
+                "Store::load 7:23 in fn Store::run",
+            ]
+        );
+    }
+
+    #[test]
     fn php_self_and_static_calls_inside_a_class_are_qualified_by_the_class() {
         let src = "<?php\nclass Store {\n    public static function load() {}\n    public static function run() {\n        self::load();\n        static::load();\n        parent::load();\n    }\n}\n";
         assert_eq!(
@@ -1032,7 +1066,7 @@ mod tests {
             [
                 "file_get_contents 9:17 in fn Store::load",
                 "Parser 11:21 in fn Store::load",
-                "parse 11:37 in fn Store::load",
+                "Parser::parse 11:37 in fn Store::load",
                 "this::cache::get 11:57 in fn Store::load",
                 "Store::wrap 11:77 in fn Store::load",
                 "trim 11:82 in fn Store::load",

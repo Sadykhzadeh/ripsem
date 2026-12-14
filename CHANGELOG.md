@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a PHP `(new self)->load()`, `(new static)->load()` and
+  `new self()` as a construction of the enclosing class, so `callers Store::load`
+  finds the `load` call on it; before, `self` and `static` were left as they were.
+  The same holds for a method called on any parenthesised `new` expression.
 - `similar` and `find_similar` refuse a place that ends in a colon with no line,
   such as `src/auth.rs:`, as malformed; before, they said the file `src/auth.rs:`
   was not in the index.
