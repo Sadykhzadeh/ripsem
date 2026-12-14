@@ -102,6 +102,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = kotlin_property(node, node_kind) {
         return Some(("val", span));
     }
+    if let Some(span) = go_package_variable(node, node_kind) {
+        return Some(("var", span));
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
@@ -146,6 +149,24 @@ fn csharp_operator(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
             Some((keyword.start_byte(), target.end_byte()))
         }
     }
+}
+
+/// A Go variable at the top of a file is declared as a package-level constant
+/// is, and a variable inside a function is not, as a Rust `let` is not.
+#[cfg(feature = "treesitter")]
+fn go_package_variable(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "var_spec" {
+        return None;
+    }
+    let mut declaration = node.parent()?;
+    if declaration.kind() == "var_spec_list" {
+        declaration = declaration.parent()?;
+    }
+    if declaration.kind() != "var_declaration" || declaration.parent()?.kind() != "source_file" {
+        return None;
+    }
+    let name = node.child_by_field_name("name")?;
+    Some((name.start_byte(), name.end_byte()))
 }
 
 /// Kotlin declares an `interface`, a `fun interface` and an `enum class` as a
