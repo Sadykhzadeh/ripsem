@@ -51,7 +51,11 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
         if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text) {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
-                _ => (name_text(&name, text), qualifier, 0),
+                _ => (
+                    name_text(&name, text),
+                    qualifier,
+                    usize::from(is_private_name(&name)),
+                ),
             };
             let file_name = spec.name == "bash" && !qualifier.is_empty();
             sites.push(CallSite {
@@ -92,6 +96,7 @@ fn call_of<'t>(
     match (lang, kind) {
         ("rust", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("rust", "macro_invocation") => callee(node.child_by_field_name("macro")?, text),
+        ("rust", "struct_expression") => callee(node.child_by_field_name("name")?, text),
         ("rust", "identifier") => token_call(node, parent_kind, text),
         // A decorator's own call names the decorator, not a call made in the
         // body; the calls in its arguments are real calls and are kept.
@@ -107,11 +112,15 @@ fn call_of<'t>(
             callee(node.child_by_field_name("constructor")?, text)
         }
         ("go", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("go", "composite_literal") => callee(node.child_by_field_name("type")?, text),
         ("java", "method_invocation") => named_call(node, "name", "object", text),
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("csharp", "invocation_expression") => callee(node.child_by_field_name("function")?, text),
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("cpp", "new_expression" | "compound_literal_expression") => {
+            callee(node.child_by_field_name("type")?, text)
+        }
         ("ruby", "call") => named_call(node, "method", "receiver", text),
         // A command is a call by the word it runs; a command named by a
         // variable, a quoted string or a substitution names nothing here.
@@ -344,6 +353,7 @@ fn is_name(node: &Node) -> bool {
         "self"
             | "this"
             | "super"
+            | "base"
             | "crate"
             | "name"
             | "constant"
@@ -356,8 +366,14 @@ fn is_name(node: &Node) -> bool {
 
 fn name_text(node: &Node, text: &str) -> String {
     text[node.start_byte()..node.end_byte()]
-        .trim_start_matches('$')
+        .trim_start_matches(|c: char| c == '$' || (c == '#' && is_private_name(node)))
         .to_string()
+}
+
+/// A JavaScript private name is written `#secret`, and the `#` is not part of
+/// the name: `this.#secret()` calls `secret`.
+fn is_private_name(node: &Node) -> bool {
+    node.kind() == "private_property_identifier"
 }
 
 /// The receiver and the name of a member access, by the grammar's kind and
@@ -719,6 +735,45 @@ mod tests {
                 "strip 4:21 in fn Store::load",
                 "load 8:5 in fn Store::open",
             ]
+        );
+    }
+
+    #[test]
+    fn a_javascript_private_method_is_called_by_its_name_without_the_hash() {
+        let src = "class Box {\n  #secret() { return 2; }\n  run() { return this.#secret(); }\n}\n";
+        assert_eq!(sites("a.js", src), ["this::secret 3:24 in fn Box::run"]);
+    }
+
+    #[test]
+    fn csharp_base_calls_keep_base_as_their_qualifier() {
+        let src = "class A : B\n{\n    public void Run() { base.Helper(); this.Helper(); }\n}\n";
+        assert_eq!(
+            sites("a.cs", src),
+            [
+                "base::Helper 3:30 in fn A::Run",
+                "this::Helper 3:45 in fn A::Run"
+            ]
+        );
+    }
+
+    #[test]
+    fn go_and_rust_struct_literals_are_constructor_calls() {
+        let go = "package main\n\ntype Foo struct{ x int }\n\n\
+                  func f() {\n\ta := Foo{x: 1}\n\tb := &Foo{}\n\tc := []Foo{}\n\t_, _ = a, b\n\t_ = c\n}\n";
+        assert_eq!(sites("a.go", go), ["Foo 6:7 in fn f", "Foo 7:8 in fn f"]);
+        let rust = "struct Foo { x: i32 }\n\nfn f() -> Foo {\n    Foo { x: 1 }\n}\n";
+        assert_eq!(sites("a.rs", rust), ["Foo 4:5 in fn f"]);
+    }
+
+    #[test]
+    fn cpp_new_expressions_and_braced_constructions_are_constructor_calls() {
+        let src = "struct Foo { Foo() {} Foo(int x) {} };\n\nvoid f() {\n\
+                   \x20   Foo *p = new Foo();\n\
+                   \x20   auto r = new Foo(2);\n\
+                   \x20   Foo q = Foo{1};\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            ["Foo 4:18 in fn f", "Foo 5:18 in fn f", "Foo 6:13 in fn f",]
         );
     }
 
