@@ -491,12 +491,12 @@ fn similar_schema() -> Value {
     let mut properties = json!({
         "path": {
             "type": "string",
-            "description": "The file to look from, relative to the repository, e.g. 'src/auth.rs'."
+            "description": "The file to look from, relative to the repository, e.g. 'src/auth.rs'. A place can follow it as a suffix, as on the command line: ':LINE' or ':LINE:COLUMN' for one line, ':START-END' for a range, e.g. 'src/auth.rs:40-72'. Give the place either this way or with 'line' and 'end_line', not both."
         },
         "line": {
             "type": "integer",
             "minimum": 1,
-            "description": "First line of the place to look from, 1-based. Absent, the whole file."
+            "description": "First line of the place to look from, 1-based, when 'path' has no suffix. Absent, the whole file."
         },
         "end_line": {
             "type": "integer",
@@ -1072,7 +1072,8 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         Some(Value::String(p)) => p.as_str(),
         Some(other) => bail!("'path' must be a string, not {other}"),
     };
-    let path = scope_prefix(raw, root)?.ok_or_else(|| anyhow!("'{raw}' names no file"))?;
+    let (file, suffix) = crate::cli::parse_target(raw)?;
+    let path = scope_prefix(file, root)?.ok_or_else(|| anyhow!("'{file}' names no file"))?;
     let line = |name: &str| -> Result<Option<usize>> {
         match given(name) {
             None => Ok(None),
@@ -1084,7 +1085,7 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
                 .ok_or_else(|| anyhow!("'{name}' must be a whole number from 1, not {v}")),
         }
     };
-    let lines = match (line("line")?, line("end_line")?) {
+    let given_lines = match (line("line")?, line("end_line")?) {
         (None, None) => None,
         (None, Some(_)) => bail!("'end_line' needs 'line'"),
         (Some(first), last) => {
@@ -1092,6 +1093,13 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
             let raw = format!("{raw}:{first}-{last}");
             Some(crate::cli::line_range(&raw, first, last)?)
         }
+    };
+    let lines = match (suffix, given_lines) {
+        (Some(_), Some(_)) => bail!(
+            "give the place once: as a suffix on 'path' ('{raw}') or as 'line' and 'end_line', not both"
+        ),
+        (Some(lines), None) => Some(lines),
+        (None, lines) => lines,
     };
     let within = scope_prefixes(&strings("within", given("within"))?, root)?;
     let filters = filters(&given)?;
@@ -2132,6 +2140,58 @@ mod tests {
                 hit["end_line"].as_u64().unwrap(),
             );
             assert!(end < 5 || start > 14, "a place of the impl itself: {hit}");
+        }
+    }
+
+    /// A place written as a suffix on `path`, as on the command line, finds the
+    /// same places as the `line` and `end_line` arguments; giving both is an error.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_similar_takes_a_line_suffix_on_the_path_as_the_command_line_does() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "src/auth.rs",
+            "pub struct Session {\n    token: String,\n}\n\nimpl Session {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.token = token.to_string();\n        token.len() > 8\n    }\n\n    pub fn expired(&self) -> bool {\n        self.token.is_empty()\n    }\n}\n",
+        );
+        dir.write(
+            "src/cache.rs",
+            "pub struct Cache {\n    items: Vec<String>,\n}\n\nimpl Cache {\n    pub fn renew(&mut self, token: &str) -> bool {\n        self.items.push(token.to_string());\n        token.len() > 8\n    }\n}\n",
+        );
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let hits_of = |args: Value| -> Value {
+            let resp = call_tool(&config, "find_similar", args.clone());
+            assert_eq!(resp["result"]["isError"], false, "{args}: {resp}");
+            let hits = resp["result"]["structuredContent"]["hits"].clone();
+            assert!(!hits.as_array().unwrap().is_empty(), "{args}: {resp}");
+            hits
+        };
+        assert_eq!(
+            hits_of(json!({ "path": "src/auth.rs:7" })),
+            hits_of(json!({ "path": "src/auth.rs", "line": 7 })),
+        );
+        assert_eq!(
+            hits_of(json!({ "path": "src/auth.rs:7:9" })),
+            hits_of(json!({ "path": "src/auth.rs", "line": 7 })),
+        );
+        assert_eq!(
+            hits_of(json!({ "path": "src/auth.rs:5-9" })),
+            hits_of(json!({ "path": "src/auth.rs", "line": 5, "end_line": 9 })),
+        );
+        for args in [
+            json!({ "path": "src/auth.rs:7", "line": 7 }),
+            json!({ "path": "src/auth.rs:5-9", "line": 5, "end_line": 9 }),
+        ] {
+            let resp = call_tool(&config, "find_similar", args.clone());
+            assert_eq!(resp["result"]["isError"], true, "{args}: {resp}");
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("not both"), "{args}: {text}");
         }
     }
 

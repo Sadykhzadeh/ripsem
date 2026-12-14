@@ -42,6 +42,9 @@
 - `callers` reads a call through the type it sits in as a call of that type: `Self::load()`
   in Rust, `self::load()` and `static::load()` in PHP, and `cls.load()` in Python
   are found by `callers Store::load`; before they were found only by the bare name.
+- The `find_similar` tool takes the place as a suffix on `path`, `src/auth.rs:40-72`
+  or `src/auth.rs:40:5`, as `ripsem similar` does, as well as `line` and `end_line`;
+  giving both is an error.
 - `similar path:line` on a line that only closes a declaration, such as the `}`
   of an impl, reads it as that declaration and finds its nearest places; before
   it said there was no indexed code at that line.

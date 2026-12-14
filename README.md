@@ -649,8 +649,9 @@ An `offset` past the last result is an answer, not an error: `No further results
 what is expected, so the agent can correct the call.
 
 The `find_similar` tool is `ripsem similar` for the agent: a `path`, and
-optionally `line` and `end_line` (the whole file when `line` is absent), returns
-the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
+either `line` and `end_line` or a place written as a suffix on `path`, as the
+command line takes it (`src/auth.rs:40-72`); with neither, the whole file is
+meant. It returns the code nearest to that place, with `limit`, `offset`, `min_score`, `lang`,
 `glob`, `regex` and `since` as `search` takes them, and `within`, a directory
 or a list of them to keep the results under, as `ripsem similar --in` does. Its errors are the CLI's
 messages, such as a file that is not in the index or a line past its end.
