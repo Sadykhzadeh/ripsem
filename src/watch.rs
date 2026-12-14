@@ -328,6 +328,11 @@ mod tests {
             .recv_timeout(wait)
             .expect("a report of the unreadable config");
         assert!(report.starts_with("config unreadable"), "{report}");
+        // One write can arrive as more than one burst when the system is slow,
+        // and each of those reports the config again. Let them all arrive, then
+        // see whether reading the config keeps the watch waking on its own.
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = reports.try_iter().count();
         std::thread::sleep(Duration::from_millis(1500));
         let after: Vec<String> = reports.try_iter().collect();
         let unreadable = after
