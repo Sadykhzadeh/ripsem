@@ -39,6 +39,9 @@
   finds `Session::refresh` in the CLI and over MCP.
 - A Rust `const` or `static` declared inside a function is not outlined or found
   by `symbol`, as a `let` is not; before it was listed under the function.
+- `callers` reads a call through the type it sits in as a call of that type: `Self::load()`
+  in Rust, `self::load()` and `static::load()` in PHP, and `cls.load()` in Python
+  are found by `callers Store::load`; before they were found only by the bare name.
 - A Java enum constant and a Kotlin enum entry are outlined and found by `symbol`
   as enum members, as a Rust variant is; a Java constant was listed as a `const`
   and a Kotlin entry was not listed at all.

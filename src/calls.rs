@@ -30,6 +30,32 @@ pub struct CallSite {
     pub enclosing: Option<Symbol>,
 }
 
+/// Replaces the keyword a call uses for the type it sits in by that type, so a
+/// call on `Self` inside `impl Store` is a call of `Store`, as `Store::load`
+/// names it. Rust's `Self`, PHP's `self` and `static`, and the `cls` of a Python
+/// method name the enclosing class. `self::` is left alone in Rust, which
+/// names the current module there, and `self` in Python is an instance.
+fn qualify_by_enclosing_type(
+    qualifier: Vec<String>,
+    lang: &str,
+    enclosing: Option<&Symbol>,
+) -> Vec<String> {
+    let names_own_type = match (lang, qualifier.as_slice()) {
+        ("rust", [word]) => word == "Self",
+        ("php", [word]) => word == "self" || word == "static",
+        ("python", [word]) => word == "cls",
+        _ => false,
+    };
+    match enclosing {
+        Some(scope) if names_own_type && scope.name.contains("::") => {
+            let mut parts: Vec<String> = scope.name.split("::").map(str::to_string).collect();
+            parts.pop();
+            parts
+        }
+        _ => qualifier,
+    }
+}
+
 /// Every call site in `text`, in source order. A language without call syntax
 /// here, such as JSON, has none.
 pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
@@ -61,6 +87,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 ),
             };
             let file_name = spec.name == "bash" && !qualifier.is_empty();
+            let qualifier = qualify_by_enclosing_type(qualifier, spec.name, scope.as_deref());
             sites.push(CallSite {
                 callee,
                 qualifier,
@@ -537,7 +564,7 @@ mod tests {
             sites("a.rs", src),
             [
                 "std::fs::read 3:28 in fn Index::load",
-                "Self::decode 4:15 in fn Index::load",
+                "Index::decode 4:15 in fn Index::load",
                 "raw::unwrap_or_default 4:26 in fn Index::load",
                 "self::load 7:14 in fn Index::reload",
                 "parse 8:17 in fn Index::reload",
@@ -789,6 +816,43 @@ mod tests {
     }
 
     #[test]
+    fn rust_self_path_inside_an_impl_is_qualified_by_its_type() {
+        let src = "struct Store;\nimpl Store {\n    fn load() {}\n    fn run() {\n        Self::load();\n        self::load();\n    }\n}\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "Store::load 5:15 in fn Store::run",
+                "self::load 6:15 in fn Store::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn php_self_and_static_calls_inside_a_class_are_qualified_by_the_class() {
+        let src = "<?php\nclass Store {\n    public static function load() {}\n    public static function run() {\n        self::load();\n        static::load();\n        parent::load();\n    }\n}\n";
+        assert_eq!(
+            sites("a.php", src),
+            [
+                "Store::load 5:15 in fn Store::run",
+                "Store::load 6:17 in fn Store::run",
+                "parent::load 7:17 in fn Store::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn python_cls_inside_a_method_is_qualified_by_its_class_but_self_is_not() {
+        let src = "class Store:\n    @classmethod\n    def load(cls):\n        pass\n\n    @classmethod\n    def run(cls):\n        cls.load()\n        self.load()\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "Store::load 8:13 in fn Store::run",
+                "self::load 9:14 in fn Store::run",
+            ]
+        );
+    }
+
+    #[test]
     fn ruby_new_on_a_constant_is_a_construction_of_the_constant() {
         let src = "class Widget\n  def self.build\n    Widget.new(3)\n  end\nend\n\n\
                    def make\n  Widget.new(1)\n  klass.new(2)\nend\n";
@@ -915,7 +979,7 @@ mod tests {
                 "Parser 11:21 in fn Store::load",
                 "parse 11:37 in fn Store::load",
                 "this::cache::get 11:57 in fn Store::load",
-                "self::wrap 11:77 in fn Store::load",
+                "Store::wrap 11:77 in fn Store::load",
                 "trim 11:82 in fn Store::load",
                 "App::Store 17:19 in fn boot",
                 "s::load 18:10 in fn boot",

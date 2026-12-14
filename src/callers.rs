@@ -341,4 +341,35 @@ mod tests {
             );
         }
     }
+
+    /// A call through the keyword of the type it sits in, `Self` in Rust, `self`
+    /// and `static` in PHP and `cls` in Python, is a call of that type.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_through_its_own_type_keyword_is_found_by_the_type_name() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "a.rs",
+            "struct Store;\nimpl Store {\n    fn load() {}\n    fn run() {\n        Self::load();\n    }\n}\n",
+        );
+        dir.write(
+            "b.php",
+            "<?php\nclass Store {\n    public static function load() {}\n    public static function run() {\n        self::load();\n        static::load();\n    }\n}\n",
+        );
+        dir.write(
+            "c.py",
+            "class Store:\n    @classmethod\n    def load(cls):\n        pass\n\n    @classmethod\n    def run(cls):\n        cls.load()\n",
+        );
+        let root = dir.path();
+        let lines = |file: &str| -> Vec<usize> {
+            let query = Query::parse("Store::load").unwrap();
+            find(root, &[file], &query)
+                .iter()
+                .map(|f| f.site.line)
+                .collect()
+        };
+        assert_eq!(lines("a.rs"), [5]);
+        assert_eq!(lines("b.php"), [5, 6]);
+        assert_eq!(lines("c.py"), [8]);
+    }
 }
