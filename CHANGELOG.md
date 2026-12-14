@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `similar` and `find_similar` refuse a place that ends in a colon with no line,
+  such as `src/auth.rs:`, as malformed; before, they said the file `src/auth.rs:`
+  was not in the index.
 - The `find_similar` tool refuses a directory in `path` with the message `ripsem
   similar` gives for one; before, it said the directory was not in the index.
 - A carriage return that no line feed follows ends a line, as in classic Mac OS

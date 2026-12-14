@@ -2265,6 +2265,27 @@ mod tests {
         }
     }
 
+    /// A place with a colon and no line is malformed, as on the command line,
+    /// and is not looked up as a file whose name ends in a colon.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_similar_refuses_a_trailing_colon_as_the_command_line_does() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("src/x.rs", "fn one() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let resp = call_tool(&config, "find_similar", json!({ "path": "src/x.rs:" }));
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("malformed place"), "{text}");
+    }
+
     /// A directory is refused by `find_similar` as the command line refuses it,
     /// rather than reported as a file the index does not hold.
     #[cfg(feature = "treesitter")]

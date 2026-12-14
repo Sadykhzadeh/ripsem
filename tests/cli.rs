@@ -179,6 +179,19 @@ fn outline_of_a_markdown_file_lists_its_headings() {
 }
 
 #[test]
+fn similar_refuses_a_place_with_a_colon_and_no_line() {
+    let dir = TempDir::new();
+    dir.write("src/x.rs", "fn one() {}\n");
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["similar", "src/x.rs:"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("malformed"), "{}", stderr(&out));
+}
+
+#[test]
 fn outline_of_a_markdown_file_finds_it_in_another_case_only_where_the_filesystem_does() {
     let dir = TempDir::new();
     dir.write("docs/guide.md", "# Guide\n\nIntro.\n");

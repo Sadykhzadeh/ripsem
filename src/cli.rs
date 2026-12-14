@@ -1685,6 +1685,10 @@ fn cmd_callers(_: &Path, _: &str, _: &[String], _: &SearchOpts) -> Result<()> {
 /// as compilers and grep print a place. A colon that is not followed by line
 /// numbers belongs to the path.
 pub(crate) fn parse_target(raw: &str) -> Result<(&str, Option<(usize, usize)>)> {
+    anyhow::ensure!(
+        !raw.ends_with(':') || raw.ends_with("::"),
+        "'{raw}' is a malformed place: a colon must be followed by a line, as in src/auth.rs:40"
+    );
     let (path, spec) = match without_column(raw).rsplit_once(':') {
         Some((path, spec)) if !path.is_empty() && is_line_spec(spec) => (path, spec),
         _ => return Ok((raw, None)),
