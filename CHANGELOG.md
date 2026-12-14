@@ -42,6 +42,9 @@
 - `callers` reads a call through the type it sits in as a call of that type: `Self::load()`
   in Rust, `self::load()` and `static::load()` in PHP, and `cls.load()` in Python
   are found by `callers Store::load`; before they were found only by the bare name.
+- `similar path:line` on a line that only closes a declaration, such as the `}`
+  of an impl, reads it as that declaration and finds its nearest places; before
+  it said there was no indexed code at that line.
 - A declaration's start line is its own keyword or name line in every language:
   an annotation, attribute or decorator above it is no longer its first line in
   Java, Kotlin, C#, PHP and TypeScript classes, as it already was in Python and

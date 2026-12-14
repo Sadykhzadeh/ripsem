@@ -262,6 +262,62 @@ fn similar_takes_a_place_with_a_column_as_compilers_and_grep_print_it() {
     assert_eq!(stdout(&by_column), stdout(&by_line));
 }
 
+/// A line that only closes a declaration is read as that declaration: its
+/// places are the nearest to the whole declaration, and none of them overlaps
+/// it in the file the line is in.
+#[cfg(feature = "treesitter")]
+#[test]
+fn similar_of_a_closing_brace_is_its_innermost_declaration_and_leaves_it_out() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "pub struct Session {\n    token: String,\n}\n\nimpl Session {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.token = token.to_string();\n        token.len() > 8\n    }\n\n    pub fn expired(&self) -> bool {\n        self.token.is_empty()\n    }\n}\n",
+    );
+    dir.write(
+        "src/cache.rs",
+        "pub struct Cache {\n    items: Vec<String>,\n}\n\nimpl Cache {\n    pub fn renew(&mut self, token: &str) -> bool {\n        self.items.push(token.to_string());\n        token.len() > 8\n    }\n}\n",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let closing = ripsem(&dir.path, &["similar", "src/auth.rs:14", "--json"]);
+    assert!(closing.status.success(), "{}", stderr(&closing));
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&stdout(&closing)).unwrap();
+    assert!(!rows.is_empty(), "{}", stdout(&closing));
+    assert!(rows.iter().any(|r| r["path"] == "src/cache.rs"), "{rows:?}");
+    for row in rows.iter().filter(|r| r["path"] == "src/auth.rs") {
+        let (start, end) = (row["start_line"].as_u64(), row["end_line"].as_u64());
+        assert!(
+            end.unwrap() < 5 || start.unwrap() > 14,
+            "a place of the impl itself: {row}"
+        );
+    }
+}
+
+#[cfg(all(feature = "treesitter", windows))]
+#[test]
+fn similar_takes_a_windows_path_with_backslashes_as_the_forward_one() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "pub struct Session {\n    token: String,\n}\n\nimpl Session {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.token = token.to_string();\n        token.len() > 8\n    }\n}\n",
+    );
+    dir.write(
+        "src/cache.rs",
+        "pub struct Cache {\n    items: Vec<String>,\n}\n\nimpl Cache {\n    pub fn renew(&mut self, token: &str) -> bool {\n        self.items.push(token.to_string());\n        token.len() > 8\n    }\n}\n",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let forward = ripsem(&dir.path, &["similar", "src/auth.rs:7"]);
+    assert!(forward.status.success(), "{}", stderr(&forward));
+    let backward = ripsem(&dir.path, &["similar", "src\\auth.rs:7"]);
+    assert!(backward.status.success(), "{}", stderr(&backward));
+    assert_eq!(stdout(&backward), stdout(&forward));
+}
+
 #[cfg(feature = "treesitter")]
 #[test]
 fn outline_lists_the_declarations_of_a_file_in_order() {

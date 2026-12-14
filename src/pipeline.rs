@@ -1401,7 +1401,13 @@ impl Searcher {
                 crate::cli::plural(total, "line")
             );
         }
-        let (from, to) = target.lines.unwrap_or((1, total.max(1)));
+        let (from, to) = match target.lines {
+            Some((line, last)) if line == last => {
+                innermost_span(&self.index, &own, line).unwrap_or((line, last))
+            }
+            Some(lines) => lines,
+            None => (1, total.max(1)),
+        };
         let covered = |r: &Record| r.start_line <= to && r.end_line >= from;
         let source: Vec<usize> = own
             .into_iter()
@@ -1973,6 +1979,17 @@ pub fn callers_page(
 pub struct Target {
     pub path: String,
     pub lines: Option<(usize, usize)>,
+}
+
+/// The lines of the innermost declaration among `own` that holds `line`. A line
+/// that only closes a declaration, such as the `}` of an impl, has no chunk of
+/// its own, and is read as the declaration it closes.
+fn innermost_span(index: &Index, own: &[usize], line: usize) -> Option<(usize, usize)> {
+    own.iter()
+        .flat_map(|&i| index.records[i].declarations.iter())
+        .filter(|d| d.start_line <= line && line <= d.end_line)
+        .min_by_key(|d| d.end_line - d.start_line)
+        .map(|d| (d.start_line, d.end_line))
 }
 
 /// The error for a path the index does not hold. A file can be left out for

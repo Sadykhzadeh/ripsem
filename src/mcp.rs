@@ -2094,6 +2094,47 @@ mod tests {
         );
     }
 
+    /// `find_similar` reads a `line` that only closes a declaration as that
+    /// declaration, as `similar path:line` does, and leaves its own places out.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_similar_of_a_closing_line_is_its_innermost_declaration() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "src/auth.rs",
+            "pub struct Session {\n    token: String,\n}\n\nimpl Session {\n    pub fn refresh(&mut self, token: &str) -> bool {\n        self.token = token.to_string();\n        token.len() > 8\n    }\n\n    pub fn expired(&self) -> bool {\n        self.token.is_empty()\n    }\n}\n",
+        );
+        dir.write(
+            "src/cache.rs",
+            "pub struct Cache {\n    items: Vec<String>,\n}\n\nimpl Cache {\n    pub fn renew(&mut self, token: &str) -> bool {\n        self.items.push(token.to_string());\n        token.len() > 8\n    }\n}\n",
+        );
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let resp = call_tool(
+            &config,
+            "find_similar",
+            json!({ "path": "src/auth.rs", "line": 14 }),
+        );
+        assert_eq!(resp["result"]["isError"], false, "{resp}");
+        let hits = resp["result"]["structuredContent"]["hits"]
+            .as_array()
+            .unwrap();
+        assert!(hits.iter().any(|h| h["path"] == "src/cache.rs"), "{hits:?}");
+        for hit in hits.iter().filter(|h| h["path"] == "src/auth.rs") {
+            let (start, end) = (
+                hit["start_line"].as_u64().unwrap(),
+                hit["end_line"].as_u64().unwrap(),
+            );
+            assert!(end < 5 || start > 14, "a place of the impl itself: {hit}");
+        }
+    }
+
     /// The name an agent sent is echoed back in the answer, so a control
     /// character in it is escaped as the other tools escape their text.
     #[cfg(feature = "treesitter")]
