@@ -105,8 +105,10 @@
 - On Windows and macOS, `.gitignore`, `.git/info/exclude` and `.ripsemignore` patterns match names without regard to case, as git does there, so `BUILD/` excludes `build/`.
 - The MCP `search` and `find_similar` tools say that no place matched a `regex`
   among the best-ranked places, where they said only "No matches.".
-- The MCP `symbol` and `find_callers` tools say that the filters left a name out,
-  where they said it was not in the index.
+- The MCP `symbol` tool says that the filters left a name out, where it said it
+  was not in the index. The MCP `find_callers` tool says a name is declared in
+  the index when the filters leave its calls out, where it said no such name
+  existed.
 - `ripsem callers` says a name is declared in the index when `--in`, `--lang`,
   `-g` or `--since` leave its file out of the search, where it said no
   declaration of that name existed.
