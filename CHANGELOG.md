@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Inside a git repository, a nested repository or submodule is walked with its
+  own ignore rules only, as git does: a parent's `.gitignore` no longer hides
+  its files from the index.
 - A JavaScript private method such as `#secret()` is named `secret` in outline
   and symbol, and `this.#secret()` is a call of `secret` for `callers`; before,
   the `#` was part of the name, so `symbol secret` and `callers secret` found nothing.
