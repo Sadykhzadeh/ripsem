@@ -35,6 +35,8 @@
   and found by `symbol` under its key.
 - A Go constant declared inside a function is not outlined or found by `symbol`,
   as a local variable is not; before it was listed under the function.
+- `symbol` reads a dot as the `::` of a qualified name, so `Session.refresh`
+  finds `Session::refresh` in the CLI and over MCP.
 - A Rust `const` or `static` declared inside a function is not outlined or found
   by `symbol`, as a `let` is not; before it was listed under the function.
 - A Go variable at the top of a file is outlined and found by `symbol` as a

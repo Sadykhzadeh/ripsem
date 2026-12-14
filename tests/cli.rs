@@ -1662,6 +1662,43 @@ fn every_shell_gets_a_completion_script() {
     }
 }
 
+/// `symbol` reads a dot as the `::` of a qualified name, so `Session.refresh`
+/// finds `Session::refresh`, and a dotted namespace is still found as written.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_reads_a_dot_as_the_separator_of_a_qualified_name() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {\n    id: u32,\n}\n\nimpl Session {\n    fn refresh(&mut self) {}\n}\n",
+    );
+    dir.write(
+        "src/models.cs",
+        "namespace App.Models;\n\npublic class Person {}\n",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let dotted = ripsem(&dir.path, &["symbol", "Session.refresh"]);
+    assert!(dotted.status.success(), "{}", stderr(&dotted));
+    let colons = ripsem(&dir.path, &["symbol", "Session::refresh"]);
+    assert_eq!(stdout(&dotted), stdout(&colons));
+    assert!(
+        stdout(&dotted).contains("fn Session::refresh"),
+        "{}",
+        stdout(&dotted)
+    );
+
+    let namespace = ripsem(&dir.path, &["symbol", "App.Models"]);
+    assert!(namespace.status.success(), "{}", stderr(&namespace));
+    assert!(
+        stdout(&namespace).contains("mod App.Models"),
+        "{}",
+        stdout(&namespace)
+    );
+}
+
 /// `symbol` finds a name in every file of the index, by its whole qualified
 /// name or by its last part, and says where each declaration starts and ends.
 #[cfg(feature = "treesitter")]

@@ -2069,6 +2069,31 @@ mod tests {
         );
     }
 
+    /// A dot between the parts of a name finds the same declarations as `::`.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn symbol_reads_a_dot_as_the_separator_of_a_qualified_name() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "auth.rs",
+            "pub struct Session {\n    token: String,\n}\n\nimpl Session {\n    pub fn refresh(&mut self) {}\n}\n",
+        );
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let resp = call_tool(&config, "symbol", json!({ "name": "Session.refresh" }));
+        assert_eq!(resp["result"]["isError"], false, "{resp}");
+        assert_eq!(
+            resp["result"]["content"][0]["text"],
+            "auth.rs:6-6  fn Session::refresh"
+        );
+    }
+
     /// The name an agent sent is echoed back in the answer, so a control
     /// character in it is escaped as the other tools escape their text.
     #[cfg(feature = "treesitter")]

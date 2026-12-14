@@ -2131,6 +2131,13 @@ fn definitions_of(
     {
         anyhow::bail!(scope.nothing_matches());
     }
+    let dotted = (!name.contains("::") && name.contains('.')).then(|| name.replace('.', "::"));
+    let is_named = |symbol: &crate::symbol::Symbol| {
+        symbol.is_named(name)
+            || dotted
+                .as_deref()
+                .is_some_and(|dotted| symbol.is_named(dotted))
+    };
     let mut found: Vec<(String, Declaration)> = index
         .records
         .iter()
@@ -2139,7 +2146,7 @@ fn definitions_of(
             record
                 .declarations
                 .iter()
-                .filter(|d| d.symbol.is_named(name))
+                .filter(|d| is_named(&d.symbol))
                 .map(|d| (record.path.to_string(), d.clone()))
         })
         .collect();
