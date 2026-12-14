@@ -245,6 +245,17 @@ fn a_file_with_nothing_in_it_does_not_hide_a_change() {
     dir.write("a.rs", "alpha bravo charlie delta echo foxtrot");
     dir.write("blank.rs", "\n\n");
     dir.write("c.rs", "golf hotel india juliet kilo lima");
+    // Files written just before a walk are racy and are read again once they
+    // age past the margin, which re-saves the index; backdate them so the
+    // unchanged run is the one that is checked.
+    for name in ["a.rs", "blank.rs", "c.rs"] {
+        std::fs::File::options()
+            .write(true)
+            .open(dir.path.join(name))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+    }
     let config = config_for(&dir.path);
     pipeline::index_repo(&config, false).unwrap();
     stamp_index(&config.index_path());
