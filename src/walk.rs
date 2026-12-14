@@ -285,9 +285,12 @@ fn sort_by_path(files: &mut [(PathBuf, FileStat)]) {
 
 fn builder(config: &Config, patterns: bool) -> Result<WalkBuilder> {
     let mut builder = WalkBuilder::new(&config.root);
+    // Inside a repository the crate stops at a nested `.git`, so the parent's
+    // ignore rules do not reach its files, as in git.
+    let in_repo = config.root.ancestors().any(|dir| dir.join(".git").exists());
     builder
         .hidden(false)
-        .require_git(false)
+        .require_git(in_repo)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
@@ -714,6 +717,63 @@ mod tests {
         let folds = cfg!(any(windows, target_os = "macos"));
         assert_eq!(!collected.contains(&"secret.rs".to_string()), folds);
         assert_eq!(!collected.contains(&"out.rs".to_string()), folds);
+    }
+
+    /// Git applies a nested repository's own ignore rules to its files, not its
+    /// parent's, whether the nested repository holds a `.git` directory or a
+    /// `.git` file as a submodule does.
+    #[test]
+    fn a_parent_ignore_rule_does_not_reach_into_a_nested_repository() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        dir.write(".gitignore", "*.tmp\n");
+        dir.write("top.tmp", "t\n");
+        dir.write("nested/.git/HEAD", "ref: refs/heads/main\n");
+        dir.write("nested/.gitignore", "skip.rs\n");
+        dir.write("nested/keep.rs", "fn k() {}\n");
+        dir.write("nested/skip.rs", "fn s() {}\n");
+        dir.write("nested/scratch.tmp", "s\n");
+        dir.write("module/.git", "gitdir: ../.git/modules/module\n");
+        dir.write("module/notes.tmp", "n\n");
+
+        let collected = names(&collect(&config_at(dir.path())).unwrap());
+        assert!(collected.contains(&"keep.rs".to_string()));
+        assert!(collected.contains(&"scratch.tmp".to_string()));
+        assert!(collected.contains(&"notes.tmp".to_string()));
+        assert!(!collected.contains(&"top.tmp".to_string()));
+        assert!(!collected.contains(&"skip.rs".to_string()));
+    }
+
+    /// A change to a file that the nested repository keeps reaches the index,
+    /// as the walk would list it, and a change the parent's rule hides does not.
+    #[test]
+    fn a_change_in_a_nested_repository_reaches_the_index_past_the_parent_rule() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        dir.write(".gitignore", "*.tmp\n");
+        dir.write("nested/.git/HEAD", "ref: refs/heads/main\n");
+        dir.write("nested/scratch.tmp", "s\n");
+        dir.write("other.tmp", "o\n");
+        let config = config_at(dir.path());
+        assert!(reaches_any(
+            &config,
+            &[dir.path().join("nested/scratch.tmp")]
+        ));
+        assert!(!reaches_any(&config, &[dir.path().join("other.tmp")]));
+    }
+
+    /// Outside any repository the `.gitignore` in the tree still applies, as it
+    /// always has.
+    #[test]
+    fn outside_a_repository_the_gitignore_still_applies() {
+        let dir = TempDir::new();
+        dir.write(".gitignore", "*.tmp\n");
+        dir.write("keep.rs", "fn k() {}\n");
+        dir.write("top.tmp", "t\n");
+
+        let collected = names(&collect(&config_at(dir.path())).unwrap());
+        assert!(collected.contains(&"keep.rs".to_string()));
+        assert!(!collected.contains(&"top.tmp".to_string()));
     }
 
     #[test]
