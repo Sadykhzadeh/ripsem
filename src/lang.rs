@@ -221,6 +221,29 @@ fn script_type(element: &tree_sitter::Node, text: &str) -> Option<String> {
     None
 }
 
+/// Whether a `<script>` element has an attribute of this name, in any case.
+#[cfg(feature = "treesitter")]
+fn has_attribute(element: &tree_sitter::Node, text: &str, name: &str) -> bool {
+    let mut cursor = element.walk();
+    let Some(start_tag) = element
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "start_tag")
+    else {
+        return false;
+    };
+    let mut cursor = start_tag.walk();
+    start_tag
+        .named_children(&mut cursor)
+        .filter(|a| a.kind() == "attribute")
+        .any(|attribute| {
+            let mut inner = attribute.walk();
+            attribute
+                .named_children(&mut inner)
+                .next()
+                .is_some_and(|n| text[n.start_byte()..n.end_byte()].eq_ignore_ascii_case(name))
+        })
+}
+
 /// Whether a `<script>` of this type holds JavaScript: no type, an empty one,
 /// or a JavaScript MIME type. A template, JSON or any other type is not code.
 #[cfg(feature = "treesitter")]
@@ -262,10 +285,11 @@ pub fn page_scripts(text: &str) -> Vec<Script> {
         if node.kind() == "script_element" {
             let mut cursor = node.walk();
             let javascript = is_javascript_type(script_type(&node, text).as_deref());
+            let external = has_attribute(&node, text, "src");
             if let Some(body) = node
                 .named_children(&mut cursor)
                 .find(|c| c.kind() == "raw_text")
-                .filter(|_| javascript)
+                .filter(|_| javascript && !external)
             {
                 scripts.push(Script {
                     start: body.start_byte(),
