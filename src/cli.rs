@@ -1483,10 +1483,11 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         return Ok(());
     }
     if found.is_empty() {
-        eprintln!(
-            "no declaration named {} in the index",
-            printable(name.trim())
-        );
+        let kept = match scope.is_some() {
+            true => "in the files the filters keep",
+            false => "in the index",
+        };
+        eprintln!("no declaration named {} {kept}", printable(name.trim()));
     }
     for (path, d) in &found {
         out!(

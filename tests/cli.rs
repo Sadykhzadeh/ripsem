@@ -1600,6 +1600,27 @@ fn symbol_finds_a_name_in_every_file_of_the_index() {
     );
 }
 
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_no_declaration_note_names_the_filters_when_they_leave_it_out() {
+    let dir = repository_with_calls();
+    // `save` is declared in src/store.rs, which `--in web` leaves out.
+    let filtered = ripsem(&dir.path, &["symbol", "save", "--in", "web"]);
+    assert!(filtered.status.success(), "{}", stderr(&filtered));
+    assert_eq!(stdout(&filtered), "");
+    assert!(
+        stderr(&filtered).contains("no declaration named save in the files the filters keep"),
+        "{}",
+        stderr(&filtered)
+    );
+    let plain = ripsem(&dir.path, &["symbol", "missing"]);
+    assert!(
+        stderr(&plain).contains("no declaration named missing in the index"),
+        "{}",
+        stderr(&plain)
+    );
+}
+
 /// `symbol -q` prints nothing and says by its exit status whether a declaration
 /// was found, as `search -q` does for a hit, so a script can branch on it.
 #[cfg(feature = "treesitter")]

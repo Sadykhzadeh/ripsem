@@ -40,6 +40,9 @@
 - `ripsem callers` says a name is declared in the index when `--in`, `--lang`,
   `-g` or `--since` leave its file out of the search, where it said no
   declaration of that name existed.
+- `ripsem symbol` with `--in`, `--lang`, `-g` or `--since` says no declaration
+  is found "in the files the filters keep" rather than "in the index", which
+  it still was.
 
 ## 0.4.0 (2026-12-14)
 
