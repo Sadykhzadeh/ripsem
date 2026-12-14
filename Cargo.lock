@@ -1995,7 +1995,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "thiserror",
  "toml",
  "tracing",
  "tracing-subscriber",

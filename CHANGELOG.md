@@ -38,6 +38,9 @@
   are unchanged.
 - `ripsem callers` finds the calls made with C#'s null-conditional operator,
   such as `_log?.Info(x)` and `cache.Items?.Clear()`, which it missed before.
+- A snippet shown by `search`, `similar`, `callers` and the MCP tools that is cut
+  short now ends at the last whole word before the limit, with `…`, where it
+  could end in the middle of a word. The index is unchanged.
 - A C++ member defined outside its template class, as in `void Box<T>::put()`, is
   named `Box::put` as it is inside the class, so `symbol Box::put` finds it.
 - On Windows and macOS, `.gitignore`, `.git/info/exclude` and `.ripsemignore` patterns match names without regard to case, as git does there, so `BUILD/` excludes `build/`.
