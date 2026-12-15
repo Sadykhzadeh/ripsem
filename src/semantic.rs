@@ -375,7 +375,19 @@ impl Emitter<'_> {
         let splits = scope.is_none_or(Symbol::is_container);
         let mut group: Vec<Node> = Vec::new();
         let mut lines = 0usize;
+        // A file-scoped namespace, `namespace App.Models;`, names what follows it.
+        let mut running: Option<Symbol> = None;
         for (at, child) in children.iter().copied().enumerate() {
+            let scope = running.as_ref().or(scope);
+            if symbol::is_file_scoped_namespace(&child)
+                && let Some(namespace) = self.declared(&child, scope)
+            {
+                group.push(child);
+                self.flush(&mut group, &mut opening, scope, children.get(at + 1));
+                lines = 0;
+                running = Some(namespace);
+                continue;
+            }
             let child_lines = node_lines(&child, self.text);
             if splits && let Some(unit) = self.unit(child, scope) {
                 let carves = self.carves(&unit);

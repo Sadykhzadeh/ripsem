@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 52;
+const REVISION: u32 = 53;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -136,7 +136,7 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
         return chunks;
     }
     #[cfg(feature = "treesitter")]
-    if let Some(spec) = crate::lang::detect(path)
+    if let Some(spec) = crate::lang::detect_text(path, text)
         && let Some(chunks) =
             crate::semantic::chunk(text, &spec, config.max_chunk_lines, config.chunk_overlap)
         && !chunks.is_empty()
@@ -330,7 +330,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (52, expected),
+            (53, expected),
             "{seen}"
         );
     }
@@ -714,6 +714,47 @@ mod cutting {
                 "class Billing::Invoice",
                 "fn Billing::Invoice::pay",
                 "mod Billing::Util"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cpp_header_named_dot_h_is_read_as_cpp_and_a_c_one_as_c() {
+        let cpp = "#pragma once\nnamespace ui {\nclass Widget {\n public:\n  void draw();\n};\n}\n";
+        let labels = |file: &str, src: &str| -> Vec<String> {
+            let config = Config::default();
+            chunk_source(Path::new(file), src, &config)
+                .iter()
+                .flat_map(|c| c.declarations.iter().map(|d| d.symbol.label()))
+                .collect()
+        };
+        assert!(labels("w.h", cpp).contains(&"fn ui::Widget::draw".to_string()));
+        let c = "#include <stdio.h>\n// class Foo { ... } is C++\nint add(int a, int b);\nstruct node *make(void);\n";
+        let mut found = labels("a.h", c);
+        found.sort();
+        found.dedup();
+        assert_eq!(found, ["fn add", "fn make"]);
+    }
+
+    #[test]
+    fn a_file_scoped_namespace_names_what_follows_it() {
+        let cs = "using System;\n\nnamespace App.Models;\n\npublic class Store\n{\n    public void Load() {}\n}\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            [
+                "mod App.Models",
+                "class App.Models::Store",
+                "fn App.Models::Store::Load"
+            ]
+        );
+        let php = "<?php\nnamespace App\\Models;\n\nclass User {\n    public function save() {}\n}\n\nfunction helper() {}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "mod App\\Models",
+                "class App\\Models::User",
+                "fn App\\Models::User::save",
+                "fn App\\Models::helper"
             ]
         );
     }

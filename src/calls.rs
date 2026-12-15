@@ -127,9 +127,22 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             Some(declared) if declared.is_container() && declared.kind != "mod" => inner.clone(),
             _ => owner,
         };
+        // A file-scoped namespace, `namespace App;`, names what follows it.
+        let mut running: Option<Rc<Symbol>> = None;
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            pending.push((child, Some(node), inner.clone(), within_type.clone()));
+            pending.push((
+                child,
+                Some(node),
+                running.clone().or_else(|| inner.clone()),
+                within_type.clone(),
+            ));
+            if symbol::is_file_scoped_namespace(&child)
+                && let Some((kind, (start, end))) = symbol::raw_declaration(&child)
+            {
+                let outer = running.as_deref().or(inner.as_deref());
+                running = Some(Rc::new(symbol::named(kind, &text[start..end], outer)));
+            }
         }
     }
     sites.sort_by_key(|site| (site.line, site.column));
@@ -539,6 +552,23 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
         };
         return chain_within(&named, text, depth + 1);
     }
+    // Python and Kotlin write no `new`: a call of a capitalised name, `Store(1)`,
+    // builds a `Store`, so a call on it is a call on `Store`.
+    let constructor = match node.kind() {
+        "call" => node.child_by_field_name("function"),
+        "call_expression" if node.child_by_field_name("function").is_none() => node.named_child(0),
+        _ => None,
+    };
+    if let Some(class) = constructor
+        && let Some(segments) = chain_within(&class, text, depth + 1)
+        && segments
+            .last()
+            .and_then(|last| last.chars().next())
+            .is_some_and(char::is_uppercase)
+        && !matches!(node.kind(), "call" if node.child_by_field_name("method").is_some())
+    {
+        return Some(segments);
+    }
     if let Some((name, mut segments)) = nested_path(&node, text) {
         segments.push(name_text(&name, text));
         return Some(segments);
@@ -585,7 +615,8 @@ fn is_name(node: &Node) -> bool {
     let leaf = kind.ends_with("identifier") && !scoped;
     leaf || matches!(
         kind,
-        "self"
+        "operator_name"
+            | "self"
             | "this"
             | "super"
             | "base"
@@ -853,7 +884,7 @@ mod tests {
                 "super 9:16 in fn Store::get",
                 "get 9:24 in fn Store::get",
                 "Row 9:36 in fn Store::get",
-                "load 9:45 in fn Store::get",
+                "Row::load 9:45 in fn Store::get",
                 "self::db::conn 9:58 in fn Store::get",
             ]
         );
@@ -1228,6 +1259,41 @@ mod tests {
     }
 
     #[test]
+    fn a_call_on_a_capitalised_call_is_a_call_on_that_class_in_python_and_kotlin() {
+        let py = "def f():\n    Store(1).load(2)\n    make(1).load(2)\n    mod.Store().load(3)\n";
+        assert_eq!(
+            sites("a.py", py),
+            [
+                "Store 2:5 in fn f",
+                "Store::load 2:14 in fn f",
+                "make 3:5 in fn f",
+                "load 3:13 in fn f",
+                "mod::Store 4:9 in fn f",
+                "mod::Store::load 4:17 in fn f"
+            ]
+        );
+        let kt = "fun f() {\n    Store(1).load(2)\n    make(1).load(2)\n}\n";
+        assert_eq!(
+            sites("a.kt", kt),
+            [
+                "Store 2:5 in fn f",
+                "Store::load 2:14 in fn f",
+                "make 3:5 in fn f",
+                "load 3:13 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_after_a_file_scoped_namespace_sits_in_a_declaration_it_names() {
+        let cs = "namespace App.Models;\n\nclass Store {\n    void Load() { Read(); }\n}\n";
+        assert_eq!(
+            sites("a.cs", cs),
+            ["Read 4:19 in fn App.Models::Store::Load"]
+        );
+    }
+
+    #[test]
     fn c_calls_through_a_pointer_and_c_plus_plus_qualified_templates() {
         let c = "#include <stdio.h>\n\nstatic int add(int a, int b) {\n\
                  \x20   // sum(a) in a comment\n\
@@ -1491,17 +1557,17 @@ mod tests {
         assert_eq!(
             sites("Store.php", src),
             [
-                "file_get_contents 9:17 in fn Store::load",
-                "Parser 11:21 in fn Store::load",
-                "Parser::parse 11:37 in fn Store::load",
-                "this::cache::get 11:57 in fn Store::load",
-                "Store::wrap 11:77 in fn Store::load",
-                "trim 11:82 in fn Store::load",
-                "App::Store 17:19 in fn boot",
-                "s::load 18:10 in fn boot",
-                "App::Util::run 19:16 in fn boot",
-                "deep 27:9 in fn outer::inner",
-                "shallow 29:5 in fn outer",
+                "file_get_contents 9:17 in fn App::Store::load",
+                "Parser 11:21 in fn App::Store::load",
+                "Parser::parse 11:37 in fn App::Store::load",
+                "this::cache::get 11:57 in fn App::Store::load",
+                "App::Store::wrap 11:77 in fn App::Store::load",
+                "trim 11:82 in fn App::Store::load",
+                "App::Store 17:19 in fn App::boot",
+                "s::load 18:10 in fn App::boot",
+                "App::Util::run 19:16 in fn App::boot",
+                "deep 27:9 in fn App::outer::inner",
+                "shallow 29:5 in fn App::outer",
             ]
         );
     }
@@ -1531,7 +1597,7 @@ mod tests {
             [
                 "readText 6:20 in fn Store::load",
                 "Parser 8:16 in fn Store::load",
-                "parse 8:29 in fn Store::load",
+                "Parser::parse 8:29 in fn Store::load",
                 "this::cache::get 8:46 in fn Store::load",
                 "wrap 8:59 in fn Store::load",
                 "trim 8:64 in fn Store::load",

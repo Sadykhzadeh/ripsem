@@ -65,17 +65,17 @@ const LANGS: &[Lang] = &[
     Lang {
         name: "ruby",
         aliases: &["rb"],
-        exts: &["rb", "rake", "gemspec"],
+        exts: &["rb", "rake", "gemspec", "ru", "rbw"],
     },
     Lang {
         name: "csharp",
         aliases: &["c#", "cs"],
-        exts: &["cs"],
+        exts: &["cs", "csx"],
     },
     Lang {
         name: "php",
         aliases: &[],
-        exts: &["php"],
+        exts: &["php", "phtml"],
     },
     Lang {
         name: "scala",
@@ -149,10 +149,35 @@ pub fn extensions(value: &str) -> Vec<String> {
     }
 }
 
+/// Files that name their language by their whole name, as Ruby's build files do.
+const NAMED_FILES: &[(&str, &str)] = &[
+    ("rakefile", "ruby"),
+    ("gemfile", "ruby"),
+    ("guardfile", "ruby"),
+    ("vagrantfile", "ruby"),
+    ("podfile", "ruby"),
+];
+
 #[cfg(feature = "treesitter")]
 pub fn detect(path: &Path) -> Option<LangSpec> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let lang = LANGS.iter().find(|l| l.exts.contains(&ext.as_str()))?;
+    let named = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .and_then(|n| {
+            NAMED_FILES
+                .iter()
+                .find(|(file, _)| *file == n)
+                .map(|&(_, lang)| lang)
+        });
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let lang = LANGS
+        .iter()
+        .find(|l| named == Some(l.name) || l.exts.contains(&ext.as_str()))?;
     let language: Language = match lang.name {
         "rust" => tree_sitter_rust::LANGUAGE.into(),
         "python" => tree_sitter_python::LANGUAGE.into(),
@@ -177,6 +202,55 @@ pub fn detect(path: &Path) -> Option<LangSpec> {
     Some(LangSpec {
         name: lang.name,
         language,
+    })
+}
+
+/// [`detect`] for a file whose text is at hand: a `.h` header that is written in
+/// C++ is read with the C++ grammar, as the C one gives a class or a namespace
+/// no meaning.
+#[cfg(feature = "treesitter")]
+pub fn detect_text(path: &Path, text: &str) -> Option<LangSpec> {
+    let is_header = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("h"));
+    if is_header && looks_like_cpp(text) {
+        return detect(Path::new("x.hpp"));
+    }
+    detect(path)
+}
+
+/// Whether a header uses what only C++ has: a `class`, `namespace` or `template`
+/// opening a line, an access label, or a `::` path, outside comments and
+/// preprocessor lines.
+#[cfg(feature = "treesitter")]
+fn looks_like_cpp(text: &str) -> bool {
+    let mut in_block = false;
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        if in_block {
+            in_block = !line.contains("*/");
+            return false;
+        }
+        if line.starts_with("/*") {
+            in_block = !line.contains("*/");
+            return false;
+        }
+        if line.starts_with("//") || line.starts_with('#') || line.starts_with('*') {
+            return false;
+        }
+        const OPENERS: [&str; 9] = [
+            "class ",
+            "namespace ",
+            "template<",
+            "template <",
+            "using namespace ",
+            "public:",
+            "private:",
+            "protected:",
+            "extern \"C++\"",
+        ];
+        OPENERS.iter().any(|o| line.starts_with(o)) || line.contains("::")
     })
 }
 
@@ -318,7 +392,7 @@ mod tests {
         assert_eq!(extensions("ts"), ["ts", "mts", "cts"]);
         assert_eq!(extensions("tsx"), ["tsx"]);
         assert_eq!(extensions("c++"), extensions("cpp"));
-        assert_eq!(extensions("c#"), ["cs"]);
+        assert_eq!(extensions("c#"), ["cs", "csx"]);
         assert_eq!(extensions("shell"), ["sh", "bash", "zsh"]);
         assert_eq!(extensions("kt"), ["kt", "kts"]);
         assert_eq!(extensions("md"), ["md", "markdown", "mdx"]);
@@ -329,7 +403,7 @@ mod tests {
     #[test]
     fn a_name_is_read_without_regard_to_case() {
         assert_eq!(extensions("Rust"), ["rs"]);
-        assert_eq!(extensions(" CSharp "), ["cs"]);
+        assert_eq!(extensions(" CSharp "), ["cs", "csx"]);
         assert_eq!(extensions("TOML"), ["toml"]);
     }
 
@@ -371,6 +445,25 @@ mod tests {
         listed.sort_unstable();
         named.sort_unstable();
         assert_eq!(listed, named);
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn ruby_build_files_and_a_few_more_extensions_name_their_language() {
+        for (file, lang) in [
+            ("Rakefile", "ruby"),
+            ("sub/Gemfile", "ruby"),
+            ("config.ru", "ruby"),
+            ("view.phtml", "php"),
+            ("script.csx", "csharp"),
+        ] {
+            assert_eq!(
+                detect(Path::new(file)).map(|s| s.name),
+                Some(lang),
+                "{file}"
+            );
+        }
+        assert!(detect(Path::new("Makefile")).is_none());
     }
 
     #[cfg(feature = "treesitter")]

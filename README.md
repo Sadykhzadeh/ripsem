@@ -266,7 +266,9 @@ more results below this; pass --offset 2 to see them
   `java`, `c`, `cpp` (`c++`), `ruby` (`rb`), `csharp` (`cs`, `c#`), `php`,
   `scala`, `kotlin` (`kt`), `bash` (`sh`, `shell`), `json`, `css`, `html`,
   `markdown` (`md`) and `yaml` (`yml`). Any other value is an extension:
-  `--lang toml` finds `.toml` files.
+  `--lang toml` finds `.toml` files. A `.h` header is read as C++ when it has a
+  `class`, `namespace` or `template` line, an access label or a `::` path, and as C
+  otherwise; `--lang` still names it by its extension, `c`.
 - `-g, --glob <GLOB>` keeps only hits whose path matches, as ripgrep's `-g`
   does, and a leading `!` leaves matching paths out: `-g '*.rs' -g
   '!*_test.rs'`. A directory counts for the files inside it, so
@@ -399,6 +401,7 @@ commands called `sh`, not every script that ends in `.sh`, as `callers run.sh`
 lists the scripts called `run.sh`.
 
 A Ruby method that ends in `?` or `!` is asked for with it, quoted for the shell: `ripsem callers 'valid?'`.
+A C++ operator function is asked for by its symbol, `ripsem callers 'V::operator+'`, and is found where it is called by that name, `V::operator+(a, b)`; an operator used as `a + b` is not a call here.
 
 A lookup that finds no call says why. A name the index declares but nothing
 calls points to `ripsem symbol` for its declarations; a name with no

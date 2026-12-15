@@ -74,6 +74,7 @@ pub fn headings(text: &str) -> Vec<Declaration> {
     heads
         .iter()
         .enumerate()
+        .filter(|(_, (_, _, name))| !name.is_empty())
         .map(|(i, (start, level, name))| {
             let end = heads[i + 1..]
                 .iter()
@@ -498,6 +499,16 @@ mod tests {
         let text = "+++\n# site settings\ntitle = \"x\"\n+++\n# Real\nbody\n";
         let names: Vec<String> = headings(text).into_iter().map(|d| d.symbol.name).collect();
         assert_eq!(names, ["Real"]);
+    }
+
+    #[test]
+    fn an_empty_heading_is_not_listed_but_still_ends_the_section_above() {
+        let text = "# A\ntext\n#\nmore\n## B\nbody\n";
+        let found: Vec<(String, usize, usize)> = headings(text)
+            .into_iter()
+            .map(|d| (d.symbol.name, d.start_line, d.end_line))
+            .collect();
+        assert_eq!(found, [("A".to_string(), 1, 2), ("B".to_string(), 5, 6)]);
     }
 
     #[test]

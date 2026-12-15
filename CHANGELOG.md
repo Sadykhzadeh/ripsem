@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- The chunking revision moves from 52 to 53, so the next `ripsem index` cuts every file
+  again and a C++ `.h` header, a file with a file-scoped namespace, and a `.ru`, `.rbw`,
+  `.phtml`, `.csx`, `Rakefile` or `Gemfile` file are read as the entries above describe,
+  in an index built before this change.
+- `outline`, `symbol` and `callers` name what follows a file-scoped namespace, C#
+  `namespace App.Models;` and PHP `namespace App\Models;`, under it, as they name what sits in a
+  namespace block: `class App.Models::Store`; before, those declarations had no namespace.
+- `ripsem callers` reads a Python or Kotlin call on a capitalised call, `Store(1).load(2)`
+  or `mod.Store().load()`, as a call on `Store`, as `new Store().load()` is read in Java,
+  so `callers Store::load` finds it; a lower-case call, `make(1).load()`, is still not
+  narrowed to any type.
+- `ripsem callers` and `find_callers` take a C++ operator function by its symbol, such as
+  `operator+` or `V::operator==`, and find it where it is called by that name; before, they
+  refused it as not a function name, though `symbol` lists such functions.
+- `outline` no longer lists an empty Markdown heading, a lone `#`, as a line with a blank
+  name; it still ends the section above it.
+- `.ru`, `.rbw`, `.phtml` and `.csx` files are read as Ruby, PHP and C#, and so are the
+  Ruby build files `Rakefile`, `Gemfile`, `Guardfile`, `Vagrantfile` and `Podfile`, which
+  have no extension; before, they were chunked as plain text with no declarations or
+  calls. `--lang ruby` selects the named files by extension only, so it misses them.
+- A `.h` header written in C++ (a `class`, `namespace` or `template` line, an access label
+  or a `::` path outside comments) is read with the C++ grammar by `outline`, `symbol`,
+  `callers` and the chunking; before, every `.h` was read as C, so a class was listed as a
+  function and its methods were missing. `--lang c` still selects it.
 - The chunking revision moves from 51 to 52, so the next `ripsem index` cuts every
   file again and a C or C++ prototype that returns a pointer or reference, a Ruby
   class named by a scope, and a Markdown file with an HTML comment or `+++` front
