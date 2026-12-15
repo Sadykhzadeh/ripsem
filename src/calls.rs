@@ -506,6 +506,15 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     if let Some(class) = built {
         return chain_within(&class, text, depth + 1);
     }
+    // Ruby's `Widget.new(args)` builds a `Widget`, as `new Widget()` does elsewhere.
+    if node.kind() == "call" {
+        let method = node.child_by_field_name("method");
+        if let (Some(method), Some(class)) = (method, node.child_by_field_name("receiver"))
+            && &text[method.start_byte()..method.end_byte()] == "new"
+        {
+            return chain_within(&class, text, depth + 1);
+        }
+    }
     if let Some((name, mut segments)) = nested_path(&node, text) {
         segments.push(name_text(&name, text));
         return Some(segments);
@@ -1106,7 +1115,7 @@ mod tests {
                 "Billing::Invoice::send_all 2:20 in fn f",
                 "A::B::C::run 3:11 in fn f",
                 "Billing::Invoice 4:12 in fn f",
-                "Billing::Invoice::new::pay 4:24 in fn f"
+                "Billing::Invoice::pay 4:24 in fn f"
             ]
         );
     }
@@ -1120,6 +1129,23 @@ mod tests {
                 "http::Server 4:13 in fn f",
                 "http::Client 5:12 in fn f",
                 "Box 6:7 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn ruby_call_on_a_new_object_is_a_call_of_its_class() {
+        let src =
+            "def f\n  Widget.new.run\n  Widget.new(1).run\n  Shop::Widget.new(2).run(3)\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Widget 2:3 in fn f",
+                "Widget::run 2:14 in fn f",
+                "Widget 3:3 in fn f",
+                "Widget::run 3:17 in fn f",
+                "Shop::Widget 4:9 in fn f",
+                "Shop::Widget::run 4:23 in fn f"
             ]
         );
     }

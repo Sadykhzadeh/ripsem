@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a Ruby call on a new object, `Widget.new(1).run`, as a call
+  on `Widget`, as `new Widget().run` is read in Java, so `callers Widget::run` finds
+  it; before, the call had no qualifier when `new` took arguments and the qualifier
+  `Widget::new` when it did not.
 - `outline` and `symbol` name a Ruby class or module written with a scope, such as
   `class Billing::Invoice`, by its whole name, so its methods are `Billing::Invoice::pay`;
   before, the class was listed as `Billing` and its methods as `Billing::pay`.
