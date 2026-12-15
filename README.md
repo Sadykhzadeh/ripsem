@@ -406,8 +406,10 @@ prints `[]`.
 The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
-matches. Names are not resolved, so `self.load()` and `Self::load()` do not
-match `Index::load`, and a receiver that is a call, as in `a.b().load()`, is
+matches. A call through the type it sits in is read as a call of that type, so
+`Self::load()` in Rust, `cls.load()` in Python and `self::load()` or `static::load()` in PHP
+match `Index::load` inside `Index`. Other names are not resolved, so `self.load()` and
+`this.load()` do not match it, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type, and neither is a receiver chain of more than 256 links. Find those by the name alone, or with grep.
 
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
