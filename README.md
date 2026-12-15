@@ -839,7 +839,9 @@ it. Set `RIPSEM_HASH_ALL=1` for a run (`RIPSEM_HASH_ALL=1 ripsem status` shows
 what is out of date) or run `ripsem index --force` to read every file.
 `ripsem status --verify` reads the indexed files and lists the ones whose
 content differs from the index, the same-size rewrites included; a file that is
-gone is listed too.
+gone is listed too. The check before a hit applies to `search` only: `symbol`
+reads the stored index without it, so after such a rewrite it can still name a
+declaration that the file no longer has until `ripsem index --force` runs.
 
 **Search says the index was built with another model.** The config names a
 different model or backend than the index. `ripsem index` rebuilds it for the
