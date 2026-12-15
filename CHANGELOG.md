@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` keeps the namespace of a Ruby call on a namespaced constant:
+  `Billing::Invoice.send_all` is found by `callers Invoice::send_all`; before, the
+  call had no qualifier, so a qualified query missed it.
+
 - `ripsem callers` reads a construction through a qualified type name as a call of
   the type: Java `new Outer.Inner()` and `new pkg.Outer<T>()`, C# `new ns.Outer()`,
   Scala `new pkg.Outer.Inner()` and Rust `a::b::Config { .. }`, with the names

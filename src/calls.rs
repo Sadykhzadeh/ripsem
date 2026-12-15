@@ -582,7 +582,7 @@ fn is_private_name(node: &Node) -> bool {
 /// field names. A kind can appear with different fields in different grammars
 /// (C's `field_expression` names its receiver `argument`, Rust's `value`).
 fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
-    const MEMBERS: [(&str, &str, &str); 12] = [
+    const MEMBERS: [(&str, &str, &str); 13] = [
         ("nullsafe_member_access_expression", "object", "name"),
         ("scoped_identifier", "path", "name"),
         ("field_expression", "value", "field"),
@@ -594,6 +594,7 @@ fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
         ("member_access_expression", "expression", "name"),
         ("member_access_expression", "object", "name"),
         ("qualified_identifier", "scope", "name"),
+        ("scope_resolution", "scope", "name"),
         ("call", "receiver", "method"),
     ];
     // A Ruby call with arguments is a call made, not a property to read a
@@ -1093,6 +1094,20 @@ mod tests {
         );
         let rust = "fn f() {\n    a::b::Config { x: 1 };\n}\n";
         assert_eq!(sites("a.rs", rust), ["a::b::Config 2:11 in fn f"]);
+    }
+
+    #[test]
+    fn ruby_calls_on_a_namespaced_constant_keep_the_namespace() {
+        let src = "def f\n  Billing::Invoice.send_all\n  A::B::C.run(1)\n  Billing::Invoice.new.pay\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Billing::Invoice::send_all 2:20 in fn f",
+                "A::B::C::run 3:11 in fn f",
+                "Billing::Invoice 4:12 in fn f",
+                "Billing::Invoice::new::pay 4:24 in fn f"
+            ]
+        );
     }
 
     #[test]
