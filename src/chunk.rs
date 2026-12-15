@@ -777,6 +777,15 @@ mod cutting {
     }
 
     #[test]
+    fn a_ruby_class_named_from_the_top_level_leaves_out_the_leading_colons() {
+        let src = "module ::Top\n  def helper\n  end\nend\n\nclass ::Billing::Invoice\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", src),
+            ["mod Top", "fn Top::helper", "class Billing::Invoice"]
+        );
+    }
+
+    #[test]
     fn a_c_function_pointer_field_is_a_field_not_a_function() {
         let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
         assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);

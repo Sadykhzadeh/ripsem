@@ -94,6 +94,8 @@
 - `outline` and `symbol` name a Ruby class or module written with a scope, such as
   `class Billing::Invoice`, by its whole name, so its methods are `Billing::Invoice::pay`;
   before, the class was listed as `Billing` and its methods as `Billing::pay`.
+  A class written from the top level, `class ::Top` or `class ::A::B`, is named `Top` or `A::B`,
+  without the leading colons.
 - `outline` and `symbol` list a C or C++ prototype whose return type is a pointer
   or a reference, such as `char *dupstr(const char *s);` in a header or `K& self();`
   in a class, as they list `int plain(int a);`; before, only a prototype with a plain

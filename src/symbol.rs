@@ -700,6 +700,19 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
         if node.kind() == "computed_property_name" {
             continue;
         }
+        // Ruby's `class ::Top` is the scope resolution of nothing and `Top`, and names `Top`, as
+        // `class ::A::B` names `A::B`.
+        if node.kind() == "scope_resolution" {
+            let mut first = node;
+            while let Some(scope) = first.child_by_field_name("scope") {
+                first = scope;
+            }
+            if first.kind() == "scope_resolution"
+                && let Some(name) = first.child_by_field_name("name")
+            {
+                return Some((name.start_byte(), node.end_byte()));
+            }
+        }
         if is_name_leaf(node.kind()) || is_qualified_name(node.kind()) {
             // The `#` of a JavaScript private name is not part of the name.
             let hash = usize::from(node.kind() == "private_property_identifier");
