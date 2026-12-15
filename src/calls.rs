@@ -577,7 +577,9 @@ fn is_name(node: &Node) -> bool {
 
 fn name_text(node: &Node, text: &str) -> String {
     text[node.start_byte()..node.end_byte()]
-        .trim_start_matches(|c: char| c == '$' || (c == '#' && is_private_name(node)))
+        .trim_start_matches(|c: char| {
+            (c == '$' && node.kind() == "variable_name") || (c == '#' && is_private_name(node))
+        })
         .to_string()
 }
 
@@ -1146,6 +1148,19 @@ mod tests {
                 "Widget::run 3:17 in fn f",
                 "Shop::Widget 4:9 in fn f",
                 "Shop::Widget::run 4:23 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_javascript_name_may_start_with_a_dollar_sign() {
+        let src = "function f() {\n  $('x');\n  $el.on('a');\n  $scope.$watch(g);\n}\n";
+        assert_eq!(
+            sites("a.js", src),
+            [
+                "$ 2:3 in fn f",
+                "$el::on 3:7 in fn f",
+                "$scope::$watch 4:10 in fn f"
             ]
         );
     }

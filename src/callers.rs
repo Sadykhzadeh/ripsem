@@ -41,7 +41,7 @@ impl Query {
                 && !s.starts_with('-')
                 && !s.ends_with('-')
                 && s.chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '$'))
         });
         if !well_formed {
             bail!("'{raw}' is not a function name; give a name such as load or Index::load");
@@ -203,6 +203,27 @@ mod tests {
         }
         for raw in ["!valid", "?x", "a?b", "a!!", "Index?::load"] {
             assert!(Query::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_javascript_name_with_a_dollar_sign_can_be_asked_for() {
+        let spec = crate::lang::detect(Path::new("a.js")).unwrap();
+        let src = "function f() {\n  $('x');\n  $scope.$watch(g);\n  other();\n}\n";
+        let sites = calls::call_sites(src, &spec);
+        for (raw, lines) in [
+            ("$", vec![2]),
+            ("$watch", vec![3]),
+            ("$scope.$watch", vec![3]),
+        ] {
+            let q = Query::parse(raw).unwrap();
+            let found: Vec<usize> = sites
+                .iter()
+                .filter(|s| q.matches(s))
+                .map(|s| s.line)
+                .collect();
+            assert_eq!(found, lines, "{raw}");
         }
     }
 

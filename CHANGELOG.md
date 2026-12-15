@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a JavaScript name that starts with a dollar sign as it is
+  written: `$('x')` is a call of `$`, `$scope.$watch(f)` of `$watch` on `$scope`, and
+  `callers '$watch'` is accepted; before, the sign was dropped, so `$(...)` was a call
+  of nothing and `$watch` was found as `watch`, and the query was refused.
 - `ripsem callers` and the `find_callers` tool take a Ruby method name that ends in
   `?` or `!`, such as `valid?` or `save!`; before, they refused it as not a function name,
   though `symbol` listed such a method.
