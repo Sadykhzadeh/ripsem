@@ -408,7 +408,7 @@ both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
 matches. Names are not resolved, so `self.load()` and `Self::load()` do not
 match `Index::load`, and a receiver that is a call, as in `a.b().load()`, is
-not narrowed to any type. Find those by the name alone, or with grep.
+not narrowed to any type, and neither is a receiver chain of more than 256 links. Find those by the name alone, or with grep.
 
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
