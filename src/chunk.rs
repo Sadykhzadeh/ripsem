@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 51;
+const REVISION: u32 = 52;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -330,7 +330,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (51, expected),
+            (52, expected),
             "{seen}"
         );
     }
@@ -688,6 +688,34 @@ mod cutting {
     fn a_c_function_returning_a_function_pointer_is_still_a_function() {
         let c = "int (*make(int x))(int);\n\nint (*pick(int x))(int) {\n    return 0;\n}\n";
         assert_eq!(declared_labels("a.c", c), ["fn make", "fn pick"]);
+    }
+
+    #[test]
+    fn a_c_or_cpp_prototype_returning_a_pointer_or_reference_is_a_function() {
+        let c = "int plain(int a);\nchar *dupstr(const char *s);\nstruct node **roots(void);\n";
+        assert_eq!(
+            declared_labels("a.h", c),
+            ["fn plain", "fn dupstr", "fn roots"]
+        );
+        let cpp =
+            "class K {\n public:\n  K& self();\n  const int* ptr() const;\n  int plain();\n};\n";
+        assert_eq!(
+            declared_labels("a.hpp", cpp),
+            ["class K", "fn K::self", "fn K::ptr", "fn K::plain"]
+        );
+    }
+
+    #[test]
+    fn a_ruby_class_named_by_a_scope_keeps_the_whole_name() {
+        let src = "class Billing::Invoice\n  def pay\n  end\nend\n\nmodule Billing::Util\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", src),
+            [
+                "class Billing::Invoice",
+                "fn Billing::Invoice::pay",
+                "mod Billing::Util"
+            ]
+        );
     }
 
     #[test]

@@ -94,7 +94,14 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
         kinds.resize(close + 1, Kind::Front);
     }
     let mut fence: Option<(char, usize)> = None;
+    // Inside an HTML comment block, which runs to the line that holds `-->`.
+    let mut comment = false;
     for line in &lines[kinds.len()..] {
+        if comment {
+            comment = !line.contains("-->");
+            kinds.push(Kind::Other);
+            continue;
+        }
         kinds.push(match fence {
             Some((mark, length)) => match closes_fence(line, mark, length) {
                 true => {
@@ -108,7 +115,13 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
                     fence = Some(open);
                     Kind::FenceOpen
                 }
-                None => line_kind(line),
+                None => match unindented(line).and_then(|rest| rest.strip_prefix("<!--")) {
+                    Some(rest) => {
+                        comment = !rest.contains("-->");
+                        Kind::Other
+                    }
+                    None => line_kind(line),
+                },
             },
         });
     }
@@ -116,12 +129,15 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
 }
 
 fn front_matter_end(lines: &[&str]) -> Option<usize> {
-    if lines.first()?.trim_end() != "---" {
-        return None;
-    }
+    // YAML front matter sits between `---` lines, TOML front matter between `+++`.
+    let fence = match lines.first()?.trim_end() {
+        "---" => "---",
+        "+++" => "+++",
+        _ => return None,
+    };
     lines[1..]
         .iter()
-        .position(|l| matches!(l.trim_end(), "---" | "..."))
+        .position(|l| l.trim_end() == fence || (fence == "---" && l.trim_end() == "..."))
         .map(|i| i + 1)
 }
 
@@ -466,6 +482,22 @@ mod tests {
             [(1, 4), (5, 8), (9, 12), (13, 16), (17, 20), (21, 24)]
         );
         assert_eq!(names(&chunks)[5], "heading H6");
+    }
+
+    #[test]
+    fn a_hash_line_inside_an_html_comment_is_not_a_heading() {
+        let text = "# Real\n\ntext\n\n<!--\n# Hidden\nnotes\n-->\n\n<!-- # one line -->\n\n## Next\nbody\n";
+        let names: Vec<String> = headings(text).into_iter().map(|d| d.symbol.name).collect();
+        assert_eq!(names, ["Real", "Next"]);
+        let chunks = cut(text);
+        assert!(chunks.iter().all(|c| !c.text.starts_with("# Hidden")));
+    }
+
+    #[test]
+    fn toml_front_matter_hides_its_comments_from_the_headings() {
+        let text = "+++\n# site settings\ntitle = \"x\"\n+++\n# Real\nbody\n";
+        let names: Vec<String> = headings(text).into_iter().map(|d| d.symbol.name).collect();
+        assert_eq!(names, ["Real"]);
     }
 
     #[test]

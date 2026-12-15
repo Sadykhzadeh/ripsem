@@ -398,6 +398,8 @@ script is found only by a query that names the file: `callers sh` lists the
 commands called `sh`, not every script that ends in `.sh`, as `callers run.sh`
 lists the scripts called `run.sh`.
 
+A Ruby method that ends in `?` or `!` is asked for with it, quoted for the shell: `ripsem callers 'valid?'`.
+
 A lookup that finds no call says why. A name the index declares but nothing
 calls points to `ripsem symbol` for its declarations; a name with no
 declaration either is usually misspelt. `-q` exits 1 in both cases and `--json`
@@ -406,9 +408,13 @@ prints `[]`.
 The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
-matches. Names are not resolved, so `self.load()` and `Self::load()` do not
-match `Index::load`, and a receiver that is a call, as in `a.b().load()`, is
+matches. A call through the type it sits in is read as a call of that type, so
+`Self::load()` in Rust, `cls.load()` in Python and `self::load()` or `static::load()` in PHP
+match `Index::load` inside `Index`. Other names are not resolved, so `self.load()` and
+`this.load()` do not match it, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type, and neither is a receiver chain of more than 256 links. Find those by the name alone, or with grep.
+A call that the grammar reads as a plain name is not found: Ruby `save` written with no
+receiver, arguments or parentheses, and Scala `save` or `a.size` without parentheses.
 
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments

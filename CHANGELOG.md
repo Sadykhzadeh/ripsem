@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+- The chunking revision moves from 51 to 52, so the next `ripsem index` cuts every
+  file again and a C or C++ prototype that returns a pointer or reference, a Ruby
+  class named by a scope, and a Markdown file with an HTML comment or `+++` front
+  matter are read as the entries above describe, in an index built before this change.
+- `ripsem callers` reads a Scala call on a new object, `new Store(1).load(2)`, and a C++
+  call on a parenthesised `new`, `(new Store(1))->load(2)`, as a call on `Store`, as
+  `new Store().load()` is read in Java, so `callers Store::load` finds it; before, the
+  call had no qualifier.
+- Markdown front matter between `+++` lines, as Hugo writes it in TOML, is read as front
+  matter as the `---` form is, so a `# comment` in it is no longer a heading; before,
+  it was listed by `outline` and split the chunking there.
+- A line that starts with `#` inside a Markdown HTML comment, `<!-- ... -->` over several
+  lines, is no longer read as a heading by `outline`, `symbol` or the chunking; before,
+  commented-out text split the section it sat in.
+- `ripsem callers` reads a Rust call through an angle-bracketed type, `<Foo as Trait>::go()`
+  or `<Vec<u8>>::new()`, as a call on the type, so `callers Foo::go` finds it; before,
+  the call had no qualifier and only the bare name found it.
+- `ripsem callers` reads a JavaScript name that starts with a dollar sign as it is
+  written: `$('x')` is a call of `$`, `$scope.$watch(f)` of `$watch` on `$scope`, and
+  `callers '$watch'` is accepted; before, the sign was dropped, so `$(...)` was a call
+  of nothing and `$watch` was found as `watch`, and the query was refused.
+- `ripsem callers` and the `find_callers` tool take a Ruby method name that ends in
+  `?` or `!`, such as `valid?` or `save!`; before, they refused it as not a function name,
+  though `symbol` listed such a method.
+- `ripsem callers` reads a Ruby call on a new object, `Widget.new(1).run`, as a call
+  on `Widget`, as `new Widget().run` is read in Java, so `callers Widget::run` finds
+  it; before, the call had no qualifier when `new` took arguments and the qualifier
+  `Widget::new` when it did not.
+- `outline` and `symbol` name a Ruby class or module written with a scope, such as
+  `class Billing::Invoice`, by its whole name, so its methods are `Billing::Invoice::pay`;
+  before, the class was listed as `Billing` and its methods as `Billing::pay`.
+- `outline` and `symbol` list a C or C++ prototype whose return type is a pointer
+  or a reference, such as `char *dupstr(const char *s);` in a header or `K& self();`
+  in a class, as they list `int plain(int a);`; before, only a prototype with a plain
+  return type was listed.
+- `ripsem callers` reads a Go composite literal of a type from another package,
+  `&http.Server{...}`, as a construction of `Server` qualified by `http`, so
+  `callers Server` finds it; before, such a literal was not found at all.
+- `ripsem callers` keeps the namespace of a Ruby call on a namespaced constant:
+  `Billing::Invoice.send_all` is found by `callers Invoice::send_all`; before, the
+  call had no qualifier, so a qualified query missed it.
+
+- `ripsem callers` reads a construction through a qualified type name as a call of
+  the type: Java `new Outer.Inner()` and `new pkg.Outer<T>()`, C# `new ns.Outer()`,
+  Scala `new pkg.Outer.Inner()` and Rust `a::b::Config { .. }`, with the names
+  before the last as its qualifier; before, such a construction was not found at
+  all, not even by its bare name.
+- `ripsem callers` finds a C++ member call that names template arguments, such as
+  `reader.read<int>(3)`, `reader->read<int>(3)` and `reader.template read<int>(3)`,
+  with its receiver; before, the call was not found at all.
+- `ripsem callers` reads a C++ call or construction through a path of three names
+  or more, such as `std::chrono::steady_clock::now()` or `new ns::inner::Store(1)`,
+  with the path as its qualifier; before, such a call was not found at all, not
+  even by its bare name.
 - The chunking revision moves from 50 to 51, so the next `ripsem index` cuts a
   C++ `struct` with methods as it cuts a class, in an index built before this
   change.

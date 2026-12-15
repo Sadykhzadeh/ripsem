@@ -30,12 +30,18 @@ impl Query {
             .flat_map(|part| part.split('.'))
             .map(str::trim)
             .collect();
-        let well_formed = segments.iter().all(|s| {
+        // A Ruby method may end in `?` or `!`; only the callee can.
+        let last = segments.len().saturating_sub(1);
+        let well_formed = segments.iter().enumerate().all(|(at, s)| {
+            let s = match at == last {
+                true => s.strip_suffix(['?', '!']).unwrap_or(s),
+                false => s,
+            };
             !s.is_empty()
                 && !s.starts_with('-')
                 && !s.ends_with('-')
                 && s.chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '$'))
         });
         if !well_formed {
             bail!("'{raw}' is not a function name; give a name such as load or Index::load");
@@ -177,6 +183,47 @@ mod tests {
         );
         for raw in ["-x", "x-", "a.-b", "a-.b", "-", "a::-b"] {
             assert!(Query::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_ruby_predicate_or_bang_method_can_be_asked_for_by_its_name() {
+        let spec = crate::lang::detect(Path::new("a.rb")).unwrap();
+        let src = "class A\n  def go(x)\n    x.valid?\n    x.save!\n    x.save\n  end\nend\n";
+        let sites = calls::call_sites(src, &spec);
+        for (raw, lines) in [("valid?", vec![3]), ("save!", vec![4]), ("A::go", vec![])] {
+            let q = Query::parse(raw).unwrap();
+            let found: Vec<usize> = sites
+                .iter()
+                .filter(|s| q.matches(s))
+                .map(|s| s.line)
+                .collect();
+            assert_eq!(found, lines, "{raw}");
+        }
+        for raw in ["!valid", "?x", "a?b", "a!!", "Index?::load"] {
+            assert!(Query::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_javascript_name_with_a_dollar_sign_can_be_asked_for() {
+        let spec = crate::lang::detect(Path::new("a.js")).unwrap();
+        let src = "function f() {\n  $('x');\n  $scope.$watch(g);\n  other();\n}\n";
+        let sites = calls::call_sites(src, &spec);
+        for (raw, lines) in [
+            ("$", vec![2]),
+            ("$watch", vec![3]),
+            ("$scope.$watch", vec![3]),
+        ] {
+            let q = Query::parse(raw).unwrap();
+            let found: Vec<usize> = sites
+                .iter()
+                .filter(|s| q.matches(s))
+                .map(|s| s.line)
+                .collect();
+            assert_eq!(found, lines, "{raw}");
         }
     }
 

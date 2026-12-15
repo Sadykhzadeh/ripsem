@@ -455,10 +455,18 @@ fn is_reference(node: &tree_sitter::Node, node_kind: &str) -> bool {
 /// out by [`is_use`].
 #[cfg(feature = "treesitter")]
 fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
-    node_kind == "function_declarator"
-        && node
-            .parent()
-            .is_some_and(|parent| matches!(parent.kind(), "declaration" | "field_declaration"))
+    if node_kind != "function_declarator" {
+        return false;
+    }
+    // `char *dup(const char *s);` wraps the function's declarator in the
+    // pointer of its return type, `K& self();` in a reference.
+    let mut parent = node.parent();
+    while let Some(wrapper) =
+        parent.filter(|p| matches!(p.kind(), "pointer_declarator" | "reference_declarator"))
+    {
+        parent = wrapper.parent();
+    }
+    parent.is_some_and(|p| matches!(p.kind(), "declaration" | "field_declaration"))
         && !is_function_pointer_variable(node)
 }
 
@@ -700,13 +708,13 @@ fn is_name_leaf(kind: &str) -> bool {
         )
 }
 
-/// What C# and PHP call `Foo.Bar` and `App\Http`, and C++ `net::http`, in a
+/// What C# and PHP call `Foo.Bar` and `App\Http`, C++ `net::http` and Ruby `A::B`, in a
 /// namespace.
 #[cfg(feature = "treesitter")]
 fn is_qualified_name(kind: &str) -> bool {
     matches!(
         kind,
-        "qualified_name" | "namespace_name" | "nested_namespace_specifier"
+        "qualified_name" | "namespace_name" | "nested_namespace_specifier" | "scope_resolution"
     )
 }
 

@@ -1,4 +1,4 @@
-//! Call sites in source text, read from the tree-sitter grammars the chunker
+//! Call sites in sour        ("scala", "instance_expression") => callee(scala_class(node)?, text),e text, read from the tree-sitter grammars the chunker
 //! already links. A call is a node the grammar gives call syntax: `f(x)`,
 //! `a.b()`, `pkg::f()`, `new X()`, a Rust macro invocation. A name inside a
 //! string or a comment is no node of that kind, so it is never a call.
@@ -267,9 +267,12 @@ fn call_of<'t>(
         ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("scala", "instance_expression") => {
             let mut cursor = node.walk();
-            let class = node
-                .named_children(&mut cursor)
-                .find(|c| matches!(c.kind(), "type_identifier" | "generic_type"))?;
+            let class = node.named_children(&mut cursor).find(|c| {
+                matches!(
+                    c.kind(),
+                    "type_identifier" | "generic_type" | "stable_type_identifier"
+                )
+            })?;
             callee(class, text)
         }
         // The callee is the first child; its arguments and a trailing lambda follow.
@@ -290,6 +293,17 @@ fn call_of<'t>(
     }
 }
 
+/// The class a Scala `new Store(1)` builds.
+fn scala_class<'t>(node: &Node<'t>) -> Option<Node<'t>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).find(|c| {
+        matches!(
+            c.kind(),
+            "type_identifier" | "generic_type" | "stable_type_identifier"
+        )
+    })
+}
+
 /// A PHP method call `$o->name()`, `$o?->name()` or `Class::name()`. A method
 /// named by a variable, as in `$o->$name()`, names no method and is no call here.
 fn php_method<'t>(node: &Node<'t>, receiver: &str, text: &str) -> Option<(Node<'t>, Vec<String>)> {
@@ -299,13 +313,27 @@ fn php_method<'t>(node: &Node<'t>, receiver: &str, text: &str) -> Option<(Node<'
     Some((name, qualifier(node.child_by_field_name(receiver), text)))
 }
 
-/// PHP's `\App\Store` or `App\Store`: the last name is the callee and the names
-/// before it are the namespace.
+/// The kinds that hold a name with its qualifier as a flat list of names.
+fn is_dotted_path(node: &Node) -> bool {
+    matches!(
+        node.kind(),
+        "qualified_name"
+            | "scoped_type_identifier"
+            | "stable_type_identifier"
+            | "stable_identifier"
+    )
+}
+
+/// A name written with its namespace or outer types, as PHP's `\App\Store`, C#'s
+/// `System.Text.StringBuilder`, Java's `Outer.Inner` and Rust's `a::Config` in a
+/// struct expression: the last name is the callee and the names before it are
+/// the qualifier. A generic name stands for its own name, not its arguments.
 fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     let mut names = Vec::new();
     let mut pending = vec![*node];
     while let Some(at) = pending.pop() {
-        if at.kind() == "name" {
+        let at = unwrap(at);
+        if is_name(&at) {
             names.push(at);
             continue;
         }
@@ -408,14 +436,39 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     if is_name(&node) {
         return Some((node, Vec::new()));
     }
-    if node.kind() == "qualified_name" {
+    if is_dotted_path(&node) {
         return qualified_name(&node, text);
+    }
+    if let Some(path) = nested_path(&node, text) {
+        return Some(path);
     }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
         return None;
     }
     Some((name, qualifier(receiver, text)))
+}
+
+/// A C++ path of three names or more, `std::chrono::steady_clock::now`, which
+/// the grammar nests to the right: the scope is the first name and the name is
+/// the rest of the path. The last name is the callee and the names before it,
+/// where each can be read, are the qualifier; one that cannot be read, such as
+/// a template, ends the qualifier there.
+fn nested_path<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let mut at = *node;
+    let mut segments = Vec::new();
+    let mut nested = false;
+    while at.kind() == "qualified_identifier" {
+        if let Some(scope) = at.child_by_field_name("scope") {
+            match chain(&scope, text) {
+                Some(names) => segments.extend(names),
+                None => segments.clear(),
+            }
+        }
+        at = unwrap(at.child_by_field_name("name")?);
+        nested |= at.kind() == "qualified_identifier";
+    }
+    (nested && is_name(&at)).then_some((at, segments))
 }
 
 /// The segments a receiver names, as in `a::b` or `a.b.c`. Empty when the
@@ -446,14 +499,17 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
     }
-    if node.kind() == "qualified_name" {
+    if is_dotted_path(&node) {
         let (name, mut segments) = qualified_name(&node, text)?;
         segments.push(name_text(&name, text));
         return Some(segments);
     }
     // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
     let built = match node.kind() {
-        "new_expression" => node.child_by_field_name("constructor"),
+        "new_expression" => node
+            .child_by_field_name("constructor")
+            .or_else(|| node.child_by_field_name("type")),
+        "instance_expression" => scala_class(&node),
         "object_creation_expression" => node.child_by_field_name("type").or_else(|| {
             let mut cursor = node.walk();
             node.named_children(&mut cursor)
@@ -463,6 +519,29 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     };
     if let Some(class) = built {
         return chain_within(&class, text, depth + 1);
+    }
+    // Ruby's `Widget.new(args)` builds a `Widget`, as `new Widget()` does elsewhere.
+    if node.kind() == "call" {
+        let method = node.child_by_field_name("method");
+        if let (Some(method), Some(class)) = (method, node.child_by_field_name("receiver"))
+            && &text[method.start_byte()..method.end_byte()] == "new"
+        {
+            return chain_within(&class, text, depth + 1);
+        }
+    }
+    // `<Foo as Trait>::go()` and `<Foo>::go()` call `go` of `Foo`.
+    if node.kind() == "bracketed_type" {
+        let mut cursor = node.walk();
+        let inner = node.named_children(&mut cursor).next()?;
+        let named = match inner.kind() {
+            "qualified_type" => inner.child_by_field_name("type")?,
+            _ => inner,
+        };
+        return chain_within(&named, text, depth + 1);
+    }
+    if let Some((name, mut segments)) = nested_path(&node, text) {
+        segments.push(name_text(&name, text));
+        return Some(segments);
     }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
@@ -476,11 +555,13 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
 /// Wrappers around a callee that name it in a field: `f::<T>` is a generic
 /// function, `Vec<T>` a generic type.
 fn unwrap(node: Node) -> Node {
-    const WRAPPERS: [&str; 4] = [
+    const WRAPPERS: [&str; 6] = [
         "generic_function",
         "template_function",
         "generic_type",
         "generic_name",
+        "template_method",
+        "dependent_name",
     ];
     if !WRAPPERS.contains(&node.kind()) {
         return node;
@@ -498,7 +579,9 @@ fn unwrap(node: Node) -> Node {
 /// A node that names something, as a bare name, `self`, or a type's name.
 fn is_name(node: &Node) -> bool {
     let kind = node.kind();
-    let scoped = kind.starts_with("scoped") || kind.starts_with("qualified");
+    let scoped = ["scoped", "qualified", "stable"]
+        .iter()
+        .any(|prefix| kind.starts_with(prefix));
     let leaf = kind.ends_with("identifier") && !scoped;
     leaf || matches!(
         kind,
@@ -518,7 +601,9 @@ fn is_name(node: &Node) -> bool {
 
 fn name_text(node: &Node, text: &str) -> String {
     text[node.start_byte()..node.end_byte()]
-        .trim_start_matches(|c: char| c == '$' || (c == '#' && is_private_name(node)))
+        .trim_start_matches(|c: char| {
+            (c == '$' && node.kind() == "variable_name") || (c == '#' && is_private_name(node))
+        })
         .to_string()
 }
 
@@ -532,7 +617,7 @@ fn is_private_name(node: &Node) -> bool {
 /// field names. A kind can appear with different fields in different grammars
 /// (C's `field_expression` names its receiver `argument`, Rust's `value`).
 fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
-    const MEMBERS: [(&str, &str, &str); 12] = [
+    const MEMBERS: [(&str, &str, &str); 14] = [
         ("nullsafe_member_access_expression", "object", "name"),
         ("scoped_identifier", "path", "name"),
         ("field_expression", "value", "field"),
@@ -544,6 +629,8 @@ fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
         ("member_access_expression", "expression", "name"),
         ("member_access_expression", "object", "name"),
         ("qualified_identifier", "scope", "name"),
+        ("scope_resolution", "scope", "name"),
+        ("qualified_type", "package", "name"),
         ("call", "receiver", "method"),
     ];
     // A Ruby call with arguments is a call made, not a property to read a
@@ -988,6 +1075,159 @@ mod tests {
     }
 
     #[test]
+    fn cpp_calls_and_constructions_through_a_path_of_three_names_keep_their_qualifier() {
+        let src = "void f() {\n\
+                   \x20 std::chrono::steady_clock::now();\n\
+                   \x20 ns::Store::open();\n\
+                   \x20 auto p = new ns::inner::Store(1);\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "std::chrono::steady_clock::now 2:30 in fn f",
+                "ns::Store::open 3:14 in fn f",
+                "ns::inner::Store 4:27 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn cpp_member_calls_with_template_arguments_keep_their_receiver() {
+        let src = "void f() {\n\
+                   \x20 reader.read<int>(3);\n\
+                   \x20 reader->read<int>(3);\n\
+                   \x20 reader.template read<int>(3);\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "reader::read 2:10 in fn f",
+                "reader::read 3:11 in fn f",
+                "reader::read 4:19 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_construction_through_a_qualified_type_name_is_a_call_of_the_type() {
+        let java = "class A {\n void f() {\n  new Outer.Inner();\n  new pkg.Outer<T>(1);\n  new Outer.Inner().run();\n }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            [
+                "Outer::Inner 3:13 in fn A::f",
+                "pkg::Outer 4:11 in fn A::f",
+                "Outer::Inner 5:13 in fn A::f",
+                "Outer::Inner::run 5:21 in fn A::f"
+            ]
+        );
+        let csharp = "class A {\n void F() {\n  new Outer.Inner();\n  new ns.Outer<T>(1);\n }\n}\n";
+        assert_eq!(
+            sites("a.cs", csharp),
+            ["Outer::Inner 3:13 in fn A::F", "ns::Outer 4:10 in fn A::F"]
+        );
+        let scala = "object A {\n def f() = {\n  new pkg.Outer.Inner(1)\n }\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            ["pkg::Outer::Inner 3:17 in fn A::f"]
+        );
+        let rust = "fn f() {\n    a::b::Config { x: 1 };\n}\n";
+        assert_eq!(sites("a.rs", rust), ["a::b::Config 2:11 in fn f"]);
+    }
+
+    #[test]
+    fn ruby_calls_on_a_namespaced_constant_keep_the_namespace() {
+        let src = "def f\n  Billing::Invoice.send_all\n  A::B::C.run(1)\n  Billing::Invoice.new.pay\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Billing::Invoice::send_all 2:20 in fn f",
+                "A::B::C::run 3:11 in fn f",
+                "Billing::Invoice 4:12 in fn f",
+                "Billing::Invoice::pay 4:24 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn go_composite_literals_of_a_package_type_keep_the_package() {
+        let src = "package p\n\nfunc f() {\n\ts := &http.Server{Addr: a}\n\tc := http.Client{}\n\tb := Box[int]{}\n}\n";
+        assert_eq!(
+            sites("a.go", src),
+            [
+                "http::Server 4:13 in fn f",
+                "http::Client 5:12 in fn f",
+                "Box 6:7 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn ruby_call_on_a_new_object_is_a_call_of_its_class() {
+        let src =
+            "def f\n  Widget.new.run\n  Widget.new(1).run\n  Shop::Widget.new(2).run(3)\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Widget 2:3 in fn f",
+                "Widget::run 2:14 in fn f",
+                "Widget 3:3 in fn f",
+                "Widget::run 3:17 in fn f",
+                "Shop::Widget 4:9 in fn f",
+                "Shop::Widget::run 4:23 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_javascript_name_may_start_with_a_dollar_sign() {
+        let src = "function f() {\n  $('x');\n  $el.on('a');\n  $scope.$watch(g);\n}\n";
+        assert_eq!(
+            sites("a.js", src),
+            [
+                "$ 2:3 in fn f",
+                "$el::on 3:7 in fn f",
+                "$scope::$watch 4:10 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_calls_through_an_angle_bracketed_type_keep_the_type() {
+        let src =
+            "fn f() {\n    <Foo as Trait>::go();\n    <Foo>::go();\n    <Vec<u8>>::new();\n}\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "Foo::go 2:21 in fn f",
+                "Foo::go 3:12 in fn f",
+                "Vec::new 4:16 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_on_a_new_object_is_a_call_on_its_class_in_scala_and_cpp() {
+        let scala = "object O {\n  def h = new Store(1).load(2)\n  def i = new pkg.Store[Int]().load(1)\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            [
+                "Store 2:15 in fn O::h",
+                "Store::load 2:24 in fn O::h",
+                "pkg::Store 3:19 in fn O::i",
+                "pkg::Store::load 3:32 in fn O::i"
+            ]
+        );
+        let cpp = "void f() {\n  (new Store(1))->load(2);\n  (new ns::Store)->load(3);\n}\n";
+        assert_eq!(
+            sites("a.cpp", cpp),
+            [
+                "Store 2:8 in fn f",
+                "Store::load 2:19 in fn f",
+                "ns::Store 3:12 in fn f",
+                "ns::Store::load 3:20 in fn f"
+            ]
+        );
+    }
+
+    #[test]
     fn c_calls_through_a_pointer_and_c_plus_plus_qualified_templates() {
         let c = "#include <stdio.h>\n\nstatic int add(int a, int b) {\n\
                  \x20   // sum(a) in a comment\n\
@@ -1330,7 +1570,7 @@ mod tests {
             [
                 "readText 6:16 in fn Store::load",
                 "Parser 8:9 in fn Store::load",
-                "parse 8:22 in fn Store::load",
+                "Parser::parse 8:22 in fn Store::load",
                 "this::cache::get 8:39 in fn Store::load",
                 "wrap 8:52 in fn Store::load",
                 "trim 8:57 in fn Store::load",
