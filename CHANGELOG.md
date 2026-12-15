@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a Scala call on a new object, `new Store(1).load(2)`, and a C++
+  call on a parenthesised `new`, `(new Store(1))->load(2)`, as a call on `Store`, as
+  `new Store().load()` is read in Java, so `callers Store::load` finds it; before, the
+  call had no qualifier.
 - Markdown front matter between `+++` lines, as Hugo writes it in TOML, is read as front
   matter as the `---` form is, so a `# comment` in it is no longer a heading; before,
   it was listed by `outline` and split the chunking there.

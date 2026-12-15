@@ -1,4 +1,4 @@
-//! Call sites in source text, read from the tree-sitter grammars the chunker
+//! Call sites in sour        ("scala", "instance_expression") => callee(scala_class(node)?, text),e text, read from the tree-sitter grammars the chunker
 //! already links. A call is a node the grammar gives call syntax: `f(x)`,
 //! `a.b()`, `pkg::f()`, `new X()`, a Rust macro invocation. A name inside a
 //! string or a comment is no node of that kind, so it is never a call.
@@ -293,6 +293,17 @@ fn call_of<'t>(
     }
 }
 
+/// The class a Scala `new Store(1)` builds.
+fn scala_class<'t>(node: &Node<'t>) -> Option<Node<'t>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).find(|c| {
+        matches!(
+            c.kind(),
+            "type_identifier" | "generic_type" | "stable_type_identifier"
+        )
+    })
+}
+
 /// A PHP method call `$o->name()`, `$o?->name()` or `Class::name()`. A method
 /// named by a variable, as in `$o->$name()`, names no method and is no call here.
 fn php_method<'t>(node: &Node<'t>, receiver: &str, text: &str) -> Option<(Node<'t>, Vec<String>)> {
@@ -495,7 +506,10 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     }
     // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
     let built = match node.kind() {
-        "new_expression" => node.child_by_field_name("constructor"),
+        "new_expression" => node
+            .child_by_field_name("constructor")
+            .or_else(|| node.child_by_field_name("type")),
+        "instance_expression" => scala_class(&node),
         "object_creation_expression" => node.child_by_field_name("type").or_else(|| {
             let mut cursor = node.walk();
             node.named_children(&mut cursor)
@@ -1190,6 +1204,30 @@ mod tests {
     }
 
     #[test]
+    fn a_call_on_a_new_object_is_a_call_on_its_class_in_scala_and_cpp() {
+        let scala = "object O {\n  def h = new Store(1).load(2)\n  def i = new pkg.Store[Int]().load(1)\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            [
+                "Store 2:15 in fn O::h",
+                "Store::load 2:24 in fn O::h",
+                "pkg::Store 3:19 in fn O::i",
+                "pkg::Store::load 3:32 in fn O::i"
+            ]
+        );
+        let cpp = "void f() {\n  (new Store(1))->load(2);\n  (new ns::Store)->load(3);\n}\n";
+        assert_eq!(
+            sites("a.cpp", cpp),
+            [
+                "Store 2:8 in fn f",
+                "Store::load 2:19 in fn f",
+                "ns::Store 3:12 in fn f",
+                "ns::Store::load 3:20 in fn f"
+            ]
+        );
+    }
+
+    #[test]
     fn c_calls_through_a_pointer_and_c_plus_plus_qualified_templates() {
         let c = "#include <stdio.h>\n\nstatic int add(int a, int b) {\n\
                  \x20   // sum(a) in a comment\n\
@@ -1532,7 +1570,7 @@ mod tests {
             [
                 "readText 6:16 in fn Store::load",
                 "Parser 8:9 in fn Store::load",
-                "parse 8:22 in fn Store::load",
+                "Parser::parse 8:22 in fn Store::load",
                 "this::cache::get 8:39 in fn Store::load",
                 "wrap 8:52 in fn Store::load",
                 "trim 8:57 in fn Store::load",
