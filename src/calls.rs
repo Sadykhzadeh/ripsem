@@ -98,7 +98,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     let last = parts.pop().unwrap_or_default();
                     (last, parts)
                 }
-                ("java", "this", Some(owner)) => {
+                ("java" | "csharp", "this", Some(owner)) => {
                     let last = owner.name.rsplit("::").next().unwrap_or_default();
                     (last.to_string(), Vec::new())
                 }
@@ -189,6 +189,10 @@ fn call_of<'t>(
         // names a class this file does not say, so it is not a call here.
         ("java", "explicit_constructor_invocation") => {
             let keyword = node.child(0).filter(|k| k.kind() == "this")?;
+            Some((keyword, Vec::new()))
+        }
+        ("csharp", "constructor_initializer") => {
+            let keyword = node.child(1).filter(|k| k.kind() == "this")?;
             Some((keyword, Vec::new()))
         }
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
@@ -773,6 +777,18 @@ mod tests {
                 "ArrayList 7:20 in fn Store::load",
                 "this::cache::get 7:49 in fn Store::load",
             ]
+        );
+    }
+
+    #[test]
+    fn csharp_this_constructor_initializer_is_a_call_of_the_class() {
+        let src = "class Account {\n\
+                   \x20   public Account() : this(0m) { }\n\
+                   \x20   public Account(decimal opening) { }\n\
+                   }\n";
+        assert_eq!(
+            sites("Account.cs", src),
+            ["Account 2:24 in fn Account::Account"]
         );
     }
 
