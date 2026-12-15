@@ -94,7 +94,14 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
         kinds.resize(close + 1, Kind::Front);
     }
     let mut fence: Option<(char, usize)> = None;
+    // Inside an HTML comment block, which runs to the line that holds `-->`.
+    let mut comment = false;
     for line in &lines[kinds.len()..] {
+        if comment {
+            comment = !line.contains("-->");
+            kinds.push(Kind::Other);
+            continue;
+        }
         kinds.push(match fence {
             Some((mark, length)) => match closes_fence(line, mark, length) {
                 true => {
@@ -108,7 +115,13 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
                     fence = Some(open);
                     Kind::FenceOpen
                 }
-                None => line_kind(line),
+                None => match unindented(line).and_then(|rest| rest.strip_prefix("<!--")) {
+                    Some(rest) => {
+                        comment = !rest.contains("-->");
+                        Kind::Other
+                    }
+                    None => line_kind(line),
+                },
             },
         });
     }
@@ -466,6 +479,15 @@ mod tests {
             [(1, 4), (5, 8), (9, 12), (13, 16), (17, 20), (21, 24)]
         );
         assert_eq!(names(&chunks)[5], "heading H6");
+    }
+
+    #[test]
+    fn a_hash_line_inside_an_html_comment_is_not_a_heading() {
+        let text = "# Real\n\ntext\n\n<!--\n# Hidden\nnotes\n-->\n\n<!-- # one line -->\n\n## Next\nbody\n";
+        let names: Vec<String> = headings(text).into_iter().map(|d| d.symbol.name).collect();
+        assert_eq!(names, ["Real", "Next"]);
+        let chunks = cut(text);
+        assert!(chunks.iter().all(|c| !c.text.starts_with("# Hidden")));
     }
 
     #[test]

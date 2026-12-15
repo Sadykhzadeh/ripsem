@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A line that starts with `#` inside a Markdown HTML comment, `<!-- ... -->` over several
+  lines, is no longer read as a heading by `outline`, `symbol` or the chunking; before,
+  commented-out text split the section it sat in.
 - `ripsem callers` reads a Rust call through an angle-bracketed type, `<Foo as Trait>::go()`
   or `<Vec<u8>>::new()`, as a call on the type, so `callers Foo::go` finds it; before,
   the call had no qualifier and only the bare name found it.
