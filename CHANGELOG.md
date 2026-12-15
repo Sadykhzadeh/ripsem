@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A JavaScript or TypeScript method with a computed name, `[Symbol.iterator]() {}`, is no longer
+  declared under the first identifier of the expression, `Box::Symbol`; it has no name to find it by.
 - A Go method called on a composite literal, `Store{}.Load()`, `pkg.Store{}.Load()` or `(&Store{}).Load()`, is
   a call of `Store::Load` in `ripsem callers`, as `new Store().load()` is elsewhere; before, the type was dropped.
 - `self::` and `static::` in a PHP enum name the enum in `ripsem callers`, as they name the class in a

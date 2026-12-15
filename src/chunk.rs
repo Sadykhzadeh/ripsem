@@ -661,6 +661,12 @@ mod cutting {
     }
 
     #[test]
+    fn a_javascript_computed_method_name_is_not_declared_as_its_first_identifier() {
+        let js = "class Box {\n  [Symbol.iterator]() { return 1; }\n  [key]() { return 2; }\n  open() { return 3; }\n}\n";
+        assert_eq!(declared_labels("a.js", js), ["class Box", "fn Box::open"]);
+    }
+
+    #[test]
     fn a_javascript_private_method_is_declared_without_the_hash() {
         let js = "class Box {\n  #secret() { return 2; }\n}\n";
         assert_eq!(declared_labels("a.js", js), ["class Box", "fn Box::secret"]);
