@@ -26,6 +26,7 @@ pub mod shared;
 pub mod symbol;
 pub mod walk;
 pub mod watch;
+pub mod yaml;
 
 #[cfg(test)]
 pub mod testutil;

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A YAML file is cut at its top-level keys and list items, and an entry longer than `max_chunk_lines`
+  at its next level of indentation, as a workflow is cut at its jobs, instead of in fixed line windows
+  that began in the middle of a mapping. A comment or a `---` above an entry goes with it, and the
+  short pieces a long entry leaves are joined while two fit in one chunk. On eleven files, the chunks
+  of the CI workflows came out the same in number or fewer (138 lines: 5 to 4), `values.yaml` of
+  5,018 lines 157 to 130, a 9,178-line CRD 287 to 239 and a 6,076-line dashboard 190 to 162, none
+  over 50 lines and no line left out. The cutting is linear: 1,000 to 9,000 lines of the CRD take
+  3.7 ms to 44 ms in a debug build.
 - In a shell script, the command that `time` or `builtin` starts is a call too, as after `sudo`:
   `time build` is a call of `build`.
 - In a shell script, a command named with `::`, the namespaced function `lib::log` that many scripts

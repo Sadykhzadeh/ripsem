@@ -135,6 +135,17 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
     {
         return chunks;
     }
+    if crate::yaml::is_yaml(path)
+        && let Some(chunks) = crate::yaml::chunk(
+            text,
+            config.max_chunk_lines,
+            config.chunk_lines,
+            config.chunk_overlap,
+        )
+        && !chunks.is_empty()
+    {
+        return chunks;
+    }
     #[cfg(feature = "treesitter")]
     if let Some(spec) = crate::lang::detect_text(path, text)
         && let Some(chunks) =
