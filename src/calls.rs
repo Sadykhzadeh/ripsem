@@ -625,6 +625,24 @@ mod tests {
         );
     }
 
+    /// A prototype whose name is wrapped in thousands of parentheses used to
+    /// overflow the stack while its name was read for the call sites.
+    #[test]
+    fn a_prototype_with_a_deeply_wrapped_name_does_not_overflow() {
+        let depth = 20_000;
+        let mut src = String::from("int \n");
+        for _ in 0..depth {
+            src.push_str("(\n");
+        }
+        src.push('f');
+        for _ in 0..depth {
+            src.push_str(")\n");
+        }
+        src.push_str("(void);\nvoid g(void) { f(); }\n");
+        let line = 2 * depth + 3;
+        assert_eq!(sites("wrapped.c", &src), [format!("f {line}:16 in fn g")]);
+    }
+
     #[test]
     fn rust_method_chains_and_qualified_paths() {
         let src = "fn run(a: &Vec<u8>) -> usize {\n    a.iter().count() + helper::pick(3)\n}\n";

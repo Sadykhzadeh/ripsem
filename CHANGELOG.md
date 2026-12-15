@@ -179,6 +179,9 @@
 - `callers` no longer aborts with a stack overflow on a call whose receiver is a
   field chain thousands of links long, such as `x.a.a` repeated 20,000 times
   before `.b()`; a receiver past 256 links is read as having no qualifier.
+- `callers` no longer aborts with a stack overflow on a C prototype whose name is
+  wrapped in thousands of parentheses, such as `int (((f)))(void);` nested 20,000
+  deep.
 
 ## 0.4.0 (2026-12-14)
 

@@ -672,14 +672,20 @@ fn declared_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
 /// answer whole, as its first part alone would name another declaration.
 #[cfg(feature = "treesitter")]
 fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
-    if is_name_leaf(node.kind()) || is_qualified_name(node.kind()) {
-        // The `#` of a JavaScript private name is not part of the name.
-        let hash = usize::from(node.kind() == "private_property_identifier");
-        return Some((node.start_byte() + hash, node.end_byte()));
+    // An explicit stack in source order, not recursion: a declarator can be
+    // wrapped in thousands of parentheses, deeper than the thread's stack.
+    let mut pending = vec![*node];
+    while let Some(node) = pending.pop() {
+        if is_name_leaf(node.kind()) || is_qualified_name(node.kind()) {
+            // The `#` of a JavaScript private name is not part of the name.
+            let hash = usize::from(node.kind() == "private_property_identifier");
+            return Some((node.start_byte() + hash, node.end_byte()));
+        }
+        let mut cursor = node.walk();
+        let children: Vec<tree_sitter::Node> = node.named_children(&mut cursor).collect();
+        pending.extend(children.into_iter().rev());
     }
-    let mut cursor = node.walk();
-    node.named_children(&mut cursor)
-        .find_map(|child| identifier_span(&child))
+    None
 }
 
 /// Most grammars call the leaf holding a declared name some flavour of
