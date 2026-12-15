@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The chunking revision moves from 54 to 55, so the next `ripsem index` cuts every YAML file again,
+  as the entry above describes, in an index built before this change.
 - A YAML file is cut at its top-level keys and list items, and an entry longer than `max_chunk_lines`
   at its next level of indentation, as a workflow is cut at its jobs, instead of in fixed line windows
   that began in the middle of a mapping. A comment or a `---` above an entry goes with it, and the
