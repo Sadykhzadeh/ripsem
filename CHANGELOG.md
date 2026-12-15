@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem callers` and the `find_callers` tool take a Ruby method name that ends in
+  `?` or `!`, such as `valid?` or `save!`; before, they refused it as not a function name,
+  though `symbol` listed such a method.
 - `ripsem callers` reads a Ruby call on a new object, `Widget.new(1).run`, as a call
   on `Widget`, as `new Widget().run` is read in Java, so `callers Widget::run` finds
   it; before, the call had no qualifier when `new` took arguments and the qualifier

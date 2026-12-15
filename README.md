@@ -398,6 +398,8 @@ script is found only by a query that names the file: `callers sh` lists the
 commands called `sh`, not every script that ends in `.sh`, as `callers run.sh`
 lists the scripts called `run.sh`.
 
+A Ruby method that ends in `?` or `!` is asked for with it, quoted for the shell: `ripsem callers 'valid?'`.
+
 A lookup that finds no call says why. A name the index declares but nothing
 calls points to `ripsem symbol` for its declarations; a name with no
 declaration either is usually misspelt. `-q` exits 1 in both cases and `--json`
