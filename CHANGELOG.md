@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The chunking revision moves from 52 to 53, so the next `ripsem index` cuts every file
+  again and a C++ `.h` header, a file with a file-scoped namespace, and a `.ru`, `.rbw`,
+  `.phtml`, `.csx`, `Rakefile` or `Gemfile` file are read as the entries above describe,
+  in an index built before this change.
 - `outline`, `symbol` and `callers` name what follows a file-scoped namespace, C#
   `namespace App.Models;` and PHP `namespace App\Models;`, under it, as they name what sits in a
   namespace block: `class App.Models::Store`; before, those declarations had no namespace.
