@@ -890,6 +890,19 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_glob_excludes_the_same_directory_on_every_platform() {
+        let dir = TempDir::new();
+        dir.write("vendor/third_party/skip.rs", "fn main() {}\n");
+        dir.write("vendor/own.rs", "fn main() {}\n");
+        let mut overrides = OverrideBuilder::new(dir.path());
+        let text = glob_text("vendor\\third_party", true);
+        overrides.add(&format!("!{text}")).unwrap();
+        let overrides = overrides.build().unwrap();
+        assert!(overrides.matched("vendor/third_party", true).is_ignore());
+        assert!(!overrides.matched("vendor/own.rs", false).is_ignore());
+    }
+
+    #[test]
     fn invalid_exclude_glob_is_an_error() {
         let dir = TempDir::new();
         let mut config = config_at(dir.path());
