@@ -585,7 +585,8 @@ fn is_name(node: &Node) -> bool {
     let leaf = kind.ends_with("identifier") && !scoped;
     leaf || matches!(
         kind,
-        "self"
+        "operator_name"
+            | "self"
             | "this"
             | "super"
             | "base"

@@ -401,6 +401,7 @@ commands called `sh`, not every script that ends in `.sh`, as `callers run.sh`
 lists the scripts called `run.sh`.
 
 A Ruby method that ends in `?` or `!` is asked for with it, quoted for the shell: `ripsem callers 'valid?'`.
+A C++ operator function is asked for by its symbol, `ripsem callers 'V::operator+'`, and is found where it is called by that name, `V::operator+(a, b)`; an operator used as `a + b` is not a call here.
 
 A lookup that finds no call says why. A name the index declares but nothing
 calls points to `ripsem symbol` for its declarations; a name with no

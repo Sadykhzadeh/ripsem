@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem callers` and `find_callers` take a C++ operator function by its symbol, such as
+  `operator+` or `V::operator==`, and find it where it is called by that name; before, they
+  refused it as not a function name, though `symbol` lists such functions.
 - `outline` no longer lists an empty Markdown heading, a lone `#`, as a line with a blank
   name; it still ends the section above it.
 - `.ru`, `.rbw`, `.phtml` and `.csx` files are read as Ruby, PHP and C#, and so are the

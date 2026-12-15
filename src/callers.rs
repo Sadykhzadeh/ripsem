@@ -33,6 +33,14 @@ impl Query {
         // A Ruby method may end in `?` or `!`; only the callee can.
         let last = segments.len().saturating_sub(1);
         let well_formed = segments.iter().enumerate().all(|(at, s)| {
+            // A C++ operator function, `operator+` or `operator()`, is named by its symbol.
+            if at == last
+                && s.strip_prefix("operator").is_some_and(|symbol| {
+                    !symbol.is_empty() && symbol.chars().all(|c| "+-*/%^&|~!=<>[](),".contains(c))
+                })
+            {
+                return true;
+            }
             let s = match at == last {
                 true => s.strip_suffix(['?', '!']).unwrap_or(s),
                 false => s,
@@ -224,6 +232,32 @@ mod tests {
                 .map(|s| s.line)
                 .collect();
             assert_eq!(found, lines, "{raw}");
+        }
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_cpp_operator_function_can_be_asked_for_by_its_name() {
+        let spec = crate::lang::detect(Path::new("a.cpp")).unwrap();
+        let src =
+            "void f(V a, V b) {\n  V::operator+(a, b);\n  V::operator==(a, b);\n  a.go(b);\n}\n";
+        let sites = calls::call_sites(src, &spec);
+        for (raw, lines) in [
+            ("operator+", vec![2]),
+            ("V::operator==", vec![3]),
+            ("W::operator==", vec![]),
+            ("operator==", vec![3]),
+        ] {
+            let q = Query::parse(raw).unwrap();
+            let found: Vec<usize> = sites
+                .iter()
+                .filter(|s| q.matches(s))
+                .map(|s| s.line)
+                .collect();
+            assert_eq!(found, lines, "{raw}");
+        }
+        for raw in ["operator+x", "a+b", "+"] {
+            assert!(Query::parse(raw).is_err(), "{raw}");
         }
     }
 
