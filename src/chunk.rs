@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 50;
+const REVISION: u32 = 51;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -330,7 +330,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (50, expected),
+            (51, expected),
             "{seen}"
         );
     }
@@ -561,6 +561,22 @@ mod cutting {
     fn a_container_on_one_line_is_not_cut() {
         let src = "impl Road { fn preview() {} }\n";
         assert_eq!(cut_code("a.rs", src), [(1, 1, "impl Road".into())]);
+    }
+
+    /// A C++ struct with methods is a class in all but its default access, so it
+    /// is cut into the same pieces as the class with the same body.
+    #[test]
+    fn a_cpp_struct_with_methods_is_cut_as_a_class_is() {
+        let body = "  void a() {\n    1;\n  }\n\n  void b() {\n    2;\n  }\n";
+        let as_struct = format!("struct Box {{\n{body}}};\n");
+        let as_class = format!("class Box {{\n{body}}};\n");
+        let ranges = |src: &str| -> Vec<(usize, usize)> {
+            cut_code("box.cpp", src)
+                .into_iter()
+                .map(|(s, e, _)| (s, e))
+                .collect()
+        };
+        assert_eq!(ranges(&as_struct), ranges(&as_class));
     }
 
     #[test]

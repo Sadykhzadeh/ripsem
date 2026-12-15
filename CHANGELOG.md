@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The chunking revision moves from 50 to 51, so the next `ripsem index` cuts a
+  C++ `struct` with methods as it cuts a class, in an index built before this
+  change.
 - The chunking revision moves from 49 to 50, so the next `ripsem index` cuts every
   file again and the outline of a C function-pointer field or a Scala auxiliary
   constructor is corrected in an index built before this change.
@@ -165,6 +168,14 @@
   when their project's `.ripsem` directory is removed, instead of writing a new
   index with default settings into the directory; before, a removed `.ripsem`, or
   a removed project root, was recreated by the next change.
+- `ripsem callers` reads a C++ delegating constructor that names its own class
+  with a qualifier, `Stack(int a, int b) : Stack::Stack(a) {}`, as a call of the
+  class, as it already did for the unqualified `: Stack(a)`; a qualifier naming
+  another class is still not a call.
+- A C++ `struct` is read as a container, as a `class` already was: a method
+  body in it is cut into its own pieces, and a call in its body, such as a
+  delegating constructor, is a call of the struct. Structs in C, Rust and Go
+  have no methods in their body, so they are unchanged.
 
 ## 0.4.0 (2026-12-14)
 

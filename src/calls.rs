@@ -209,8 +209,11 @@ fn call_of<'t>(
         // class itself is a constructor call, the others are members or bases.
         ("cpp", "field_initializer") => {
             let (name, qualifier) = callee(node.child(0)?, text)?;
-            let own = owner?.name.rsplit("::").next()?;
-            (qualifier.is_empty() && name_text(&name, text) == own).then_some((name, qualifier))
+            let path: Vec<&str> = owner?.name.split("::").collect();
+            let written: Vec<&str> = qualifier.iter().map(String::as_str).collect();
+            let own = *path.last()?;
+            let names_own_class = qualifier.is_empty() || path.ends_with(&written);
+            (names_own_class && name_text(&name, text) == own).then_some((name, qualifier))
         }
         ("kotlin", "constructor_delegation_call") => {
             let keyword = node.child(0).filter(|k| k.kind() == "this")?;
@@ -815,6 +818,43 @@ mod tests {
             sites("ledger.cpp", src),
             ["Stack 4:15 in fn ledger::Stack::Stack"]
         );
+    }
+
+    /// A delegation may name its own class with the qualifier the class is
+    /// known by, but a qualifier that names another class is not a call of this
+    /// one.
+    #[test]
+    fn cpp_qualified_self_delegation_is_a_call_of_the_class() {
+        let src = "namespace ledger {\n\
+                   class Stack {\n\
+                   public:\n\
+                   \x20   Stack(int cap) : Stack::Stack(cap) {}\n\
+                   \x20   Stack(int a, int b) : Other::Stack(a) {}\n\
+                   };\n\
+                   }\n";
+        assert_eq!(
+            sites("ledger.cpp", src),
+            ["Stack::Stack 4:29 in fn ledger::Stack::Stack"]
+        );
+    }
+
+    /// A C++ struct delegates to its own constructor the way a class does.
+    #[test]
+    fn cpp_struct_delegating_constructor_is_a_call_of_the_struct() {
+        let src = "struct Pair {\n  Pair(int a, int b) : Pair(a) {}\n  Pair(int a) {}\n};\n";
+        assert_eq!(sites("pair.cpp", src), ["Pair 2:24 in fn Pair::Pair"]);
+    }
+
+    /// Structs without methods, in C, Rust and Go, do not own any call; a call
+    /// beside them stays a call of the function it sits in.
+    #[test]
+    fn structs_without_methods_do_not_change_who_calls_what() {
+        let c = "struct P { int x; };\nint f(void) { return g(); }\n";
+        assert_eq!(sites("p.c", c), ["g 2:22 in fn f"]);
+        let rust = "struct Foo { x: i32 }\nfn f() -> i32 { g() }\n";
+        assert_eq!(sites("f.rs", rust), ["g 2:17 in fn f"]);
+        let go = "package main\n\ntype Foo struct{ x int }\n\nfunc f() int { return g() }\n";
+        assert_eq!(sites("f.go", go), ["g 5:23 in fn f"]);
     }
 
     #[test]

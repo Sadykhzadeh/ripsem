@@ -75,7 +75,7 @@ ranges.
    `ripsem install roo`, `ripsem install opencode` or `ripsem install codex` (see
    [below](#use-with-coding-agents)).
 
-The first `search`, `similar`, `outline` or `symbol` from the top directory of a
+The first `search`, `similar`, `outline`, `symbol` or `callers` from the top directory of a
 git repository, or from a directory where `ripsem init` has run, builds the
 index: it downloads the model (~133 MB) once and embeds the repository. Every
 search after that first embeds whatever changed since, so results never point
