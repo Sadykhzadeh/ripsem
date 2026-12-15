@@ -413,6 +413,8 @@ matches. A call through the type it sits in is read as a call of that type, so
 match `Index::load` inside `Index`. Other names are not resolved, so `self.load()` and
 `this.load()` do not match it, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type, and neither is a receiver chain of more than 256 links. Find those by the name alone, or with grep.
+A call that the grammar reads as a plain name is not found: Ruby `save` written with no
+receiver, arguments or parentheses, and Scala `save` or `a.size` without parentheses.
 
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
