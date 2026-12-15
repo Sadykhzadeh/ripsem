@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In a shell script, the command that `command`, `sudo`, `nohup`, `exec` or `nice` starts is a call as
+  well: `sudo teardown` is a call of `teardown`, and `exec ./run.sh` of `run.sh`. It is the first
+  argument only, and not an option, so `command -v setup` and `sudo -u root fix` name no call of theirs.
+
 - A Python method called on `super()`, `super().go()` or `super(A, self).go()`, has the qualifier `super`
   in `ripsem callers`, as `super.go()` has in TypeScript; before, the call had no qualifier.
 - The chunking revision moves from 53 to 54, so the next `ripsem index` cuts every file again and

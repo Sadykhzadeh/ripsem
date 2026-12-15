@@ -258,18 +258,26 @@ fn call_of<'t>(
             let runner = command.child_by_field_name("name")?;
             let runner = &text[runner.start_byte()..runner.end_byte()];
             let runner = runner.rsplit('/').next().unwrap_or(runner);
-            if !matches!(
-                runner,
-                "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "."
-            ) {
+            // `sudo teardown` runs `teardown`: after a command that only starts
+            // another, the first argument is the call, if it is no option.
+            let starts_another = matches!(runner, "command" | "sudo" | "nohup" | "exec" | "nice");
+            if !starts_another
+                && !matches!(
+                    runner,
+                    "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "."
+                )
+            {
                 return None;
             }
             let mut cursor = command.walk();
-            let first = command
-                .children_by_field_name("argument", &mut cursor)
-                .find(|a| {
-                    !(a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-'))
-                })?;
+            let mut arguments = command.children_by_field_name("argument", &mut cursor);
+            let is_option = |a: &Node| {
+                a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-')
+            };
+            let first = match starts_another {
+                true => arguments.next().filter(|a| !is_option(a))?,
+                false => arguments.find(|a| !is_option(a))?,
+            };
             (first.id() == node.id()).then_some((*node, Vec::new()))
         }
         // `a max b`: an operator that is a name is a method called on the left.
@@ -1785,6 +1793,27 @@ mod tests {
     /// A script run by a path, by a shell or by `source` is called by its file
     /// name, which `callers run.sh` finds, and `run.sh.bak` or a string is not it.
     #[test]
+    fn bash_the_command_a_prefix_command_runs_is_a_call() {
+        let src = "main() {\n  sudo teardown\n  command setup\n  nohup worker.sh &\n  exec ./run.sh\n  command -v setup\n  sudo -u root fix\n  sudo\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "sudo 2:3 in fn main",
+                "teardown 2:8 in fn main",
+                "command 3:3 in fn main",
+                "setup 3:11 in fn main",
+                "nohup 4:3 in fn main",
+                "worker::sh 4:9 in fn main",
+                "exec 5:3 in fn main",
+                "run::sh 5:10 in fn main",
+                "command 6:3 in fn main",
+                "sudo 7:3 in fn main",
+                "sudo 8:3 in fn main",
+            ]
+        );
+    }
+
+    #[test]
     fn bash_scripts_are_called_by_their_file_names() {
         let src = "#!/bin/sh\n\
                    ./run.sh one\n\
@@ -1858,7 +1887,7 @@ mod tests {
                 .map(|site| site.line)
                 .collect()
         };
-        assert_eq!(lines_of("apt-get"), [1]);
+        assert_eq!(lines_of("apt-get"), [1, 3]);
         assert_eq!(lines_of("my-script.sh"), [2]);
         assert_eq!(lines_of("sh"), Vec::<usize>::new());
         // A hyphenated name finds nothing in a language whose names have none.
