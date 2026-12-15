@@ -528,6 +528,11 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
             .child_by_field_name("constructor")
             .or_else(|| node.child_by_field_name("type")),
         "instance_expression" => scala_class(&node),
+        // Go's `Store{}` and `&Store{}` build a `Store`.
+        "composite_literal" => node.child_by_field_name("type"),
+        "unary_expression" if text[node.start_byte()..].starts_with('&') => node
+            .child_by_field_name("operand")
+            .filter(|o| o.kind() == "composite_literal"),
         "object_creation_expression" => node.child_by_field_name("type").or_else(|| {
             let mut cursor = node.walk();
             node.named_children(&mut cursor)
@@ -1422,6 +1427,22 @@ mod tests {
             [
                 "Suit::make 6:15 in fn Suit::run",
                 "Suit::make 7:17 in fn Suit::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn go_a_method_called_on_a_composite_literal_is_qualified_by_its_type() {
+        let src = "package p\nfunc f() {\n\tStore{}.Load()\n\tpkg.Store{A: 1}.Run()\n\t(&Store{}).Close()\n}\n";
+        assert_eq!(
+            sites("a.go", src),
+            [
+                "Store 3:2 in fn f",
+                "Store::Load 3:10 in fn f",
+                "pkg::Store 4:6 in fn f",
+                "pkg::Store::Run 4:18 in fn f",
+                "Store 5:4 in fn f",
+                "Store::Close 5:13 in fn f",
             ]
         );
     }
