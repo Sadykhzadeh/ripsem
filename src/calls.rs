@@ -98,7 +98,9 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     let last = parts.pop().unwrap_or_default();
                     (last, parts)
                 }
-                ("java" | "csharp" | "kotlin" | "scala", "this", Some(owner)) => {
+                ("java" | "csharp" | "kotlin" | "scala", "this", Some(owner))
+                    if scope.as_deref().is_some_and(is_constructor) =>
+                {
                     let last = owner.name.rsplit("::").next().unwrap_or_default();
                     (last.to_string(), Vec::new())
                 }
@@ -153,6 +155,13 @@ fn page_script_calls(text: &str) -> Vec<CallSite> {
     }
     sites.sort_by_key(|site| (site.line, site.column));
     sites
+}
+
+/// Whether a declaration is a constructor: its name ends in its class's name, as `Store::Store` does.
+fn is_constructor(owner: &Symbol) -> bool {
+    let mut parts = owner.name.rsplit("::");
+    let last = parts.next();
+    last.is_some() && last == parts.next()
 }
 
 /// The name node a call node calls, and the qualifier written before it.
@@ -806,6 +815,14 @@ mod tests {
             sites("ledger.cpp", src),
             ["Stack 4:15 in fn ledger::Stack::Stack"]
         );
+    }
+
+    #[test]
+    fn scala_this_applied_in_a_method_is_not_a_constructor_call() {
+        let src =
+            "class Store {\n  def get(i: Int): Int = this(i)\n  def apply(i: Int): Int = i\n}\n";
+        let got = sites("Store.scala", src);
+        assert!(!got.iter().any(|s| s.starts_with("Store ")), "{got:?}");
     }
 
     #[test]

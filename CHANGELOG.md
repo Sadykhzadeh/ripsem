@@ -20,7 +20,8 @@
   at all. `: super(...)` is still not a call, for the same reason as above.
 - `ripsem callers` reads a Scala auxiliary constructor's `this(...)` as a call of
   the class, so `callers Store` finds it; before, the call was recorded under the
-  name `this`. A `this(...)` written outside a constructor is read the same way.
+  name `this`. A `this(...)` written in a method is not a constructor call and is
+  still recorded under the name `this`.
 - `ripsem callers` reads a C++ constructor that delegates, `Stack() : Stack(16)`,
   as a call of the class, so `callers Stack` finds it. A member or base named in
   the initializer list is still not a call.
