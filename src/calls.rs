@@ -582,7 +582,7 @@ fn is_private_name(node: &Node) -> bool {
 /// field names. A kind can appear with different fields in different grammars
 /// (C's `field_expression` names its receiver `argument`, Rust's `value`).
 fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
-    const MEMBERS: [(&str, &str, &str); 13] = [
+    const MEMBERS: [(&str, &str, &str); 14] = [
         ("nullsafe_member_access_expression", "object", "name"),
         ("scoped_identifier", "path", "name"),
         ("field_expression", "value", "field"),
@@ -595,6 +595,7 @@ fn member<'t>(node: &Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
         ("member_access_expression", "object", "name"),
         ("qualified_identifier", "scope", "name"),
         ("scope_resolution", "scope", "name"),
+        ("qualified_type", "package", "name"),
         ("call", "receiver", "method"),
     ];
     // A Ruby call with arguments is a call made, not a property to read a
@@ -1106,6 +1107,19 @@ mod tests {
                 "A::B::C::run 3:11 in fn f",
                 "Billing::Invoice 4:12 in fn f",
                 "Billing::Invoice::new::pay 4:24 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn go_composite_literals_of_a_package_type_keep_the_package() {
+        let src = "package p\n\nfunc f() {\n\ts := &http.Server{Addr: a}\n\tc := http.Client{}\n\tb := Box[int]{}\n}\n";
+        assert_eq!(
+            sites("a.go", src),
+            [
+                "http::Server 4:13 in fn f",
+                "http::Client 5:12 in fn f",
+                "Box 6:7 in fn f"
             ]
         );
     }

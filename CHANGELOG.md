@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a Go composite literal of a type from another package,
+  `&http.Server{...}`, as a construction of `Server` qualified by `http`, so
+  `callers Server` finds it; before, such a literal was not found at all.
 - `ripsem callers` keeps the namespace of a Ruby call on a namespaced constant:
   `Billing::Invoice.send_all` is found by `callers Invoice::send_all`; before, the
   call had no qualifier, so a qualified query missed it.
