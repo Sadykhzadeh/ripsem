@@ -161,6 +161,10 @@
   the files that declare the name and read those that changed, so a declaration
   that a same-size rewrite removed is no longer named; before, they answered from
   the index as it was.
+- `ripsem watch` and the MCP server's background watch end with a line saying so
+  when their project's `.ripsem` directory is removed, instead of writing a new
+  index with default settings into the directory; before, a removed `.ripsem`, or
+  a removed project root, was recreated by the next change.
 
 ## 0.4.0 (2026-12-14)
 

@@ -114,6 +114,15 @@ fn follow(
         while let Ok(more) = events.try_recv() {
             burst.add(more);
         }
+        // A project whose `.ripsem` directory was removed, with its root, has
+        // opted out. Indexing on would write a new index with default settings
+        // into the directory it was removed from.
+        if !config.data_dir().is_dir() {
+            let data_dir = config.data_dir();
+            let gone = crate::cli::printable(&crate::cli::show_path(&data_dir)).into_owned();
+            report(format!("stopped watching: {gone} is gone"));
+            return Ok(());
+        }
         watch_new(&burst.paths);
         // `ripsem model set` and a rebuild may have happened since the last
         // burst. Indexing under the old settings would overwrite that index.
@@ -340,6 +349,64 @@ mod tests {
             .filter(|line| line.starts_with("config unreadable"))
             .count();
         assert_eq!(unreadable, 0, "{after:?}");
+    }
+
+    /// Removing the `.ripsem` directory opts the project out, as `README.md`
+    /// says of a subdirectory. The watch must not write a new index into the
+    /// directory it left, so it ends with a report instead.
+    #[test]
+    fn a_watch_ends_when_its_data_directory_is_removed() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn a() {}\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            backend: crate::config::Backend::Hash,
+            ..Default::default()
+        };
+        config.create_data_dir().unwrap();
+
+        let (tx, reports) = channel();
+        let (events, incoming) = channel();
+        let (done, finished) = channel();
+        let data_dir = config.data_dir();
+        std::thread::spawn(move || {
+            let _ = follow(
+                config,
+                false,
+                |line| {
+                    let _ = tx.send(line);
+                },
+                &incoming,
+                |_| {},
+            );
+            let _ = done.send(());
+        });
+        let wait = Duration::from_secs(20);
+        let first = reports
+            .recv_timeout(wait)
+            .expect("a report of the first index");
+        assert!(first.starts_with("indexed"), "{first}");
+
+        std::fs::remove_dir_all(&data_dir).unwrap();
+        events
+            .send(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
+                DataChange::Content,
+            )))
+            .add_path(dir.path().join("a.rs"))))
+            .unwrap();
+        finished
+            .recv_timeout(wait)
+            .expect("the watch ends once its directory is gone");
+        assert!(
+            !data_dir.exists(),
+            "the watch wrote {} again",
+            data_dir.display()
+        );
+        let last: Vec<String> = reports.try_iter().collect();
+        assert!(
+            last.iter().any(|line| line.starts_with("stopped watching")),
+            "{last:?}"
+        );
     }
 
     /// A scanner holding the index file open fails a save, and the server
