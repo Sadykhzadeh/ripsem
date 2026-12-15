@@ -1,4 +1,4 @@
-//! Call sites in sour        ("scala", "instance_expression") => callee(scala_class(node)?, text),e text, read from the tree-sitter grammars the chunker
+//! Call sites in source text, read from the tree-sitter grammars the chunker
 //! already links. A call is a node the grammar gives call syntax: `f(x)`,
 //! `a.b()`, `pkg::f()`, `new X()`, a Rust macro invocation. A name inside a
 //! string or a comment is no node of that kind, so it is never a call.
