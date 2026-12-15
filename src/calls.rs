@@ -89,7 +89,9 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     usize::from(is_private_name(&name)),
                 ),
             };
-            let file_name = spec.name == "bash" && !qualifier.is_empty();
+            let file_name = spec.name == "bash"
+                && !qualifier.is_empty()
+                && !text[name.start_byte()..name.end_byte()].contains("::");
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
             let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
                 ("php", "self" | "static", Some(owner)) if qualifier.is_empty() => {
@@ -377,6 +379,19 @@ fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<Stri
 /// kept whole.
 fn shell_file_name(node: &Node, text: &str) -> (String, Vec<String>, usize) {
     let word = &text[node.start_byte()..node.end_byte()];
+    // A namespaced function, `lib::log`, is a path as `Lib::log` is elsewhere.
+    if !word.contains('/') && word.contains("::") {
+        let mut parts: Vec<&str> = word.split("::").collect();
+        if parts.iter().all(|part| !part.is_empty()) {
+            let callee = parts.pop().unwrap_or_default();
+            let shift = word.len() - callee.len();
+            return (
+                callee.to_string(),
+                parts.into_iter().map(str::to_string).collect(),
+                shift,
+            );
+        }
+    }
     let shift = word.rfind('/').map_or(0, |at| at + 1);
     let mut parts: Vec<&str> = word[shift..].split('.').collect();
     if parts.iter().any(|part| part.is_empty()) {
@@ -1811,6 +1826,36 @@ mod tests {
                 "sudo 8:3 in fn main",
             ]
         );
+    }
+
+    #[test]
+    fn bash_a_namespaced_function_is_called_by_its_path() {
+        let src = "lib::log() { :; }\nlib::log hello\nother::deep::run\nx=$(lib::log)\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                ": 1:14 in fn lib::log",
+                "lib::log 2:6 in -",
+                "other::deep::run 3:14 in -",
+                "lib::log 4:10 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_a_namespaced_function_answers_its_path_and_its_name() {
+        let src = "lib::log hello\nx=$(other::log)\nlog\n";
+        let spec = crate::lang::detect(Path::new("a.sh")).unwrap();
+        let lines_of = |name: &str| -> Vec<usize> {
+            let query = crate::callers::Query::parse(name).unwrap();
+            call_sites(src, &spec)
+                .iter()
+                .filter(|site| query.matches(site))
+                .map(|site| site.line)
+                .collect()
+        };
+        assert_eq!(lines_of("lib::log"), [1]);
+        assert_eq!(lines_of("log"), [1, 2, 3]);
     }
 
     #[test]

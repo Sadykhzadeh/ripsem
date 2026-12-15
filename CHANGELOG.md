@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In a shell script, a command named with `::`, the namespaced function `lib::log` that many scripts
+  declare, is a call of `log` with the qualifier `lib`, so `ripsem callers lib::log` and `callers log`
+  find it; before, its whole name was the callee and neither query matched.
+
 - In a shell script, the command that `command`, `sudo`, `nohup`, `exec` or `nice` starts is a call as
   well: `sudo teardown` is a call of `teardown`, and `exec ./run.sh` of `run.sh`. It is the first
   argument only, and not an option, so `command -v setup` and `sudo -u root fix` name no call of theirs.
