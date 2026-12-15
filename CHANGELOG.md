@@ -165,6 +165,10 @@
   when their project's `.ripsem` directory is removed, instead of writing a new
   index with default settings into the directory; before, a removed `.ripsem`, or
   a removed project root, was recreated by the next change.
+- `ripsem callers` reads a C++ delegating constructor that names its own class
+  with a qualifier, `Stack(int a, int b) : Stack::Stack(a) {}`, as a call of the
+  class, as it already did for the unqualified `: Stack(a)`; a qualifier naming
+  another class is still not a call.
 
 ## 0.4.0 (2026-12-14)
 
