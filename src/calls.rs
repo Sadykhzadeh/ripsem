@@ -98,7 +98,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     let last = parts.pop().unwrap_or_default();
                     (last, parts)
                 }
-                ("java" | "csharp" | "kotlin", "this", Some(owner)) => {
+                ("java" | "csharp" | "kotlin" | "scala", "this", Some(owner)) => {
                     let last = owner.name.rsplit("::").next().unwrap_or_default();
                     (last.to_string(), Vec::new())
                 }
@@ -782,6 +782,14 @@ mod tests {
                 "this::cache::get 7:49 in fn Store::load",
             ]
         );
+    }
+
+    #[test]
+    fn scala_this_auxiliary_constructor_call_is_a_call_of_the_class() {
+        let src = "class Store(val name: String) {\n\
+                   \x20 def this() = this(\"default\")\n\
+                   }\n";
+        assert_eq!(sites("Store.scala", src), ["Store 2:16 in fn Store::this"]);
     }
 
     #[test]
