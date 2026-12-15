@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The chunking revision moves from 53 to 54, so the next `ripsem index` cuts every file again and
+  a JavaScript or TypeScript method with a computed name is read as the entry above describes,
+  in an index built before this change.
 - A JavaScript or TypeScript method with a computed name, `[Symbol.iterator]() {}`, is no longer
   declared under the first identifier of the expression, `Box::Symbol`; it has no name to find it by.
 - A Go method called on a composite literal, `Store{}.Load()`, `pkg.Store{}.Load()` or `(&Store{}).Load()`, is
