@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 53;
+const REVISION: u32 = 54;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -330,7 +330,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (53, expected),
+            (54, expected),
             "{seen}"
         );
     }
@@ -658,6 +658,12 @@ mod cutting {
             .iter()
             .flat_map(|c| c.declarations.iter().map(|d| d.symbol.label()))
             .collect()
+    }
+
+    #[test]
+    fn a_javascript_computed_method_name_is_not_declared_as_its_first_identifier() {
+        let js = "class Box {\n  [Symbol.iterator]() { return 1; }\n  [key]() { return 2; }\n  open() { return 3; }\n}\n";
+        assert_eq!(declared_labels("a.js", js), ["class Box", "fn Box::open"]);
     }
 
     #[test]

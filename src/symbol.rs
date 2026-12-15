@@ -695,6 +695,11 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
     // wrapped in thousands of parentheses, deeper than the thread's stack.
     let mut pending = vec![*node];
     while let Some(node) = pending.pop() {
+        // `[Symbol.iterator]` is an expression, not a name: its first identifier
+        // would declare a method that the class does not have.
+        if node.kind() == "computed_property_name" {
+            continue;
+        }
         if is_name_leaf(node.kind()) || is_qualified_name(node.kind()) {
             // The `#` of a JavaScript private name is not part of the name.
             let hash = usize::from(node.kind() == "private_property_identifier");

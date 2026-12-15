@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The chunking revision moves from 53 to 54, so the next `ripsem index` cuts every file again and
+  a JavaScript or TypeScript method with a computed name is read as the entry above describes,
+  in an index built before this change.
+- A JavaScript or TypeScript method with a computed name, `[Symbol.iterator]() {}`, is no longer
+  declared under the first identifier of the expression, `Box::Symbol`; it has no name to find it by.
+- A Go method called on a composite literal, `Store{}.Load()`, `pkg.Store{}.Load()` or `(&Store{}).Load()`, is
+  a call of `Store::Load` in `ripsem callers`, as `new Store().load()` is elsewhere; before, the type was dropped.
+- `self::` and `static::` in a PHP enum name the enum in `ripsem callers`, as they name the class in a
+  class, a trait or an interface; before, they stayed `self` and `static`, so `Suit::make` did not find them.
 - `find_callers` answers an `offset` past its last call with `No further matches`, as the command
   line does, instead of the ranked tools' "past the last hit this search ranks", which it does not do.
 - `--lang ruby` takes the Ruby files named by their whole name, `Rakefile` and `Gemfile`, and
