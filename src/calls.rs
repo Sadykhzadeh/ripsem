@@ -838,6 +838,25 @@ mod tests {
         );
     }
 
+    /// A C++ struct delegates to its own constructor the way a class does.
+    #[test]
+    fn cpp_struct_delegating_constructor_is_a_call_of_the_struct() {
+        let src = "struct Pair {\n  Pair(int a, int b) : Pair(a) {}\n  Pair(int a) {}\n};\n";
+        assert_eq!(sites("pair.cpp", src), ["Pair 2:24 in fn Pair::Pair"]);
+    }
+
+    /// Structs without methods, in C, Rust and Go, do not own any call; a call
+    /// beside them stays a call of the function it sits in.
+    #[test]
+    fn structs_without_methods_do_not_change_who_calls_what() {
+        let c = "struct P { int x; };\nint f(void) { return g(); }\n";
+        assert_eq!(sites("p.c", c), ["g 2:22 in fn f"]);
+        let rust = "struct Foo { x: i32 }\nfn f() -> i32 { g() }\n";
+        assert_eq!(sites("f.rs", rust), ["g 2:17 in fn f"]);
+        let go = "package main\n\ntype Foo struct{ x int }\n\nfunc f() int { return g() }\n";
+        assert_eq!(sites("f.go", go), ["g 5:23 in fn f"]);
+    }
+
     #[test]
     fn scala_this_applied_in_a_method_is_not_a_constructor_call() {
         let src =

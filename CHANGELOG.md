@@ -169,6 +169,10 @@
   with a qualifier, `Stack(int a, int b) : Stack::Stack(a) {}`, as a call of the
   class, as it already did for the unqualified `: Stack(a)`; a qualifier naming
   another class is still not a call.
+- A C++ `struct` is read as a container, as a `class` already was: a method
+  body in it is cut into its own pieces, and a call in its body, such as a
+  delegating constructor, is a call of the struct. Structs in C, Rust and Go
+  have no methods in their body, so they are unchanged.
 
 ## 0.4.0 (2026-12-14)
 

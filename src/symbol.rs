@@ -24,7 +24,7 @@ impl Symbol {
     pub fn is_container(&self) -> bool {
         matches!(
             self.kind.as_str(),
-            "impl" | "class" | "record" | "object" | "trait" | "interface" | "mod"
+            "impl" | "class" | "struct" | "record" | "object" | "trait" | "interface" | "mod"
         )
     }
 

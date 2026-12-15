@@ -563,6 +563,22 @@ mod cutting {
         assert_eq!(cut_code("a.rs", src), [(1, 1, "impl Road".into())]);
     }
 
+    /// A C++ struct with methods is a class in all but its default access, so it
+    /// is cut into the same pieces as the class with the same body.
+    #[test]
+    fn a_cpp_struct_with_methods_is_cut_as_a_class_is() {
+        let body = "  void a() {\n    1;\n  }\n\n  void b() {\n    2;\n  }\n";
+        let as_struct = format!("struct Box {{\n{body}}};\n");
+        let as_class = format!("class Box {{\n{body}}};\n");
+        let ranges = |src: &str| -> Vec<(usize, usize)> {
+            cut_code("box.cpp", src)
+                .into_iter()
+                .map(|(s, e, _)| (s, e))
+                .collect()
+        };
+        assert_eq!(ranges(&as_struct), ranges(&as_class));
+    }
+
     #[test]
     fn a_file_without_declarations_to_cut_out_is_one_record() {
         let src = "use a::b;\nuse a::c;\nconst X: u8 = 1;\n";
