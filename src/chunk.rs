@@ -706,6 +706,19 @@ mod cutting {
     }
 
     #[test]
+    fn a_ruby_class_named_by_a_scope_keeps_the_whole_name() {
+        let src = "class Billing::Invoice\n  def pay\n  end\nend\n\nmodule Billing::Util\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", src),
+            [
+                "class Billing::Invoice",
+                "fn Billing::Invoice::pay",
+                "mod Billing::Util"
+            ]
+        );
+    }
+
+    #[test]
     fn a_c_function_pointer_field_is_a_field_not_a_function() {
         let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
         assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);

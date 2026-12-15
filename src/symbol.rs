@@ -708,13 +708,13 @@ fn is_name_leaf(kind: &str) -> bool {
         )
 }
 
-/// What C# and PHP call `Foo.Bar` and `App\Http`, and C++ `net::http`, in a
+/// What C# and PHP call `Foo.Bar` and `App\Http`, C++ `net::http` and Ruby `A::B`, in a
 /// namespace.
 #[cfg(feature = "treesitter")]
 fn is_qualified_name(kind: &str) -> bool {
     matches!(
         kind,
-        "qualified_name" | "namespace_name" | "nested_namespace_specifier"
+        "qualified_name" | "namespace_name" | "nested_namespace_specifier" | "scope_resolution"
     )
 }
 
