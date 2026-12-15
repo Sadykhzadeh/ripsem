@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The chunking revision moves from 49 to 50, so the next `ripsem index` cuts every
+  file again and the outline of a C function-pointer field or a Scala auxiliary
+  constructor is corrected in an index built before this change.
 - `outline` and `symbol` name a Scala auxiliary constructor `def this(...)` after
   its class, as `Store::Store`, the way Java and Kotlin constructors are named; before,
   it was listed as `Store::this`.
