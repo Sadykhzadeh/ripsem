@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A `.h` header written in C++ (a `class`, `namespace` or `template` line, an access label
+  or a `::` path outside comments) is read with the C++ grammar by `outline`, `symbol`,
+  `callers` and the chunking; before, every `.h` was read as C, so a class was listed as a
+  function and its methods were missing. `--lang c` still selects it.
 - The chunking revision moves from 51 to 52, so the next `ripsem index` cuts every
   file again and a C or C++ prototype that returns a pointer or reference, a Ruby
   class named by a scope, and a Markdown file with an HTML comment or `+++` front

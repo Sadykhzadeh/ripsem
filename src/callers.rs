@@ -110,13 +110,13 @@ pub fn find(root: &Path, files: &[&str], query: &Query) -> Vec<Found> {
 }
 
 fn in_file(root: &Path, rel: &str, query: &Query) -> Vec<Found> {
-    let Some(spec) = crate::lang::detect(Path::new(rel)) else {
-        return Vec::new();
-    };
     let Ok(bytes) = std::fs::read(root.join(rel)) else {
         return Vec::new();
     };
     let text = walk::decode_text(&bytes);
+    let Some(spec) = crate::lang::detect_text(Path::new(rel), &text) else {
+        return Vec::new();
+    };
     if !has_word(&text, query.callee.as_str()) {
         return Vec::new();
     }

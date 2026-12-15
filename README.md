@@ -266,7 +266,9 @@ more results below this; pass --offset 2 to see them
   `java`, `c`, `cpp` (`c++`), `ruby` (`rb`), `csharp` (`cs`, `c#`), `php`,
   `scala`, `kotlin` (`kt`), `bash` (`sh`, `shell`), `json`, `css`, `html`,
   `markdown` (`md`) and `yaml` (`yml`). Any other value is an extension:
-  `--lang toml` finds `.toml` files.
+  `--lang toml` finds `.toml` files. A `.h` header is read as C++ when it has a
+  `class`, `namespace` or `template` line, an access label or a `::` path, and as C
+  otherwise; `--lang` still names it by its extension, `c`.
 - `-g, --glob <GLOB>` keeps only hits whose path matches, as ripgrep's `-g`
   does, and a leading `!` leaves matching paths out: `-g '*.rs' -g
   '!*_test.rs'`. A directory counts for the files inside it, so

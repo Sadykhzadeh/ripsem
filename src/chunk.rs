@@ -136,7 +136,7 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
         return chunks;
     }
     #[cfg(feature = "treesitter")]
-    if let Some(spec) = crate::lang::detect(path)
+    if let Some(spec) = crate::lang::detect_text(path, text)
         && let Some(chunks) =
             crate::semantic::chunk(text, &spec, config.max_chunk_lines, config.chunk_overlap)
         && !chunks.is_empty()
@@ -716,6 +716,24 @@ mod cutting {
                 "mod Billing::Util"
             ]
         );
+    }
+
+    #[test]
+    fn a_cpp_header_named_dot_h_is_read_as_cpp_and_a_c_one_as_c() {
+        let cpp = "#pragma once\nnamespace ui {\nclass Widget {\n public:\n  void draw();\n};\n}\n";
+        let labels = |file: &str, src: &str| -> Vec<String> {
+            let config = Config::default();
+            chunk_source(Path::new(file), src, &config)
+                .iter()
+                .flat_map(|c| c.declarations.iter().map(|d| d.symbol.label()))
+                .collect()
+        };
+        assert!(labels("w.h", cpp).contains(&"fn ui::Widget::draw".to_string()));
+        let c = "#include <stdio.h>\n// class Foo { ... } is C++\nint add(int a, int b);\nstruct node *make(void);\n";
+        let mut found = labels("a.h", c);
+        found.sort();
+        found.dedup();
+        assert_eq!(found, ["fn add", "fn make"]);
     }
 
     #[test]

@@ -180,6 +180,55 @@ pub fn detect(path: &Path) -> Option<LangSpec> {
     })
 }
 
+/// [`detect`] for a file whose text is at hand: a `.h` header that is written in
+/// C++ is read with the C++ grammar, as the C one gives a class or a namespace
+/// no meaning.
+#[cfg(feature = "treesitter")]
+pub fn detect_text(path: &Path, text: &str) -> Option<LangSpec> {
+    let is_header = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("h"));
+    if is_header && looks_like_cpp(text) {
+        return detect(Path::new("x.hpp"));
+    }
+    detect(path)
+}
+
+/// Whether a header uses what only C++ has: a `class`, `namespace` or `template`
+/// opening a line, an access label, or a `::` path, outside comments and
+/// preprocessor lines.
+#[cfg(feature = "treesitter")]
+fn looks_like_cpp(text: &str) -> bool {
+    let mut in_block = false;
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        if in_block {
+            in_block = !line.contains("*/");
+            return false;
+        }
+        if line.starts_with("/*") {
+            in_block = !line.contains("*/");
+            return false;
+        }
+        if line.starts_with("//") || line.starts_with('#') || line.starts_with('*') {
+            return false;
+        }
+        const OPENERS: [&str; 9] = [
+            "class ",
+            "namespace ",
+            "template<",
+            "template <",
+            "using namespace ",
+            "public:",
+            "private:",
+            "protected:",
+            "extern \"C++\"",
+        ];
+        OPENERS.iter().any(|o| line.starts_with(o)) || line.contains("::")
+    })
+}
+
 /// The body of a `<script>` element in an HTML page: its byte range in the
 /// page and the row and column where it starts.
 #[cfg(feature = "treesitter")]
