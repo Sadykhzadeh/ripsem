@@ -98,6 +98,10 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     let last = parts.pop().unwrap_or_default();
                     (last, parts)
                 }
+                ("java", "this", Some(owner)) => {
+                    let last = owner.name.rsplit("::").next().unwrap_or_default();
+                    (last.to_string(), Vec::new())
+                }
                 _ => (callee, qualifier),
             };
             sites.push(CallSite {
@@ -181,6 +185,12 @@ fn call_of<'t>(
         ("go", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("go", "composite_literal") => callee(node.child_by_field_name("type")?, text),
         ("java", "method_invocation") => named_call(node, "name", "object", text),
+        // `this(...)` runs a constructor of the class it sits in; `super(...)`
+        // names a class this file does not say, so it is not a call here.
+        ("java", "explicit_constructor_invocation") => {
+            let keyword = node.child(0).filter(|k| k.kind() == "this")?;
+            Some((keyword, Vec::new()))
+        }
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("csharp", "invocation_expression") => callee(node.child_by_field_name("function")?, text),
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
@@ -764,6 +774,18 @@ mod tests {
                 "this::cache::get 7:49 in fn Store::load",
             ]
         );
+    }
+
+    #[test]
+    fn java_this_constructor_call_is_a_call_of_the_class() {
+        let src = "class Chain {\n\
+                   \x20   Chain() {\n\
+                   \x20       this(0);\n\
+                   \x20   }\n\
+                   \x20   Chain(int size) {\n\
+                   \x20   }\n\
+                   }\n";
+        assert_eq!(sites("Chain.java", src), ["Chain 3:9 in fn Chain::Chain"]);
     }
 
     #[test]

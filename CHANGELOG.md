@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a Java `this(...)` as a call of the constructor of the
+  class it sits in, so `callers Chain` finds the delegation in `Chain()`; before,
+  the delegation was not a call at all. A Java `super(...)` is still not a call,
+  as the superclass it names is not known from its file.
 - `ripsem callers` reads a PHP `(new self)->load()`, `(new static)->load()` and
   `new self()` as a construction of the enclosing class, so `callers Store::load`
   finds the `load` call on it; before, `self` and `static` were left as they were.
