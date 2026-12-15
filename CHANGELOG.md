@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Markdown front matter between `+++` lines, as Hugo writes it in TOML, is read as front
+  matter as the `---` form is, so a `# comment` in it is no longer a heading; before,
+  it was listed by `outline` and split the chunking there.
 - A line that starts with `#` inside a Markdown HTML comment, `<!-- ... -->` over several
   lines, is no longer read as a heading by `outline`, `symbol` or the chunking; before,
   commented-out text split the section it sat in.

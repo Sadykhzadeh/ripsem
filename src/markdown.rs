@@ -129,12 +129,15 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
 }
 
 fn front_matter_end(lines: &[&str]) -> Option<usize> {
-    if lines.first()?.trim_end() != "---" {
-        return None;
-    }
+    // YAML front matter sits between `---` lines, TOML front matter between `+++`.
+    let fence = match lines.first()?.trim_end() {
+        "---" => "---",
+        "+++" => "+++",
+        _ => return None,
+    };
     lines[1..]
         .iter()
-        .position(|l| matches!(l.trim_end(), "---" | "..."))
+        .position(|l| l.trim_end() == fence || (fence == "---" && l.trim_end() == "..."))
         .map(|i| i + 1)
 }
 
@@ -488,6 +491,13 @@ mod tests {
         assert_eq!(names, ["Real", "Next"]);
         let chunks = cut(text);
         assert!(chunks.iter().all(|c| !c.text.starts_with("# Hidden")));
+    }
+
+    #[test]
+    fn toml_front_matter_hides_its_comments_from_the_headings() {
+        let text = "+++\n# site settings\ntitle = \"x\"\n+++\n# Real\nbody\n";
+        let names: Vec<String> = headings(text).into_iter().map(|d| d.symbol.name).collect();
+        assert_eq!(names, ["Real"]);
     }
 
     #[test]
