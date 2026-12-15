@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a construction through a qualified type name as a call of
+  the type: Java `new Outer.Inner()` and `new pkg.Outer<T>()`, C# `new ns.Outer()`,
+  Scala `new pkg.Outer.Inner()` and Rust `a::b::Config { .. }`, with the names
+  before the last as its qualifier; before, such a construction was not found at
+  all, not even by its bare name.
 - `ripsem callers` finds a C++ member call that names template arguments, such as
   `reader.read<int>(3)`, `reader->read<int>(3)` and `reader.template read<int>(3)`,
   with its receiver; before, the call was not found at all.

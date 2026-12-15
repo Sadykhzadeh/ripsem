@@ -267,9 +267,12 @@ fn call_of<'t>(
         ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("scala", "instance_expression") => {
             let mut cursor = node.walk();
-            let class = node
-                .named_children(&mut cursor)
-                .find(|c| matches!(c.kind(), "type_identifier" | "generic_type"))?;
+            let class = node.named_children(&mut cursor).find(|c| {
+                matches!(
+                    c.kind(),
+                    "type_identifier" | "generic_type" | "stable_type_identifier"
+                )
+            })?;
             callee(class, text)
         }
         // The callee is the first child; its arguments and a trailing lambda follow.
@@ -299,13 +302,27 @@ fn php_method<'t>(node: &Node<'t>, receiver: &str, text: &str) -> Option<(Node<'
     Some((name, qualifier(node.child_by_field_name(receiver), text)))
 }
 
-/// PHP's `\App\Store` or `App\Store`: the last name is the callee and the names
-/// before it are the namespace.
+/// The kinds that hold a name with its qualifier as a flat list of names.
+fn is_dotted_path(node: &Node) -> bool {
+    matches!(
+        node.kind(),
+        "qualified_name"
+            | "scoped_type_identifier"
+            | "stable_type_identifier"
+            | "stable_identifier"
+    )
+}
+
+/// A name written with its namespace or outer types, as PHP's `\App\Store`, C#'s
+/// `System.Text.StringBuilder`, Java's `Outer.Inner` and Rust's `a::Config` in a
+/// struct expression: the last name is the callee and the names before it are
+/// the qualifier. A generic name stands for its own name, not its arguments.
 fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     let mut names = Vec::new();
     let mut pending = vec![*node];
     while let Some(at) = pending.pop() {
-        if at.kind() == "name" {
+        let at = unwrap(at);
+        if is_name(&at) {
             names.push(at);
             continue;
         }
@@ -408,7 +425,7 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     if is_name(&node) {
         return Some((node, Vec::new()));
     }
-    if node.kind() == "qualified_name" {
+    if is_dotted_path(&node) {
         return qualified_name(&node, text);
     }
     if let Some(path) = nested_path(&node, text) {
@@ -471,7 +488,7 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
     }
-    if node.kind() == "qualified_name" {
+    if is_dotted_path(&node) {
         let (name, mut segments) = qualified_name(&node, text)?;
         segments.push(name_text(&name, text));
         return Some(segments);
@@ -529,7 +546,9 @@ fn unwrap(node: Node) -> Node {
 /// A node that names something, as a bare name, `self`, or a type's name.
 fn is_name(node: &Node) -> bool {
     let kind = node.kind();
-    let scoped = kind.starts_with("scoped") || kind.starts_with("qualified");
+    let scoped = ["scoped", "qualified", "stable"]
+        .iter()
+        .any(|prefix| kind.starts_with(prefix));
     let leaf = kind.ends_with("identifier") && !scoped;
     leaf || matches!(
         kind,
@@ -1048,6 +1067,32 @@ mod tests {
                 "reader::read 4:19 in fn f"
             ]
         );
+    }
+
+    #[test]
+    fn a_construction_through_a_qualified_type_name_is_a_call_of_the_type() {
+        let java = "class A {\n void f() {\n  new Outer.Inner();\n  new pkg.Outer<T>(1);\n  new Outer.Inner().run();\n }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            [
+                "Outer::Inner 3:13 in fn A::f",
+                "pkg::Outer 4:11 in fn A::f",
+                "Outer::Inner 5:13 in fn A::f",
+                "Outer::Inner::run 5:21 in fn A::f"
+            ]
+        );
+        let csharp = "class A {\n void F() {\n  new Outer.Inner();\n  new ns.Outer<T>(1);\n }\n}\n";
+        assert_eq!(
+            sites("a.cs", csharp),
+            ["Outer::Inner 3:13 in fn A::F", "ns::Outer 4:10 in fn A::F"]
+        );
+        let scala = "object A {\n def f() = {\n  new pkg.Outer.Inner(1)\n }\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            ["pkg::Outer::Inner 3:17 in fn A::f"]
+        );
+        let rust = "fn f() {\n    a::b::Config { x: 1 };\n}\n";
+        assert_eq!(sites("a.rs", rust), ["a::b::Config 2:11 in fn f"]);
     }
 
     #[test]
