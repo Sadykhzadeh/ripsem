@@ -296,16 +296,7 @@ fn call_of<'t>(
             Some((operator, qualifier(node.named_child(0), text)))
         }
         ("scala", "call_expression") => callee(node.child_by_field_name("function")?, text),
-        ("scala", "instance_expression") => {
-            let mut cursor = node.walk();
-            let class = node.named_children(&mut cursor).find(|c| {
-                matches!(
-                    c.kind(),
-                    "type_identifier" | "generic_type" | "stable_type_identifier"
-                )
-            })?;
-            callee(class, text)
-        }
+        ("scala", "instance_expression") => callee(scala_class(node)?, text),
         // The callee is the first child; its arguments and a trailing lambda follow.
         ("kotlin", "call_expression") => callee(node.named_child(0)?, text),
         ("php", "function_call_expression") => callee(node.child_by_field_name("function")?, text),
@@ -327,12 +318,23 @@ fn call_of<'t>(
 /// The class a Scala `new Store(1)` builds.
 fn scala_class<'t>(node: &Node<'t>) -> Option<Node<'t>> {
     let mut cursor = node.walk();
-    node.named_children(&mut cursor).find(|c| {
+    let class = node.named_children(&mut cursor).find(|c| {
         matches!(
             c.kind(),
-            "type_identifier" | "generic_type" | "stable_type_identifier"
+            "type_identifier" | "generic_type" | "stable_type_identifier" | "compound_type"
         )
-    })
+    })?;
+    // `new Store(1) with T` builds a `Store`: the class is the base of the compound.
+    match class.kind() {
+        "compound_type" => {
+            let base = class.child_by_field_name("base")?;
+            match base.kind() {
+                "applied_constructor_type" => base.named_child(0),
+                _ => Some(base),
+            }
+        }
+        _ => Some(class),
+    }
 }
 
 /// A PHP method call `$o->name()`, `$o?->name()` or `Class::name()`. A method
@@ -1519,6 +1521,21 @@ mod tests {
                 "Widget::run 2:16 in fn f",
                 "Widget::make 3:12 in fn f",
                 "A::B::go 4:10 in fn f",
+            ]
+        );
+    }
+
+    #[test]
+    fn scala_new_with_a_trait_is_a_call_of_the_class() {
+        let src = "object O {\n  def f() = {\n    new Store with T\n    new Store(1) with T { def x = 1 }\n    (new Store with T).m()\n    new a.Store with T\n  }\n}\n";
+        assert_eq!(
+            sites("a.scala", src),
+            [
+                "Store 3:9 in fn O::f",
+                "Store 4:9 in fn O::f",
+                "Store 5:10 in fn O::f",
+                "Store::m 5:24 in fn O::f",
+                "a::Store 6:11 in fn O::f",
             ]
         );
     }
