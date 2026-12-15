@@ -268,7 +268,7 @@ more results below this; pass --offset 2 to see them
   `markdown` (`md`) and `yaml` (`yml`). Any other value is an extension:
   `--lang toml` finds `.toml` files. A `.h` header is read as C++ when it has a
   `class`, `namespace` or `template` line, an access label or a `::` path, and as C
-  otherwise; `--lang` still names it by its extension, `c`.
+  otherwise; the path does not say which, so `--lang cpp` and `--lang c` both take a `.h` file, and `--lang '!cpp'` keeps it. `--lang ruby` takes `Rakefile`, `Gemfile` and the other Ruby files named by their whole name.
 - `-g, --glob <GLOB>` keeps only hits whose path matches, as ripgrep's `-g`
   does, and a leading `!` leaves matching paths out: `-g '*.rs' -g
   '!*_test.rs'`. A directory counts for the files inside it, so

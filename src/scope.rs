@@ -218,19 +218,15 @@ impl Scope {
         if !self.prefixes.is_empty() && !self.prefixes.iter().any(|p| path_in_scope(path, p)) {
             return false;
         }
-        if let Some((exts, _)) = &self.langs {
-            let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
-                return false;
-            };
-            if !exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
-                return false;
-            }
+        if let Some((exts, _)) = &self.langs
+            && !crate::lang::admits(Path::new(path), exts, true)
+        {
+            return false;
         }
-        if let Some((exts, _)) = &self.not_langs {
-            let ext = Path::new(path).extension().and_then(|e| e.to_str());
-            if ext.is_some_and(|ext| exts.iter().any(|e| e.eq_ignore_ascii_case(ext))) {
-                return false;
-            }
+        if let Some((exts, _)) = &self.not_langs
+            && crate::lang::admits(Path::new(path), exts, false)
+        {
+            return false;
         }
         if let Some((_, paths)) = &self.changed
             && !paths.contains(path)
@@ -293,6 +289,21 @@ mod tests {
         Scope::new(prefix, &strings(langs), &strings(globs))
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn a_language_takes_files_named_for_it_and_a_header_that_may_be_cpp() {
+        let ruby = scope(None, &["ruby"], &[]);
+        assert!(ruby.admits("Rakefile") && ruby.admits("a/Gemfile") && ruby.admits("x.rb"));
+        assert!(!ruby.admits("Makefile"));
+        let cpp = scope(None, &["cpp"], &[]);
+        assert!(cpp.admits("a/w.h") && cpp.admits("w.hpp"));
+        let c = scope(None, &["c"], &[]);
+        assert!(c.admits("w.h") && !c.admits("w.hpp"));
+        let not_cpp = scope(None, &["!cpp"], &[]);
+        assert!(not_cpp.admits("w.h") && !not_cpp.admits("w.hpp"));
+        let not_ruby = scope(None, &["!ruby"], &[]);
+        assert!(!not_ruby.admits("Rakefile") && not_ruby.admits("a.py"));
     }
 
     #[test]

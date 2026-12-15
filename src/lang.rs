@@ -1,4 +1,3 @@
-#[cfg(feature = "treesitter")]
 use std::path::Path;
 
 #[cfg(feature = "treesitter")]
@@ -147,6 +146,34 @@ pub fn extensions(value: &str) -> Vec<String> {
             ext => vec![ext.to_string()],
         },
     }
+}
+
+/// Whether a path is in one of the languages whose extensions are `exts`, as
+/// `--lang` asks. A file is in a language by its extension, or by its whole name
+/// when it is one of [`NAMED_FILES`]. A `.h` header may be C or C++ and the path
+/// does not say which, so `loose` lets it answer a C++ extension too; a leave-out
+/// is not loose, so `--lang '!cpp'` keeps every C header.
+pub fn admits(path: &Path, exts: &[String], loose: bool) -> bool {
+    let has = |wanted: &str| exts.iter().any(|e| e.eq_ignore_ascii_case(wanted));
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if has(ext) {
+            return true;
+        }
+        if loose && ext.eq_ignore_ascii_case("h") && has("hpp") {
+            return true;
+        }
+    }
+    let named = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .and_then(|n| NAMED_FILES.iter().find(|(file, _)| *file == n));
+    named.is_some_and(|(_, lang)| {
+        LANGS
+            .iter()
+            .find(|l| l.name == *lang)
+            .is_some_and(|l| l.exts.iter().any(|e| has(e)))
+    })
 }
 
 /// Files that name their language by their whole name, as Ruby's build files do.

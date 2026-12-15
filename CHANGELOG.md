@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--lang ruby` takes the Ruby files named by their whole name, `Rakefile` and `Gemfile`, and
+  `--lang cpp` takes a `.h` header, which may be C or C++ and whose path does not say which, as
+  `--lang c` does; before, `--lang` looked at the extension alone. `--lang '!cpp'` still keeps
+  every `.h` file.
 - The chunking revision moves from 52 to 53, so the next `ripsem index` cuts every file
   again and a C++ `.h` header, a file with a file-scoped namespace, and a `.ru`, `.rbw`,
   `.phtml`, `.csx`, `Rakefile` or `Gemfile` file are read as the entries above describe,
@@ -21,11 +25,11 @@
 - `.ru`, `.rbw`, `.phtml` and `.csx` files are read as Ruby, PHP and C#, and so are the
   Ruby build files `Rakefile`, `Gemfile`, `Guardfile`, `Vagrantfile` and `Podfile`, which
   have no extension; before, they were chunked as plain text with no declarations or
-  calls. `--lang ruby` selects the named files by extension only, so it misses them.
+  calls.
 - A `.h` header written in C++ (a `class`, `namespace` or `template` line, an access label
   or a `::` path outside comments) is read with the C++ grammar by `outline`, `symbol`,
   `callers` and the chunking; before, every `.h` was read as C, so a class was listed as a
-  function and its methods were missing. `--lang c` still selects it.
+  function and its methods were missing.
 - The chunking revision moves from 51 to 52, so the next `ripsem index` cuts every
   file again and a C or C++ prototype that returns a pointer or reference, a Ruby
   class named by a scope, and a Markdown file with an HTML comment or `+++` front
