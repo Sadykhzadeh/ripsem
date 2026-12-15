@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a shell script, the command that `time` or `builtin` starts is a call too, as after `sudo`:
+  `time build` is a call of `build`.
 - In a shell script, a command named with `::`, the namespaced function `lib::log` that many scripts
   declare, is a call of `log` with the qualifier `lib`, so `ripsem callers lib::log` and `callers log`
   find it; before, its whole name was the callee and neither query matched.

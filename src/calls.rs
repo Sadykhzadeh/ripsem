@@ -262,7 +262,10 @@ fn call_of<'t>(
             let runner = runner.rsplit('/').next().unwrap_or(runner);
             // `sudo teardown` runs `teardown`: after a command that only starts
             // another, the first argument is the call, if it is no option.
-            let starts_another = matches!(runner, "command" | "sudo" | "nohup" | "exec" | "nice");
+            let starts_another = matches!(
+                runner,
+                "command" | "sudo" | "nohup" | "exec" | "nice" | "time" | "builtin"
+            );
             if !starts_another
                 && !matches!(
                     runner,
@@ -1856,6 +1859,21 @@ mod tests {
         };
         assert_eq!(lines_of("lib::log"), [1]);
         assert_eq!(lines_of("log"), [1, 2, 3]);
+    }
+
+    #[test]
+    fn bash_the_command_time_or_builtin_runs_is_a_call() {
+        let src = "main() {\n  time build\n  builtin cd /tmp\n  time -p slow\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "time 2:3 in fn main",
+                "build 2:8 in fn main",
+                "builtin 3:3 in fn main",
+                "cd 3:11 in fn main",
+                "time 4:3 in fn main",
+            ]
+        );
     }
 
     #[test]
