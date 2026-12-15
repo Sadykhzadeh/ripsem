@@ -505,11 +505,13 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
 /// Wrappers around a callee that name it in a field: `f::<T>` is a generic
 /// function, `Vec<T>` a generic type.
 fn unwrap(node: Node) -> Node {
-    const WRAPPERS: [&str; 4] = [
+    const WRAPPERS: [&str; 6] = [
         "generic_function",
         "template_function",
         "generic_type",
         "generic_name",
+        "template_method",
+        "dependent_name",
     ];
     if !WRAPPERS.contains(&node.kind()) {
         return node;
@@ -1028,6 +1030,22 @@ mod tests {
                 "std::chrono::steady_clock::now 2:30 in fn f",
                 "ns::Store::open 3:14 in fn f",
                 "ns::inner::Store 4:27 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn cpp_member_calls_with_template_arguments_keep_their_receiver() {
+        let src = "void f() {\n\
+                   \x20 reader.read<int>(3);\n\
+                   \x20 reader->read<int>(3);\n\
+                   \x20 reader.template read<int>(3);\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "reader::read 2:10 in fn f",
+                "reader::read 3:11 in fn f",
+                "reader::read 4:19 in fn f"
             ]
         );
     }

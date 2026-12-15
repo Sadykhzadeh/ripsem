@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem callers` finds a C++ member call that names template arguments, such as
+  `reader.read<int>(3)`, `reader->read<int>(3)` and `reader.template read<int>(3)`,
+  with its receiver; before, the call was not found at all.
 - `ripsem callers` reads a C++ call or construction through a path of three names
   or more, such as `std::chrono::steady_clock::now()` or `new ns::inner::Store(1)`,
   with the path as its qualifier; before, such a call was not found at all, not
