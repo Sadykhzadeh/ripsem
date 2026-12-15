@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 49;
+const REVISION: u32 = 50;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -330,7 +330,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (49, expected),
+            (50, expected),
             "{seen}"
         );
     }
@@ -657,6 +657,27 @@ mod cutting {
             declared_labels("a.c", c),
             ["type Point2", "struct Point", "type Anon"]
         );
+    }
+
+    #[test]
+    fn a_scala_auxiliary_constructor_is_named_by_its_class() {
+        let scala = "class Store(val name: String) {\n  def this() = this(\"default\")\n}\n";
+        assert_eq!(
+            declared_labels("Store.scala", scala),
+            ["class Store", "fn Store::Store"]
+        );
+    }
+
+    #[test]
+    fn a_c_function_returning_a_function_pointer_is_still_a_function() {
+        let c = "int (*make(int x))(int);\n\nint (*pick(int x))(int) {\n    return 0;\n}\n";
+        assert_eq!(declared_labels("a.c", c), ["fn make", "fn pick"]);
+    }
+
+    #[test]
+    fn a_c_function_pointer_field_is_a_field_not_a_function() {
+        let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
+        assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);
     }
 
     #[test]

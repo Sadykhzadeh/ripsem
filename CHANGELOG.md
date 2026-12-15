@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The chunking revision moves from 49 to 50, so the next `ripsem index` cuts every
+  file again and the outline of a C function-pointer field or a Scala auxiliary
+  constructor is corrected in an index built before this change.
+- `outline` and `symbol` name a Scala auxiliary constructor `def this(...)` after
+  its class, as `Store::Store`, the way Java and Kotlin constructors are named; before,
+  it was listed as `Store::this`.
+- A C struct field that holds a function pointer, such as `void (*on_full)(int)`,
+  is no longer listed by `outline` as a function `fn on_full`; it is a field, and
+  fields are not listed.
+- `ripsem callers` reads a C# constructor initializer `: this(...)` as a call of
+  the constructor of the class it sits in, so `callers Account` finds it; before,
+  the initializer was not a call at all. `: base(...)` is still not a call, as
+  the base class it names is not known from its file.
+- `ripsem callers` reads a Kotlin secondary constructor's `: this(...)` as a call
+  of the class, so `callers Order` finds it; before, the delegation was not a call
+  at all. `: super(...)` is still not a call, for the same reason as above.
+- `ripsem callers` reads a Scala auxiliary constructor's `this(...)` as a call of
+  the class, so `callers Store` finds it; before, the call was recorded under the
+  name `this`. A `this(...)` written outside a constructor is read the same way.
+- `ripsem callers` reads a C++ constructor that delegates, `Stack() : Stack(16)`,
+  as a call of the class, so `callers Stack` finds it. A member or base named in
+  the initializer list is still not a call.
 - `ripsem callers` reads a Java `this(...)` as a call of the constructor of the
   class it sits in, so `callers Chain` finds the delegation in `Chain()`; before,
   the delegation was not a call at all. A Java `super(...)` is still not a call,

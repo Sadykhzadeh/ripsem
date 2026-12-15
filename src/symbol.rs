@@ -381,11 +381,22 @@ fn kotlin_receiver(node: &tree_sitter::Node) -> Option<usize> {
 #[cfg(feature = "treesitter")]
 pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
     let name = without_template_arguments(name);
+    // Scala's auxiliary constructor is declared as `def this(...)`; it is the
+    // constructor of the class it sits in, named as Java's and Kotlin's are.
+    let name = match (name.as_ref(), enclosing) {
+        ("this", Some(outer)) => outer
+            .name
+            .rsplit("::")
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        _ => name.into_owned(),
+    };
     Symbol {
         kind: kind.to_string(),
         name: match enclosing {
             Some(outer) => format!("{}::{name}", outer.name),
-            None => name.into_owned(),
+            None => name,
         },
     }
 }
@@ -448,6 +459,20 @@ fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
         && node
             .parent()
             .is_some_and(|parent| matches!(parent.kind(), "declaration" | "field_declaration"))
+        && !is_function_pointer_variable(node)
+}
+
+/// `void (*on_full)(int)` declares a pointer to a function: a parenthesised
+/// pointer to a bare name. `int (*make(int x))(int)` declares a function that
+/// returns a pointer, and its pointer wraps the function's own declarator.
+#[cfg(feature = "treesitter")]
+fn is_function_pointer_variable(node: &tree_sitter::Node) -> bool {
+    node.child_by_field_name("declarator")
+        .filter(|d| d.kind() == "parenthesized_declarator")
+        .and_then(|d| d.named_child(0))
+        .filter(|p| p.kind() == "pointer_declarator")
+        .and_then(|p| p.child_by_field_name("declarator"))
+        .is_some_and(|inner| inner.kind() != "function_declarator")
 }
 
 /// Longer needles come first so `module` is not read as `mod`. A kind match
