@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The chunking revision moves from 50 to 51, so the next `ripsem index` cuts a
+  C++ `struct` with methods as it cuts a class, in an index built before this
+  change.
 - The chunking revision moves from 49 to 50, so the next `ripsem index` cuts every
   file again and the outline of a C function-pointer field or a Scala auxiliary
   constructor is corrected in an index built before this change.
