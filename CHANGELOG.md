@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `outline` and `symbol` list a C or C++ prototype whose return type is a pointer
+  or a reference, such as `char *dupstr(const char *s);` in a header or `K& self();`
+  in a class, as they list `int plain(int a);`; before, only a prototype with a plain
+  return type was listed.
 - `ripsem callers` reads a Go composite literal of a type from another package,
   `&http.Server{...}`, as a construction of `Server` qualified by `http`, so
   `callers Server` finds it; before, such a literal was not found at all.

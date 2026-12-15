@@ -691,6 +691,21 @@ mod cutting {
     }
 
     #[test]
+    fn a_c_or_cpp_prototype_returning_a_pointer_or_reference_is_a_function() {
+        let c = "int plain(int a);\nchar *dupstr(const char *s);\nstruct node **roots(void);\n";
+        assert_eq!(
+            declared_labels("a.h", c),
+            ["fn plain", "fn dupstr", "fn roots"]
+        );
+        let cpp =
+            "class K {\n public:\n  K& self();\n  const int* ptr() const;\n  int plain();\n};\n";
+        assert_eq!(
+            declared_labels("a.hpp", cpp),
+            ["class K", "fn K::self", "fn K::ptr", "fn K::plain"]
+        );
+    }
+
+    #[test]
     fn a_c_function_pointer_field_is_a_field_not_a_function() {
         let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
         assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);
