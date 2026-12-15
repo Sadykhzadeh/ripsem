@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Python method called on `super()`, `super().go()` or `super(A, self).go()`, has the qualifier `super`
+  in `ripsem callers`, as `super.go()` has in TypeScript; before, the call had no qualifier.
 - The chunking revision moves from 53 to 54, so the next `ripsem index` cuts every file again and
   a JavaScript or TypeScript method with a computed name is read as the entry above describes,
   in an index built before this change.

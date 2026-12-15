@@ -413,7 +413,7 @@ both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
 matches. A call through the type it sits in is read as a call of that type, so
 `Self::load()` in Rust, `cls.load()` in Python and `self::load()` or `static::load()` in PHP
-match `Index::load` inside `Index`, and a Go call on a composite literal, `Index{}.load()`, is a call of `Index`. Other names are not resolved, so `self.load()` and
+match `Index::load` inside `Index`, a Python `super().load()` is `super::load`, and a Go call on a composite literal, `Index{}.load()`, is a call of `Index`. Other names are not resolved, so `self.load()` and
 `this.load()` do not match it, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type, and neither is a receiver chain of more than 256 links. Find those by the name alone, or with grep.
 A call that the grammar reads as a plain name is not found: Ruby `save` written with no

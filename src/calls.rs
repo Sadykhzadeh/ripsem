@@ -571,10 +571,12 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     };
     if let Some(class) = constructor
         && let Some(segments) = chain_within(&class, text, depth + 1)
-        && segments
+        && (segments
             .last()
             .and_then(|last| last.chars().next())
             .is_some_and(char::is_uppercase)
+            // Python's `super().go()` calls `go` of a base class.
+            || segments == ["super"])
         && !matches!(node.kind(), "call" if node.child_by_field_name("method").is_some())
     {
         return Some(segments);
@@ -892,7 +894,7 @@ mod tests {
             sites("a.py", src),
             [
                 "super 9:16 in fn Store::get",
-                "get 9:24 in fn Store::get",
+                "super::get 9:24 in fn Store::get",
                 "Row 9:36 in fn Store::get",
                 "Row::load 9:45 in fn Store::get",
                 "self::db::conn 9:58 in fn Store::get",
@@ -1443,6 +1445,21 @@ mod tests {
                 "pkg::Store::Run 4:18 in fn f",
                 "Store 5:4 in fn f",
                 "Store::Close 5:13 in fn f",
+            ]
+        );
+    }
+
+    #[test]
+    fn python_a_method_called_on_super_is_qualified_by_super() {
+        let src = "class A(B):\n    def m(self):\n        super().go()\n        super(A, self).stop()\n        self.go()\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "super 3:9 in fn A::m",
+                "super::go 3:17 in fn A::m",
+                "super 4:9 in fn A::m",
+                "super::stop 4:24 in fn A::m",
+                "self::go 5:14 in fn A::m",
             ]
         );
     }
