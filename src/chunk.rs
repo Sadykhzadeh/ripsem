@@ -660,6 +660,15 @@ mod cutting {
     }
 
     #[test]
+    fn a_scala_auxiliary_constructor_is_named_by_its_class() {
+        let scala = "class Store(val name: String) {\n  def this() = this(\"default\")\n}\n";
+        assert_eq!(
+            declared_labels("Store.scala", scala),
+            ["class Store", "fn Store::Store"]
+        );
+    }
+
+    #[test]
     fn a_c_function_pointer_field_is_a_field_not_a_function() {
         let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
         assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);

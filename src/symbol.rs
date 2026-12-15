@@ -381,11 +381,22 @@ fn kotlin_receiver(node: &tree_sitter::Node) -> Option<usize> {
 #[cfg(feature = "treesitter")]
 pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
     let name = without_template_arguments(name);
+    // Scala's auxiliary constructor is declared as `def this(...)`; it is the
+    // constructor of the class it sits in, named as Java's and Kotlin's are.
+    let name = match (name.as_ref(), enclosing) {
+        ("this", Some(outer)) => outer
+            .name
+            .rsplit("::")
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        _ => name.into_owned(),
+    };
     Symbol {
         kind: kind.to_string(),
         name: match enclosing {
             Some(outer) => format!("{}::{name}", outer.name),
-            None => name.into_owned(),
+            None => name,
         },
     }
 }

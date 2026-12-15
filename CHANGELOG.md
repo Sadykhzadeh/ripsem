@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `outline` and `symbol` name a Scala auxiliary constructor `def this(...)` after
+  its class, as `Store::Store`, the way Java and Kotlin constructors are named; before,
+  it was listed as `Store::this`.
 - A C struct field that holds a function pointer, such as `void (*on_full)(int)`,
   is no longer listed by `outline` as a function `fn on_full`; it is a field, and
   fields are not listed.

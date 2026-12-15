@@ -813,7 +813,7 @@ mod tests {
         let src = "class Store(val name: String) {\n\
                    \x20 def this() = this(\"default\")\n\
                    }\n";
-        assert_eq!(sites("Store.scala", src), ["Store 2:16 in fn Store::this"]);
+        assert_eq!(sites("Store.scala", src), ["Store 2:16 in fn Store::Store"]);
     }
 
     #[test]
