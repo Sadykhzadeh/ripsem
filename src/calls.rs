@@ -80,7 +80,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     );
     let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None)];
     while let Some((node, parent, scope, owner)) = pending.pop() {
-        if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text) {
+        if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref()) {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
                 _ => (
@@ -161,6 +161,7 @@ fn call_of<'t>(
     parent: Option<Node<'t>>,
     lang: &str,
     text: &str,
+    owner: Option<&Symbol>,
 ) -> Option<(Node<'t>, Vec<String>)> {
     let parent_kind = parent.map(|p| p.kind());
     let kind = node.kind();
@@ -194,6 +195,13 @@ fn call_of<'t>(
         ("csharp", "constructor_initializer") => {
             let keyword = node.child(1).filter(|k| k.kind() == "this")?;
             Some((keyword, Vec::new()))
+        }
+        // A mem-initializer names a base class or the class itself; only the
+        // class itself is a constructor call, the others are members or bases.
+        ("cpp", "field_initializer") => {
+            let (name, qualifier) = callee(node.child(0)?, text)?;
+            let own = owner?.name.rsplit("::").next()?;
+            (qualifier.is_empty() && name_text(&name, text) == own).then_some((name, qualifier))
         }
         ("kotlin", "constructor_delegation_call") => {
             let keyword = node.child(0).filter(|k| k.kind() == "this")?;
@@ -781,6 +789,22 @@ mod tests {
                 "ArrayList 7:20 in fn Store::load",
                 "this::cache::get 7:49 in fn Store::load",
             ]
+        );
+    }
+
+    #[test]
+    fn cpp_delegating_constructor_is_a_call_but_a_member_initializer_is_not() {
+        let src = "namespace ledger {\n\
+                   class Stack {\n\
+                   public:\n\
+                   \x20   Stack() : Stack(16) {}\n\
+                   \x20   Stack(int cap) : items_(cap) {}\n\
+                   \x20   int items_;\n\
+                   };\n\
+                   }\n";
+        assert_eq!(
+            sites("ledger.cpp", src),
+            ["Stack 4:15 in fn ledger::Stack::Stack"]
         );
     }
 

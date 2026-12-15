@@ -12,6 +12,9 @@
 - `ripsem callers` reads a Scala auxiliary constructor's `this(...)` as a call of
   the class, so `callers Store` finds it; before, the call was recorded under the
   name `this`. A `this(...)` written outside a constructor is read the same way.
+- `ripsem callers` reads a C++ constructor that delegates, `Stack() : Stack(16)`,
+  as a call of the class, so `callers Stack` finds it. A member or base named in
+  the initializer list is still not a call.
 - `ripsem callers` reads a Java `this(...)` as a call of the constructor of the
   class it sits in, so `callers Chain` finds the delegation in `Chain()`; before,
   the delegation was not a call at all. A Java `super(...)` is still not a call,
