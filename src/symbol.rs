@@ -444,10 +444,15 @@ fn is_reference(node: &tree_sitter::Node, node_kind: &str) -> bool {
 /// out by [`is_use`].
 #[cfg(feature = "treesitter")]
 fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
+    // `void (*on_full)(int)` declares a pointer to a function: its declarator
+    // is in parentheses, where a prototype's is the bare name.
     node_kind == "function_declarator"
         && node
             .parent()
             .is_some_and(|parent| matches!(parent.kind(), "declaration" | "field_declaration"))
+        && node
+            .child_by_field_name("declarator")
+            .is_none_or(|inner| inner.kind() != "parenthesized_declarator")
 }
 
 /// Longer needles come first so `module` is not read as `mod`. A kind match

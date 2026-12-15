@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A C struct field that holds a function pointer, such as `void (*on_full)(int)`,
+  is no longer listed by `outline` as a function `fn on_full`; it is a field, and
+  fields are not listed.
 - `ripsem callers` reads a C# constructor initializer `: this(...)` as a call of
   the constructor of the class it sits in, so `callers Account` finds it; before,
   the initializer was not a call at all. `: base(...)` is still not a call, as

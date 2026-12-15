@@ -660,6 +660,12 @@ mod cutting {
     }
 
     #[test]
+    fn a_c_function_pointer_field_is_a_field_not_a_function() {
+        let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
+        assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);
+    }
+
+    #[test]
     fn a_c_declarator_is_not_a_second_declaration_of_its_function() {
         let c = "int apply(int (*f)(int), int x) {\n    return f(x);\n}\n";
         assert_eq!(declared_labels("a.c", c), ["fn apply"]);
