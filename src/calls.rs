@@ -411,11 +411,36 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     if node.kind() == "qualified_name" {
         return qualified_name(&node, text);
     }
+    if let Some(path) = nested_path(&node, text) {
+        return Some(path);
+    }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
         return None;
     }
     Some((name, qualifier(receiver, text)))
+}
+
+/// A C++ path of three names or more, `std::chrono::steady_clock::now`, which
+/// the grammar nests to the right: the scope is the first name and the name is
+/// the rest of the path. The last name is the callee and the names before it,
+/// where each can be read, are the qualifier; one that cannot be read, such as
+/// a template, ends the qualifier there.
+fn nested_path<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let mut at = *node;
+    let mut segments = Vec::new();
+    let mut nested = false;
+    while at.kind() == "qualified_identifier" {
+        if let Some(scope) = at.child_by_field_name("scope") {
+            match chain(&scope, text) {
+                Some(names) => segments.extend(names),
+                None => segments.clear(),
+            }
+        }
+        at = unwrap(at.child_by_field_name("name")?);
+        nested |= at.kind() == "qualified_identifier";
+    }
+    (nested && is_name(&at)).then_some((at, segments))
 }
 
 /// The segments a receiver names, as in `a::b` or `a.b.c`. Empty when the
@@ -463,6 +488,10 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     };
     if let Some(class) = built {
         return chain_within(&class, text, depth + 1);
+    }
+    if let Some((name, mut segments)) = nested_path(&node, text) {
+        segments.push(name_text(&name, text));
+        return Some(segments);
     }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
@@ -983,6 +1012,22 @@ mod tests {
                 "_log::Info 5:15 in fn Run::Go",
                 "Cache::Items::Clear 6:22 in fn Run::Go",
                 "a::b::C 7:14 in fn Run::Go",
+            ]
+        );
+    }
+
+    #[test]
+    fn cpp_calls_and_constructions_through_a_path_of_three_names_keep_their_qualifier() {
+        let src = "void f() {\n\
+                   \x20 std::chrono::steady_clock::now();\n\
+                   \x20 ns::Store::open();\n\
+                   \x20 auto p = new ns::inner::Store(1);\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "std::chrono::steady_clock::now 2:30 in fn f",
+                "ns::Store::open 3:14 in fn f",
+                "ns::inner::Store 4:27 in fn f"
             ]
         );
     }
