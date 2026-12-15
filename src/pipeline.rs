@@ -784,6 +784,28 @@ fn bytes_matching(root: &Path, path: &str, hash: u64, stat: FileStat) -> Option<
     (fingerprint::content_hash(&bytes) == hash).then_some(bytes)
 }
 
+/// The files among `paths` whose content on disk is not the content the index
+/// holds, each read and hashed once. Only the named files are read, so a name
+/// costs one read per file it is declared in.
+fn stale_files<'a>(
+    root: &Path,
+    index: &Index,
+    paths: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    let unique: std::collections::BTreeSet<&str> = paths.collect();
+    unique
+        .into_iter()
+        .filter(|path| {
+            index
+                .records
+                .iter()
+                .find(|r| r.path.as_str() == *path)
+                .is_some_and(|r| bytes_matching(root, path, r.file_hash, r.stat).is_none())
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 /// The indexed files whose content on disk is not the content the index holds,
 /// found by reading and hashing each one rather than by its stat. A file that
 /// is gone counts as changed.
@@ -1489,14 +1511,21 @@ impl Searcher {
         let names: Vec<&str> = files.into_iter().collect();
         let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
-        let declared = match found.is_empty() && offset == 0 {
-            true => definitions_of(&self.index, &query.callee, None).map_or(0, |all| all.len()),
-            false => 0,
+        let (declared, stale) = match found.is_empty() && offset == 0 {
+            true => match definitions_of(&self.index, &query.callee, None) {
+                Ok(all) => (
+                    all.len(),
+                    stale_files(&self.root, &self.index, all.iter().map(|(p, _)| p.as_str())),
+                ),
+                Err(_) => (0, Vec::new()),
+            },
+            false => (0, Vec::new()),
         };
         Ok(CallPage {
             more: found.len() > end,
             hits: found.into_iter().skip(offset).take(limit).collect(),
             declared,
+            stale,
         })
     }
 
@@ -1944,6 +1973,9 @@ pub struct CallPage {
     /// index holds under the scope, wherever the paths asked about are, so a name that is never called can be told from one
     /// that does not exist. Zero otherwise.
     pub declared: usize,
+    /// Files that declare the name but changed since they were indexed, so
+    /// `declared` was counted from text the files no longer hold.
+    pub stale: Vec<String>,
 }
 
 /// The call sites of `query` in the files the index holds, read the way
@@ -1969,7 +2001,27 @@ pub fn callers_page(
         Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
         None => open_with(config, embedder),
     }?;
-    let found = searcher.callers_page(query, limit, offset, scope, prefixes);
+    let mut found = searcher.callers_page(query, limit, offset, scope, prefixes);
+    let stale = match &found {
+        Ok(page) => page.stale.clone(),
+        Err(_) => Vec::new(),
+    };
+    let fresh = match stale.is_empty() {
+        true => None,
+        false => match refresh(config, &stale).0 {
+            Some(index) => Some(searcher_over(
+                config,
+                index,
+                searcher.embedder(),
+                file_mtime(&config.index_path()),
+            )?),
+            None => None,
+        },
+    };
+    if let Some(fresh) = fresh {
+        found = fresh.callers_page(query, limit, offset, scope, prefixes);
+        leave_to_exit(fresh.index);
+    }
     leave_to_exit(searcher.index);
     found
 }
@@ -2149,11 +2201,21 @@ fn definitions_in(
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
     let (refreshed, _) = refresh(config, &[]);
-    let index = match refreshed {
+    let mut index = match refreshed {
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
-    let found = definitions_of(&index, name, scope);
+    let mut found = definitions_of(&index, name, scope);
+    let stale = match &found {
+        Ok(all) => stale_files(&config.root, &index, all.iter().map(|(p, _)| p.as_str())),
+        Err(_) => Vec::new(),
+    };
+    if !stale.is_empty()
+        && let (Some(fresh), _) = refresh(config, &stale)
+    {
+        found = definitions_of(&fresh, name, scope);
+        index = fresh;
+    }
     if exiting {
         leave_to_exit(index);
     }
@@ -3252,6 +3314,81 @@ mod tests {
         let current = Index::load(&path).unwrap();
         assert!(!current.outdated);
         assert!(current.records.iter().all(|r| r.stat != FileStat::UNKNOWN));
+    }
+
+    /// A rewrite at the same size and time is not seen by a stat check, but
+    /// `symbol` must not name a declaration the file no longer has.
+    #[test]
+    fn symbol_does_not_name_a_declaration_a_same_stat_rewrite_removed() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha_fn() { let token_a = 1; }\n");
+        let file = dir.path().join("a.rs");
+        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(aged)
+            .unwrap();
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+
+        std::fs::write(&file, "fn omega_fn() { let token_o = 1; }\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(aged)
+            .unwrap();
+        let found = definitions(&config, "alpha_fn", None).unwrap();
+        assert!(
+            found.is_empty(),
+            "alpha_fn is gone from the file: {found:?}"
+        );
+    }
+
+    /// The `declared` hint of `callers` counts declarations, so a name the file
+    /// no longer declares must not be counted as declared.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn callers_does_not_count_a_declaration_a_same_stat_rewrite_removed() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "a.rs",
+            "fn alpha_fn() { let token_a = 1; beta_call(); }\nfn beta_call() {}\n",
+        );
+        let file = dir.path().join("a.rs");
+        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(aged)
+            .unwrap();
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+
+        std::fs::write(
+            &file,
+            "fn omega_fn() { let token_o = 1; meta_call(); }\nfn meta_call() {}\n",
+        )
+        .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(aged)
+            .unwrap();
+        let query = crate::callers::Query::parse("beta_call").unwrap();
+        let page = callers_page(&config, &query, 10, 0, None, &[]).unwrap();
+        assert!(page.hits.is_empty());
+        assert_eq!(page.declared, 0, "beta_call is gone from the file");
     }
 
     #[test]

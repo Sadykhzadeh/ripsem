@@ -156,6 +156,10 @@
   shallow clone and names `git fetch --unshallow`, where it said only that the
   revision is unknown. The note is given for a relative revision such as
   `HEAD~1` or a hexadecimal name, not for a plain unknown name.
+- `symbol`, and the declared count `callers` gives when it finds no call, check
+  the files that declare the name and read those that changed, so a declaration
+  that a same-size rewrite removed is no longer named; before, they answered from
+  the index as it was.
 
 ## 0.4.0 (2026-12-14)
 
