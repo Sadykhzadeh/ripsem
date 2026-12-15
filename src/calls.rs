@@ -623,13 +623,14 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
 /// Wrappers around a callee that name it in a field: `f::<T>` is a generic
 /// function, `Vec<T>` a generic type.
 fn unwrap(node: Node) -> Node {
-    const WRAPPERS: [&str; 6] = [
+    const WRAPPERS: [&str; 7] = [
         "generic_function",
         "template_function",
         "generic_type",
         "generic_name",
         "template_method",
         "dependent_name",
+        "template_type",
     ];
     if !WRAPPERS.contains(&node.kind()) {
         return node;
@@ -1486,6 +1487,19 @@ mod tests {
                 "super 4:9 in fn A::m",
                 "super::stop 4:24 in fn A::m",
                 "self::go 5:14 in fn A::m",
+            ]
+        );
+    }
+
+    #[test]
+    fn cpp_a_call_through_a_template_type_is_qualified_by_the_type() {
+        let src = "void f() {\n  Foo<int>::bar();\n  ns::Foo<int, 2>::baz();\n  std::vector<int>::iterator::next();\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "Foo::bar 2:13 in fn f",
+                "ns::Foo::baz 3:20 in fn f",
+                "std::vector::iterator::next 4:31 in fn f",
             ]
         );
     }

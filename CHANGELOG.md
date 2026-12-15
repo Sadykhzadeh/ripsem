@@ -4,6 +4,10 @@
 
 - The chunking revision moves from 55 to 56, so Ruby classes and modules written from the top level
   (`class ::A::B`) are named without their leading colons in an index built before this change.
+- A C++ call through a template type, `Foo<int>::bar()` or `std::vector<int>::iterator::next()`, has the
+  type in its qualifier, `Foo` or `std::vector::iterator`, so `callers Foo::bar` finds it; before, the
+  qualifier was dropped at the template.
+
 - The chunking revision moves from 54 to 55, so the next `ripsem index` cuts every YAML file again,
   as the entry above describes, in an index built before this change.
 - A YAML file is cut at its top-level keys and list items, and an entry longer than `max_chunk_lines`
