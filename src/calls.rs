@@ -615,7 +615,12 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     if !is_name(&name) {
         return None;
     }
-    let mut segments = chain_within(&receiver?, text, depth + 1)?;
+    // Ruby's `::Widget` names the top-level constant: a path with no scope.
+    let mut segments = match receiver {
+        Some(receiver) => chain_within(&receiver, text, depth + 1)?,
+        None if node.kind() == "scope_resolution" => Vec::new(),
+        None => return None,
+    };
     segments.push(name_text(&name, text));
     Some(segments)
 }
@@ -1500,6 +1505,20 @@ mod tests {
                 "Foo::bar 2:13 in fn f",
                 "ns::Foo::baz 3:20 in fn f",
                 "std::vector::iterator::next 4:31 in fn f",
+            ]
+        );
+    }
+
+    #[test]
+    fn ruby_a_leading_scope_operator_does_not_lose_the_receiver() {
+        let src = "def f\n  ::Widget.new.run\n  ::Widget.make\n  ::A::B.go\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Widget 2:5 in fn f",
+                "Widget::run 2:16 in fn f",
+                "Widget::make 3:12 in fn f",
+                "A::B::go 4:10 in fn f",
             ]
         );
     }

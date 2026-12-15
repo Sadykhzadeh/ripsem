@@ -4,6 +4,10 @@
 
 - The chunking revision moves from 55 to 56, so Ruby classes and modules written from the top level
   (`class ::A::B`) are named without their leading colons in an index built before this change.
+- A Ruby call on a constant written with a leading `::`, `::Widget.make` or `::Widget.new.run`, is
+  narrowed to the constant as `Widget.make` is; before, the receiver was lost and the call had no
+  qualifier.
+
 - A C++ call through a template type, `Foo<int>::bar()` or `std::vector<int>::iterator::next()`, has the
   type in its qualifier, `Foo` or `std::vector::iterator`, so `callers Foo::bar` finds it; before, the
   qualifier was dropped at the template.
