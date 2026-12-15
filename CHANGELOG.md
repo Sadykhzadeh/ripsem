@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `self::` and `static::` in a PHP enum name the enum in `ripsem callers`, as they name the class in a
+  class, a trait or an interface; before, they stayed `self` and `static`, so `Suit::make` did not find them.
 - `find_callers` answers an `offset` past its last call with `No further matches`, as the command
   line does, instead of the ranked tools' "past the last hit this search ranks", which it does not do.
 - `--lang ruby` takes the Ruby files named by their whole name, `Rakefile` and `Gemfile`, and

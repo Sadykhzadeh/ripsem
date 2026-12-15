@@ -124,7 +124,12 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             None => scope,
         };
         let within_type = match inner.as_deref() {
-            Some(declared) if declared.is_container() && declared.kind != "mod" => inner.clone(),
+            Some(declared)
+                if (declared.is_container() && declared.kind != "mod")
+                    || (spec.name == "php" && declared.kind == "enum") =>
+            {
+                inner.clone()
+            }
             _ => owner,
         };
         // A file-scoped namespace, `namespace App;`, names what follows it.
@@ -1405,6 +1410,18 @@ mod tests {
                 "Store::load 5:15 in fn Store::run",
                 "Store::load 6:17 in fn Store::run",
                 "parent::load 7:17 in fn Store::run",
+            ]
+        );
+    }
+
+    #[test]
+    fn php_self_and_static_calls_inside_an_enum_are_qualified_by_the_enum() {
+        let src = "<?php\nenum Suit {\n    case Hearts;\n    public static function make() {}\n    public function run() {\n        self::make();\n        static::make();\n    }\n}\n";
+        assert_eq!(
+            sites("a.php", src),
+            [
+                "Suit::make 6:15 in fn Suit::run",
+                "Suit::make 7:17 in fn Suit::run",
             ]
         );
     }
