@@ -6,6 +6,9 @@
   the constructor of the class it sits in, so `callers Account` finds it; before,
   the initializer was not a call at all. `: base(...)` is still not a call, as
   the base class it names is not known from its file.
+- `ripsem callers` reads a Kotlin secondary constructor's `: this(...)` as a call
+  of the class, so `callers Order` finds it; before, the delegation was not a call
+  at all. `: super(...)` is still not a call, for the same reason as above.
 - `ripsem callers` reads a Java `this(...)` as a call of the constructor of the
   class it sits in, so `callers Chain` finds the delegation in `Chain()`; before,
   the delegation was not a call at all. A Java `super(...)` is still not a call,

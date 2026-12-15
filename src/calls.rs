@@ -98,7 +98,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     let last = parts.pop().unwrap_or_default();
                     (last, parts)
                 }
-                ("java" | "csharp", "this", Some(owner)) => {
+                ("java" | "csharp" | "kotlin", "this", Some(owner)) => {
                     let last = owner.name.rsplit("::").next().unwrap_or_default();
                     (last.to_string(), Vec::new())
                 }
@@ -193,6 +193,10 @@ fn call_of<'t>(
         }
         ("csharp", "constructor_initializer") => {
             let keyword = node.child(1).filter(|k| k.kind() == "this")?;
+            Some((keyword, Vec::new()))
+        }
+        ("kotlin", "constructor_delegation_call") => {
+            let keyword = node.child(0).filter(|k| k.kind() == "this")?;
             Some((keyword, Vec::new()))
         }
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
@@ -778,6 +782,15 @@ mod tests {
                 "this::cache::get 7:49 in fn Store::load",
             ]
         );
+    }
+
+    #[test]
+    fn kotlin_this_delegation_in_a_secondary_constructor_is_a_call_of_the_class() {
+        let src = "class Order(val id: Int) {\n\
+                   \x20   constructor(id: Int, count: Int) : this(id) {\n\
+                   \x20   }\n\
+                   }\n";
+        assert_eq!(sites("Order.kt", src), ["Order 2:40 in fn Order::Order"]);
     }
 
     #[test]
