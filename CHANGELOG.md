@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The chunking revision moves from 55 to 56, so Ruby classes and modules written from the top level
+  (`class ::A::B`) are named without their leading colons in an index built before this change.
 - The chunking revision moves from 54 to 55, so the next `ripsem index` cuts every YAML file again,
   as the entry above describes, in an index built before this change.
 - A YAML file is cut at its top-level keys and list items, and an entry longer than `max_chunk_lines`
