@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a Rust call through an angle-bracketed type, `<Foo as Trait>::go()`
+  or `<Vec<u8>>::new()`, as a call on the type, so `callers Foo::go` finds it; before,
+  the call had no qualifier and only the bare name found it.
 - `ripsem callers` reads a JavaScript name that starts with a dollar sign as it is
   written: `$('x')` is a call of `$`, `$scope.$watch(f)` of `$watch` on `$scope`, and
   `callers '$watch'` is accepted; before, the sign was dropped, so `$(...)` was a call

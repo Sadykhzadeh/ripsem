@@ -515,6 +515,16 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
             return chain_within(&class, text, depth + 1);
         }
     }
+    // `<Foo as Trait>::go()` and `<Foo>::go()` call `go` of `Foo`.
+    if node.kind() == "bracketed_type" {
+        let mut cursor = node.walk();
+        let inner = node.named_children(&mut cursor).next()?;
+        let named = match inner.kind() {
+            "qualified_type" => inner.child_by_field_name("type")?,
+            _ => inner,
+        };
+        return chain_within(&named, text, depth + 1);
+    }
     if let Some((name, mut segments)) = nested_path(&node, text) {
         segments.push(name_text(&name, text));
         return Some(segments);
@@ -1161,6 +1171,20 @@ mod tests {
                 "$ 2:3 in fn f",
                 "$el::on 3:7 in fn f",
                 "$scope::$watch 4:10 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_calls_through_an_angle_bracketed_type_keep_the_type() {
+        let src =
+            "fn f() {\n    <Foo as Trait>::go();\n    <Foo>::go();\n    <Vec<u8>>::new();\n}\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "Foo::go 2:21 in fn f",
+                "Foo::go 3:12 in fn f",
+                "Vec::new 4:16 in fn f"
             ]
         );
     }
