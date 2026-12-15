@@ -669,6 +669,12 @@ mod cutting {
     }
 
     #[test]
+    fn a_c_function_returning_a_function_pointer_is_still_a_function() {
+        let c = "int (*make(int x))(int);\n\nint (*pick(int x))(int) {\n    return 0;\n}\n";
+        assert_eq!(declared_labels("a.c", c), ["fn make", "fn pick"]);
+    }
+
+    #[test]
     fn a_c_function_pointer_field_is_a_field_not_a_function() {
         let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
         assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);

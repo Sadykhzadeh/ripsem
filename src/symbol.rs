@@ -455,15 +455,24 @@ fn is_reference(node: &tree_sitter::Node, node_kind: &str) -> bool {
 /// out by [`is_use`].
 #[cfg(feature = "treesitter")]
 fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
-    // `void (*on_full)(int)` declares a pointer to a function: its declarator
-    // is in parentheses, where a prototype's is the bare name.
     node_kind == "function_declarator"
         && node
             .parent()
             .is_some_and(|parent| matches!(parent.kind(), "declaration" | "field_declaration"))
-        && node
-            .child_by_field_name("declarator")
-            .is_none_or(|inner| inner.kind() != "parenthesized_declarator")
+        && !is_function_pointer_variable(node)
+}
+
+/// `void (*on_full)(int)` declares a pointer to a function: a parenthesised
+/// pointer to a bare name. `int (*make(int x))(int)` declares a function that
+/// returns a pointer, and its pointer wraps the function's own declarator.
+#[cfg(feature = "treesitter")]
+fn is_function_pointer_variable(node: &tree_sitter::Node) -> bool {
+    node.child_by_field_name("declarator")
+        .filter(|d| d.kind() == "parenthesized_declarator")
+        .and_then(|d| d.named_child(0))
+        .filter(|p| p.kind() == "pointer_declarator")
+        .and_then(|p| p.child_by_field_name("declarator"))
+        .is_some_and(|inner| inner.kind() != "function_declarator")
 }
 
 /// Longer needles come first so `module` is not read as `mod`. A kind match
