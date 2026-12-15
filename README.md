@@ -503,7 +503,7 @@ table of `search --count-by-file`, or with `-l` an array of paths:
 | --- | --- | --- |
 | `path` | string | The file, relative to the root. |
 | `line` | number | The line of the called name, 1-based. |
-| `column` | number | The column of the called name, 1-based. |
+| `column` | number | The column of the called name, 1-based, counted in bytes: a two-byte character such as `é` before it counts as two. |
 | `callee` | string | The name called. |
 | `qualifier` | array of strings | The receiver or path the call was written with, outermost first; empty for a bare call. |
 | `kind` | string or null | The kind of the declaration the call sits in; `null` outside any. |
