@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ripsem callers` reads a Python or Kotlin call on a capitalised call, `Store(1).load(2)`
+  or `mod.Store().load()`, as a call on `Store`, as `new Store().load()` is read in Java,
+  so `callers Store::load` finds it; a lower-case call, `make(1).load()`, is still not
+  narrowed to any type.
 - `ripsem callers` and `find_callers` take a C++ operator function by its symbol, such as
   `operator+` or `V::operator==`, and find it where it is called by that name; before, they
   refused it as not a function name, though `symbol` lists such functions.
