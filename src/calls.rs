@@ -279,8 +279,20 @@ fn call_of<'t>(
             let is_option = |a: &Node| {
                 a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-')
             };
+            // `sudo FOO=1 run` runs `run` with `FOO` set: the assignment is no call.
+            let is_assignment = |a: &Node| {
+                let word = &text[a.start_byte()..a.end_byte()];
+                a.kind() == "word"
+                    && word.split_once('=').is_some_and(|(name, _)| {
+                        !name.is_empty()
+                            && !name.starts_with(|c: char| c.is_ascii_digit())
+                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    })
+            };
             let first = match starts_another {
-                true => arguments.next().filter(|a| !is_option(a))?,
+                true => arguments
+                    .find(|a| !is_assignment(a))
+                    .filter(|a| !is_option(a))?,
                 false => arguments.find(|a| !is_option(a))?,
             };
             (first.id() == node.id()).then_some((*node, Vec::new()))
@@ -1922,6 +1934,19 @@ mod tests {
                 "builtin 3:3 in fn main",
                 "cd 3:11 in fn main",
                 "time 4:3 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_a_variable_assignment_after_a_prefix_command_is_not_the_call() {
+        let src = "main() {\n  sudo FOO=1 BAR=2 run\n  command X=1\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "sudo 2:3 in fn main",
+                "run 2:20 in fn main",
+                "command 3:3 in fn main",
             ]
         );
     }

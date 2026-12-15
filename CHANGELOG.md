@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a shell script, `sudo FOO=1 run` is a call of `run` and no longer of `FOO=1`: a variable
+  assignment after `command`, `sudo`, `nohup`, `exec`, `nice`, `time` or `builtin` is skipped.
 - The chunking revision moves from 55 to 56, so Ruby classes and modules written from the top level
   (`class ::A::B`) are named without their leading colons in an index built before this change.
 - A Scala `new Store with T`, `new Store(1) with T { ... }` and `new a.Store with T` is a call of `Store`, as
