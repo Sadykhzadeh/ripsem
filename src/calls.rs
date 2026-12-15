@@ -127,9 +127,22 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             Some(declared) if declared.is_container() && declared.kind != "mod" => inner.clone(),
             _ => owner,
         };
+        // A file-scoped namespace, `namespace App;`, names what follows it.
+        let mut running: Option<Rc<Symbol>> = None;
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            pending.push((child, Some(node), inner.clone(), within_type.clone()));
+            pending.push((
+                child,
+                Some(node),
+                running.clone().or_else(|| inner.clone()),
+                within_type.clone(),
+            ));
+            if symbol::is_file_scoped_namespace(&child)
+                && let Some((kind, (start, end))) = symbol::raw_declaration(&child)
+            {
+                let outer = running.as_deref().or(inner.as_deref());
+                running = Some(Rc::new(symbol::named(kind, &text[start..end], outer)));
+            }
         }
     }
     sites.sort_by_key(|site| (site.line, site.column));
@@ -1272,6 +1285,15 @@ mod tests {
     }
 
     #[test]
+    fn a_call_after_a_file_scoped_namespace_sits_in_a_declaration_it_names() {
+        let cs = "namespace App.Models;\n\nclass Store {\n    void Load() { Read(); }\n}\n";
+        assert_eq!(
+            sites("a.cs", cs),
+            ["Read 4:19 in fn App.Models::Store::Load"]
+        );
+    }
+
+    #[test]
     fn c_calls_through_a_pointer_and_c_plus_plus_qualified_templates() {
         let c = "#include <stdio.h>\n\nstatic int add(int a, int b) {\n\
                  \x20   // sum(a) in a comment\n\
@@ -1535,17 +1557,17 @@ mod tests {
         assert_eq!(
             sites("Store.php", src),
             [
-                "file_get_contents 9:17 in fn Store::load",
-                "Parser 11:21 in fn Store::load",
-                "Parser::parse 11:37 in fn Store::load",
-                "this::cache::get 11:57 in fn Store::load",
-                "Store::wrap 11:77 in fn Store::load",
-                "trim 11:82 in fn Store::load",
-                "App::Store 17:19 in fn boot",
-                "s::load 18:10 in fn boot",
-                "App::Util::run 19:16 in fn boot",
-                "deep 27:9 in fn outer::inner",
-                "shallow 29:5 in fn outer",
+                "file_get_contents 9:17 in fn App::Store::load",
+                "Parser 11:21 in fn App::Store::load",
+                "Parser::parse 11:37 in fn App::Store::load",
+                "this::cache::get 11:57 in fn App::Store::load",
+                "App::Store::wrap 11:77 in fn App::Store::load",
+                "trim 11:82 in fn App::Store::load",
+                "App::Store 17:19 in fn App::boot",
+                "s::load 18:10 in fn App::boot",
+                "App::Util::run 19:16 in fn App::boot",
+                "deep 27:9 in fn App::outer::inner",
+                "shallow 29:5 in fn App::outer",
             ]
         );
     }

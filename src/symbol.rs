@@ -114,6 +114,17 @@ fn first_token_past_annotations<'t>(node: tree_sitter::Node<'t>) -> Option<tree_
         .find_map(first_token_past_annotations)
 }
 
+/// A namespace that names the rest of its file and has no block: C#'s
+/// `namespace App.Models;` and PHP's `namespace App\Models;`.
+#[cfg(feature = "treesitter")]
+pub fn is_file_scoped_namespace(node: &tree_sitter::Node) -> bool {
+    match node.kind() {
+        "file_scoped_namespace_declaration" => true,
+        "namespace_definition" => node.child_by_field_name("body").is_none(),
+        _ => false,
+    }
+}
+
 /// The kind a node declares and the bytes of its name, before the name of an
 /// enclosing declaration is put in front of it. [`named`] completes it.
 #[cfg(feature = "treesitter")]

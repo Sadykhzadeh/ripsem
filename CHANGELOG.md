@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `outline`, `symbol` and `callers` name what follows a file-scoped namespace, C#
+  `namespace App.Models;` and PHP `namespace App\Models;`, under it, as they name what sits in a
+  namespace block: `class App.Models::Store`; before, those declarations had no namespace.
 - `ripsem callers` reads a Python or Kotlin call on a capitalised call, `Store(1).load(2)`
   or `mod.Store().load()`, as a call on `Store`, as `new Store().load()` is read in Java,
   so `callers Store::load` finds it; a lower-case call, `make(1).load()`, is still not

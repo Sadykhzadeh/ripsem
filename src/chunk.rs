@@ -737,6 +737,29 @@ mod cutting {
     }
 
     #[test]
+    fn a_file_scoped_namespace_names_what_follows_it() {
+        let cs = "using System;\n\nnamespace App.Models;\n\npublic class Store\n{\n    public void Load() {}\n}\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            [
+                "mod App.Models",
+                "class App.Models::Store",
+                "fn App.Models::Store::Load"
+            ]
+        );
+        let php = "<?php\nnamespace App\\Models;\n\nclass User {\n    public function save() {}\n}\n\nfunction helper() {}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "mod App\\Models",
+                "class App\\Models::User",
+                "fn App\\Models::User::save",
+                "fn App\\Models::helper"
+            ]
+        );
+    }
+
+    #[test]
     fn a_c_function_pointer_field_is_a_field_not_a_function() {
         let c = "struct buffer {\n    size_t len;\n    void (*on_full)(struct buffer *);\n};\n\nint compute(int x);\n";
         assert_eq!(declared_labels("a.c", c), ["struct buffer", "fn compute"]);
