@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- In a shell script, a command named with `::`, the namespaced function `lib::log` that many scripts
+  declare, is a call of `log` with the qualifier `lib`, so `ripsem callers lib::log` and `callers log`
+  find it; before, its whole name was the callee and neither query matched.
+
+- In a shell script, the command that `command`, `sudo`, `nohup`, `exec` or `nice` starts is a call as
+  well: `sudo teardown` is a call of `teardown`, and `exec ./run.sh` of `run.sh`. It is the first
+  argument only, and not an option, so `command -v setup` and `sudo -u root fix` name no call of theirs.
+
+- A Python method called on `super()`, `super().go()` or `super(A, self).go()`, has the qualifier `super`
+  in `ripsem callers`, as `super.go()` has in TypeScript; before, the call had no qualifier.
 - The chunking revision moves from 53 to 54, so the next `ripsem index` cuts every file again and
   a JavaScript or TypeScript method with a computed name is read as the entry above describes,
   in an index built before this change.

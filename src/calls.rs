@@ -89,7 +89,9 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     usize::from(is_private_name(&name)),
                 ),
             };
-            let file_name = spec.name == "bash" && !qualifier.is_empty();
+            let file_name = spec.name == "bash"
+                && !qualifier.is_empty()
+                && !text[name.start_byte()..name.end_byte()].contains("::");
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
             let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
                 ("php", "self" | "static", Some(owner)) if qualifier.is_empty() => {
@@ -258,18 +260,26 @@ fn call_of<'t>(
             let runner = command.child_by_field_name("name")?;
             let runner = &text[runner.start_byte()..runner.end_byte()];
             let runner = runner.rsplit('/').next().unwrap_or(runner);
-            if !matches!(
-                runner,
-                "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "."
-            ) {
+            // `sudo teardown` runs `teardown`: after a command that only starts
+            // another, the first argument is the call, if it is no option.
+            let starts_another = matches!(runner, "command" | "sudo" | "nohup" | "exec" | "nice");
+            if !starts_another
+                && !matches!(
+                    runner,
+                    "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "."
+                )
+            {
                 return None;
             }
             let mut cursor = command.walk();
-            let first = command
-                .children_by_field_name("argument", &mut cursor)
-                .find(|a| {
-                    !(a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-'))
-                })?;
+            let mut arguments = command.children_by_field_name("argument", &mut cursor);
+            let is_option = |a: &Node| {
+                a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-')
+            };
+            let first = match starts_another {
+                true => arguments.next().filter(|a| !is_option(a))?,
+                false => arguments.find(|a| !is_option(a))?,
+            };
             (first.id() == node.id()).then_some((*node, Vec::new()))
         }
         // `a max b`: an operator that is a name is a method called on the left.
@@ -369,6 +379,19 @@ fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<Stri
 /// kept whole.
 fn shell_file_name(node: &Node, text: &str) -> (String, Vec<String>, usize) {
     let word = &text[node.start_byte()..node.end_byte()];
+    // A namespaced function, `lib::log`, is a path as `Lib::log` is elsewhere.
+    if !word.contains('/') && word.contains("::") {
+        let mut parts: Vec<&str> = word.split("::").collect();
+        if parts.iter().all(|part| !part.is_empty()) {
+            let callee = parts.pop().unwrap_or_default();
+            let shift = word.len() - callee.len();
+            return (
+                callee.to_string(),
+                parts.into_iter().map(str::to_string).collect(),
+                shift,
+            );
+        }
+    }
     let shift = word.rfind('/').map_or(0, |at| at + 1);
     let mut parts: Vec<&str> = word[shift..].split('.').collect();
     if parts.iter().any(|part| part.is_empty()) {
@@ -571,10 +594,12 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     };
     if let Some(class) = constructor
         && let Some(segments) = chain_within(&class, text, depth + 1)
-        && segments
+        && (segments
             .last()
             .and_then(|last| last.chars().next())
             .is_some_and(char::is_uppercase)
+            // Python's `super().go()` calls `go` of a base class.
+            || segments == ["super"])
         && !matches!(node.kind(), "call" if node.child_by_field_name("method").is_some())
     {
         return Some(segments);
@@ -892,7 +917,7 @@ mod tests {
             sites("a.py", src),
             [
                 "super 9:16 in fn Store::get",
-                "get 9:24 in fn Store::get",
+                "super::get 9:24 in fn Store::get",
                 "Row 9:36 in fn Store::get",
                 "Row::load 9:45 in fn Store::get",
                 "self::db::conn 9:58 in fn Store::get",
@@ -1448,6 +1473,21 @@ mod tests {
     }
 
     #[test]
+    fn python_a_method_called_on_super_is_qualified_by_super() {
+        let src = "class A(B):\n    def m(self):\n        super().go()\n        super(A, self).stop()\n        self.go()\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "super 3:9 in fn A::m",
+                "super::go 3:17 in fn A::m",
+                "super 4:9 in fn A::m",
+                "super::stop 4:24 in fn A::m",
+                "self::go 5:14 in fn A::m",
+            ]
+        );
+    }
+
+    #[test]
     fn python_cls_inside_a_method_is_qualified_by_its_class_but_self_is_not() {
         let src = "class Store:\n    @classmethod\n    def load(cls):\n        pass\n\n    @classmethod\n    def run(cls):\n        cls.load()\n        self.load()\n";
         assert_eq!(
@@ -1768,6 +1808,57 @@ mod tests {
     /// A script run by a path, by a shell or by `source` is called by its file
     /// name, which `callers run.sh` finds, and `run.sh.bak` or a string is not it.
     #[test]
+    fn bash_the_command_a_prefix_command_runs_is_a_call() {
+        let src = "main() {\n  sudo teardown\n  command setup\n  nohup worker.sh &\n  exec ./run.sh\n  command -v setup\n  sudo -u root fix\n  sudo\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "sudo 2:3 in fn main",
+                "teardown 2:8 in fn main",
+                "command 3:3 in fn main",
+                "setup 3:11 in fn main",
+                "nohup 4:3 in fn main",
+                "worker::sh 4:9 in fn main",
+                "exec 5:3 in fn main",
+                "run::sh 5:10 in fn main",
+                "command 6:3 in fn main",
+                "sudo 7:3 in fn main",
+                "sudo 8:3 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_a_namespaced_function_is_called_by_its_path() {
+        let src = "lib::log() { :; }\nlib::log hello\nother::deep::run\nx=$(lib::log)\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                ": 1:14 in fn lib::log",
+                "lib::log 2:6 in -",
+                "other::deep::run 3:14 in -",
+                "lib::log 4:10 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_a_namespaced_function_answers_its_path_and_its_name() {
+        let src = "lib::log hello\nx=$(other::log)\nlog\n";
+        let spec = crate::lang::detect(Path::new("a.sh")).unwrap();
+        let lines_of = |name: &str| -> Vec<usize> {
+            let query = crate::callers::Query::parse(name).unwrap();
+            call_sites(src, &spec)
+                .iter()
+                .filter(|site| query.matches(site))
+                .map(|site| site.line)
+                .collect()
+        };
+        assert_eq!(lines_of("lib::log"), [1]);
+        assert_eq!(lines_of("log"), [1, 2, 3]);
+    }
+
+    #[test]
     fn bash_scripts_are_called_by_their_file_names() {
         let src = "#!/bin/sh\n\
                    ./run.sh one\n\
@@ -1841,7 +1932,7 @@ mod tests {
                 .map(|site| site.line)
                 .collect()
         };
-        assert_eq!(lines_of("apt-get"), [1]);
+        assert_eq!(lines_of("apt-get"), [1, 3]);
         assert_eq!(lines_of("my-script.sh"), [2]);
         assert_eq!(lines_of("sh"), Vec::<usize>::new());
         // A hyphenated name finds nothing in a language whose names have none.
