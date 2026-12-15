@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `find_callers` answers an `offset` past its last call with `No further matches`, as the command
+  line does, instead of the ranked tools' "past the last hit this search ranks", which it does not do.
 - `--lang ruby` takes the Ruby files named by their whole name, `Rakefile` and `Gemfile`, and
   `--lang cpp` takes a `.h` header, which may be C or C++ and whose path does not say which, as
   `--lang c` does; before, `--lang` looked at the extension alone. `--lang '!cpp'` still keeps

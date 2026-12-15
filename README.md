@@ -657,7 +657,7 @@ revision 2025-06-18 or later also gets the hits as `structuredContent` (`hits`
 with `path`, `start_line`, `end_line`, `score`, `symbol` (the kind and the name
 the text shows, such as `fn Session::refresh`), `snippet`, and `next_offset`,
 `null` on the last page), described by the tool's `outputSchema`.
-An `offset` past the last result is an answer, not an error: `No further results`. An argument outside the schema comes back as a tool error that names
+An `offset` past the last result is an answer, not an error: `No further results` from `search` and `find_similar`, `No further matches` from `find_callers`. An argument outside the schema comes back as a tool error that names
 what is expected, so the agent can correct the call.
 
 The `find_similar` tool is `ripsem similar` for the agent: a `path`, and

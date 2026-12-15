@@ -977,7 +977,7 @@ fn where_it_looked(filtered: bool) -> &'static str {
 fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::callers::Query) -> Value {
     let next_offset = page.more.then_some(offset + page.hits.len());
     let mut result = match page.hits.is_empty() {
-        true if offset > 0 => nothing_further(offset),
+        true if offset > 0 => no_further_matches(offset),
         true => json!({
             "content": [{ "type": "text", "text": no_calls_text(query, page.declared) }],
             "isError": false
@@ -1155,6 +1155,19 @@ fn nothing_further(offset: usize) -> Value {
         "content": [{
             "type": "text",
             "text": format!("No further results: offset {offset} is past the last hit this search ranks.")
+        }],
+        "isError": false
+    })
+}
+
+/// The same answer for a tool that lists what it finds without ranking it, as the
+/// command line does.
+#[cfg(feature = "treesitter")]
+fn no_further_matches(offset: usize) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": format!("No further matches: offset {offset} is past the last match.")
         }],
         "isError": false
     })
@@ -4065,7 +4078,7 @@ mod tests {
             past["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .starts_with("No further results"),
+                .starts_with("No further matches"),
             "{past}"
         );
 
