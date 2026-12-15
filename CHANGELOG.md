@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `.ru`, `.rbw`, `.phtml` and `.csx` files are read as Ruby, PHP and C#, and so are the
+  Ruby build files `Rakefile`, `Gemfile`, `Guardfile`, `Vagrantfile` and `Podfile`, which
+  have no extension; before, they were chunked as plain text with no declarations or
+  calls. `--lang ruby` selects the named files by extension only, so it misses them.
 - A `.h` header written in C++ (a `class`, `namespace` or `template` line, an access label
   or a `::` path outside comments) is read with the C++ grammar by `outline`, `symbol`,
   `callers` and the chunking; before, every `.h` was read as C, so a class was listed as a
