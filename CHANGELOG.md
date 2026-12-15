@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The chunking revision moves from 51 to 52, so the next `ripsem index` cuts every
+  file again and a C or C++ prototype that returns a pointer or reference, a Ruby
+  class named by a scope, and a Markdown file with an HTML comment or `+++` front
+  matter are read as the entries above describe, in an index built before this change.
 - `ripsem callers` reads a Scala call on a new object, `new Store(1).load(2)`, and a C++
   call on a parenthesised `new`, `(new Store(1))->load(2)`, as a call on `Store`, as
   `new Store().load()` is read in Java, so `callers Store::load` finds it; before, the
