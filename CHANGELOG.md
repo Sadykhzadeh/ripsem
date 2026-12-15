@@ -176,6 +176,9 @@
   body in it is cut into its own pieces, and a call in its body, such as a
   delegating constructor, is a call of the struct. Structs in C, Rust and Go
   have no methods in their body, so they are unchanged.
+- `callers` no longer aborts with a stack overflow on a call whose receiver is a
+  field chain thousands of links long, such as `x.a.a` repeated 20,000 times
+  before `.b()`; a receiver past 256 links is read as having no qualifier.
 
 ## 0.4.0 (2026-12-14)
 

@@ -424,7 +424,19 @@ fn qualifier(receiver: Option<Node>, text: &str) -> Vec<String> {
     receiver.and_then(|r| chain(&r, text)).unwrap_or_default()
 }
 
+/// How many links of a receiver are read. Each link is one recursive call, so a
+/// chain thousands of links long would overflow the stack; a receiver this long
+/// is read as having no qualifier.
+const MAX_CHAIN: usize = 256;
+
 fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
+    chain_within(node, text, 0)
+}
+
+fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
+    if depth > MAX_CHAIN {
+        return None;
+    }
     let mut node = unwrap(*node);
     // Parentheses do not change the receiver: `(new Store)` is a `Store`.
     while node.kind() == "parenthesized_expression" {
@@ -450,13 +462,13 @@ fn chain(node: &Node, text: &str) -> Option<Vec<String>> {
         _ => None,
     };
     if let Some(class) = built {
-        return chain(&class, text);
+        return chain_within(&class, text, depth + 1);
     }
     let (receiver, name) = member(&node)?;
     if !is_name(&name) {
         return None;
     }
-    let mut segments = chain(&receiver?, text)?;
+    let mut segments = chain_within(&receiver?, text, depth + 1)?;
     segments.push(name_text(&name, text));
     Some(segments)
 }
@@ -594,6 +606,23 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// A field chain thousands of links deep used to overflow the stack while its
+    /// receiver was read; past the limit the call keeps its name and loses its
+    /// qualifier, as any receiver it cannot read does.
+    #[test]
+    fn a_receiver_chain_deeper_than_the_limit_is_not_read_and_does_not_overflow() {
+        let links = 20_000;
+        let mut src = String::from("fn f() {\nx\n");
+        for _ in 0..links {
+            src.push_str(".a\n");
+        }
+        src.push_str(".b();\n}\n");
+        assert_eq!(
+            sites("chain.rs", &src),
+            [format!("b {}:2 in fn f", links + 3)]
+        );
     }
 
     #[test]
