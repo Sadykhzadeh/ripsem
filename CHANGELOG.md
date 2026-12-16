@@ -36,6 +36,8 @@
   by its symbol (`Vec::==`), so `outline` and `symbol` list it and a call inside it belongs to it instead of
   to its class; before, it was skipped. The chunking revision moves from 56 to 57, so an index built before
   this change reads such files again.
+- The README says that a `.ignore` file hides files from the index as `.gitignore` does, which the walk already
+  did (git itself does not read it), and that `.git/info/exclude` applies.
 - In a shell script, `sudo FOO=1 run` is a call of `run` and no longer of `FOO=1`: a variable
   assignment after `command`, `sudo`, `nohup`, `exec`, `nice`, `time` or `builtin` is skipped.
 - The chunking revision moves from 55 to 56, so Ruby classes and modules written from the top level

@@ -741,7 +741,8 @@ to half of a smaller window, so `max_chunk_lines = 5` on its own works. After ch
 `ripsem index` cuts every file again and embeds only the chunks whose text
 changed (on axum, `chunk_lines` from 40 to 30 embedded 50 of 4,213 chunks).
 Files larger than `max_file_kb` are skipped. `exclude` takes gitignore-style
-globs, on top of `.gitignore` and an optional `.ripsemignore`. A glob without a
+globs, on top of `.gitignore`, an optional `.ignore` (the file ripgrep reads, in the same syntax, which
+git does not know) and an optional `.ripsemignore`. A glob without a
 slash matches at any depth, as in `.gitignore`: `vendor` excludes every
 directory named `vendor`. `/vendor` and `./vendor` mean the same and exclude
 only the one at the project root, and `src/sub/` with a trailing slash excludes
@@ -779,7 +780,7 @@ anyway.
 </p>
 
 1. **Walk.** The tree is read the way git sees it: `.gitignore`, the global
-   gitignore and `.ripsemignore` apply, and binary files, blank files, files
+   gitignore, `.git/info/exclude`, `.ignore` and `.ripsemignore` apply, and binary files, blank files, files
    above `max_file_kb` and machine-written files are left out. A symbolic link
    is not followed, so a file is indexed once, under its own path.
 2. **Chunk.** tree-sitter cuts each file at function and type boundaries and
@@ -818,8 +819,8 @@ anyway.
 
 **A file never shows up in results.** `ripsem index --dry-run` lists every file
 the index takes in, and says how many of the files it reaches it left out and why.
-Files that `.gitignore` and `.ripsemignore` hide are never reached, so they are not
-counted. A file is left out when `.gitignore`, `.ripsemignore` or
+Files that `.gitignore`, `.ignore` and `.ripsemignore` hide are never reached, so they are not
+counted. A file is left out when `.gitignore`, `.ignore`, `.ripsemignore` or
 `exclude` matches it, when it is binary, blank or empty, a minified bundle (at
 least 8 KiB with lines averaging 4 KiB or more), or larger than `max_file_kb`,
 or when `skip_generated` treats it as machine-written. A symbolic link is not
