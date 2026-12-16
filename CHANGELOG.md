@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A documented C# or PHP declaration below a file-scoped namespace, `namespace App;`, is named under it, as
+  `App::Store::load`, in the record made of its documentation too; before, `symbol load` listed it a second
+  time as `Store::load`, with no namespace. The chunking revision moves from 60 to 61, so an index built
+  before this change reads such files again.
 - A Java, C#, PHP or Kotlin declaration that has both a doc comment and an annotation or attribute above it is
   listed once by `outline` and `symbol`, at its own line; before, it was listed twice, once at the line of its
   annotation. The chunking revision moves from 59 to 60, so an index built before this change reads such files

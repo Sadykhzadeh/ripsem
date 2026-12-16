@@ -768,9 +768,17 @@ impl Emitter<'_> {
         if node.child_count() == 0 {
             return;
         }
+        // A file-scoped namespace, `namespace App;`, names what follows it.
+        let mut running: Option<Symbol> = None;
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            self.documentation(child, scope);
+            let inside = running.clone().or_else(|| scope.cloned());
+            self.documentation(child, inside.as_ref());
+            if symbol::is_file_scoped_namespace(&child)
+                && let Some(namespace) = self.declared(&child, inside.as_ref())
+            {
+                running = Some(namespace);
+            }
         }
     }
 
@@ -1163,6 +1171,29 @@ mod tests {
                 ("type Marker".to_string(), 2, 4),
                 ("type Marker::value".to_string(), 3, 3),
                 ("type Other".to_string(), 7, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_documented_declaration_after_a_file_scoped_namespace_is_named_under_it() {
+        let cs = "namespace X;\n\npublic class C\n{\n    /// <summary>n</summary>\n    void N() { One(); }\n}\n";
+        assert_eq!(
+            declared_lines("C.cs", cs),
+            [
+                ("class X::C".to_string(), 3, 7),
+                ("fn X::C::N".to_string(), 6, 6),
+                ("mod X".to_string(), 1, 1),
+            ]
+        );
+        let php =
+            "<?php\nnamespace App;\n\nclass P {\n    /** n */\n    function n() { one(); }\n}\n";
+        assert_eq!(
+            declared_lines("P.php", php),
+            [
+                ("class App::P".to_string(), 4, 7),
+                ("fn App::P::n".to_string(), 6, 6),
+                ("mod App".to_string(), 2, 2),
             ]
         );
     }
