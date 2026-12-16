@@ -788,7 +788,34 @@ fn conversion_operator_end(node: &tree_sitter::Node) -> Option<usize> {
         at = at.child_by_field_name("name")?;
     }
     match at.kind() {
-        "operator_cast" => Some(at.child_by_field_name("type")?.end_byte()),
+        "operator_cast" => {
+            // `operator const char*` and `operator std::vector<int>&` keep the `*` and `&` that
+            // the grammar nests around the function declarator.
+            let mut end = at.child_by_field_name("type")?.end_byte();
+            let mut declarator = at.child_by_field_name("declarator");
+            while let Some(d) = declarator
+                && matches!(
+                    d.kind(),
+                    "abstract_pointer_declarator" | "abstract_reference_declarator"
+                )
+            {
+                let inner = d.child_by_field_name("declarator");
+                let mut cursor = d.walk();
+                for child in d.children(&mut cursor) {
+                    if inner.is_some_and(|i| i.id() == child.id())
+                        || child.kind() == "abstract_function_declarator"
+                    {
+                        break;
+                    }
+                    end = child.end_byte();
+                }
+                declarator = inner.or_else(|| d.named_child(0));
+                if declarator.is_some_and(|i| i.id() == d.id()) {
+                    break;
+                }
+            }
+            Some(end)
+        }
         _ => None,
     }
 }

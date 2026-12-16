@@ -19,6 +19,8 @@
   is listed under the namespace, as a class in a longer file already was: `enum Suit` is now
   `enum App::Suit`. The chunking revision moves from 69 to 70, so an index built before this change reads
   such files again.
+- A C++ conversion operator to a pointer or a reference keeps its sign in its name: `operator const char*` and
+  `operator std::vector<int>&` were declared as `operator const char` and `operator std::vector<int>`.
 - A JavaScript or TypeScript `await (await fetch(u)).json()` no longer reports a call of a function named
   `await`; the grammar reads the keyword before a parenthesis as one.
 - A TypeScript call with type arguments after an operator, `await db.query<Row>(sql)`, `void api<T>(path)` or
