@@ -759,7 +759,7 @@ impl Emitter<'_> {
                 symbol: Some(symbol.clone()),
                 declarations: vec![Declaration {
                     symbol: symbol.clone(),
-                    start_line,
+                    start_line: crate::symbol::declaration_row(&node) + 1,
                     end_line,
                 }],
             });
@@ -1163,6 +1163,18 @@ mod tests {
                 ("type Marker".to_string(), 2, 4),
                 ("type Marker::value".to_string(), 3, 3),
                 ("type Other".to_string(), 7, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_documented_declaration_starts_at_its_own_line_past_its_annotations() {
+        let java = "/** Doc. */\n@Service\npublic class Store {\n    /** Loads. */\n    @Override\n    public void load() {}\n}\n";
+        assert_eq!(
+            declared_lines("Store.java", java),
+            [
+                ("class Store".to_string(), 3, 7),
+                ("fn Store::load".to_string(), 6, 6),
             ]
         );
     }

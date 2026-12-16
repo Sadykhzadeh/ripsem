@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Java, C#, PHP or Kotlin declaration that has both a doc comment and an annotation or attribute above it is
+  listed once by `outline` and `symbol`, at its own line; before, it was listed twice, once at the line of its
+  annotation. The chunking revision moves from 59 to 60, so an index built before this change reads such files
+  again.
 - A Kotlin class is cut into its functions, each a record of its own named `K::m`, as a Java class is; its
   grammar names no body field, so a class with a few small functions was one record named after the class.
   The chunking revision moves from 58 to 59, so an index built before this change cuts Kotlin files again.
