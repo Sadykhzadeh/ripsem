@@ -9,11 +9,50 @@ use crate::lang::LangSpec;
 use crate::symbol::{self, Declaration, Symbol};
 
 pub fn chunk(text: &str, spec: &LangSpec, max_lines: usize, overlap: usize) -> Option<Vec<Chunk>> {
+    chunk_parts(text, spec, max_lines, overlap, true)
+}
+
+/// A grammar that cannot read one construct can make the whole file an error node, so none of its
+/// declarations are found. The file is then cut at its top-level declarations and each part is read
+/// on its own, which keeps the damage to the part with the construct.
+fn chunk_parts(
+    text: &str,
+    spec: &LangSpec,
+    max_lines: usize,
+    overlap: usize,
+    may_split: bool,
+) -> Option<Vec<Chunk>> {
     let mut parser = Parser::new();
     parser.set_language(&spec.language).ok()?;
     let tree = parser.parse(text.as_bytes(), None)?;
     if deeper_than(tree.root_node(), MAX_DEPTH) {
         return None;
+    }
+    if may_split && has_error_child(tree.root_node()) {
+        let starts = top_level_starts(text);
+        if starts.len() >= 2 {
+            let lines: Vec<&str> = text.split_inclusive('\n').collect();
+            let mut out = Vec::new();
+            for (at, &from) in starts.iter().enumerate() {
+                let to = starts.get(at + 1).copied().unwrap_or(lines.len());
+                let part: String = lines[from..to].concat();
+                if is_blank(&part) {
+                    continue;
+                }
+                let found = chunk_parts(&part, spec, max_lines, overlap, false)
+                    .unwrap_or_else(|| chunk_file(&part, max_lines, overlap));
+                for mut c in found {
+                    c.start_line += from;
+                    c.end_line += from;
+                    for d in &mut c.declarations {
+                        d.start_line += from;
+                        d.end_line += from;
+                    }
+                    out.push(c);
+                }
+            }
+            return Some(out);
+        }
     }
     let mut emitter = Emitter {
         text,
@@ -29,6 +68,57 @@ pub fn chunk(text: &str, spec: &LangSpec, max_lines: usize, overlap: usize) -> O
     fill_gaps(text, &mut emitter.out, emitter.max_lines, emitter.overlap);
     emitter.documentation(tree.root_node(), None);
     Some(emitter.out)
+}
+
+/// Whether the file's root holds an error node of its own, as opposed to an error inside a
+/// declaration, which the walk reads around.
+fn has_error_child(root: Node) -> bool {
+    root.is_error() || {
+        let mut cursor = root.walk();
+        root.children(&mut cursor).any(|c| c.is_error())
+    }
+}
+
+/// The first line of each top-level part of a file: a line that starts in the first column, is not
+/// a closing line or a comment, and follows a blank line or a closing line. A comment or an
+/// annotation directly above such a line goes with it. The first part starts at line 0.
+fn top_level_starts(text: &str) -> Vec<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    let is_lead = |l: &str| {
+        let t = l.trim_start();
+        t.starts_with("//")
+            || t.starts_with("/*")
+            || t.starts_with('*')
+            || t.starts_with('@')
+            || t.starts_with('#')
+    };
+    let mut starts = vec![0];
+    let mut open_lead: Option<usize> = None;
+    for (at, line) in lines.iter().enumerate() {
+        let first = line.chars().next();
+        if first.is_none_or(|c| c.is_whitespace()) {
+            if first.is_none() {
+                open_lead = None;
+            }
+            continue;
+        }
+        if line.starts_with(['}', ')', ']']) {
+            open_lead = None;
+            continue;
+        }
+        if is_lead(line) {
+            open_lead.get_or_insert(at);
+            continue;
+        }
+        let from = open_lead.take().unwrap_or(at);
+        let before = from.checked_sub(1).map(|b| lines[b]);
+        let after_close =
+            before.is_none_or(|b| b.trim().is_empty() || b.starts_with(['}', ')', ']']));
+        if after_close && from > *starts.last().unwrap_or(&0) {
+            starts.push(from);
+        }
+    }
+    starts
 }
 
 /// The lines no record covers, such as the closing braces of blocks whose last

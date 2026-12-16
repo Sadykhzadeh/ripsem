@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 65;
+const REVISION: u32 = 66;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (65, expected),
+            (66, expected),
             "{seen}"
         );
     }
@@ -675,6 +675,36 @@ mod cutting {
     fn a_cpp_variable_built_with_arguments_in_a_function_is_not_a_prototype() {
         let cpp = "int twice(int x);\n\nvoid run(const char* path) {\n    std::ifstream file(path);\n    std::mt19937 gen(rd());\n}\n";
         assert_eq!(declared_labels("a.cpp", cpp), ["fn twice", "fn run"]);
+    }
+
+    #[test]
+    fn a_grammar_error_in_one_top_level_declaration_leaves_the_others_declared() {
+        let kt = "package x\n\nfun top(where: Int) {\n    val a = 1\n    when {\n        where < a -> one()\n        where > a - 1 -> two()\n        else -> three()\n    }\n}\n\n/** Docs. */\n@Composable\nfun other() { four() }\n\nclass K {\n    fun m() { five() }\n}\n";
+        let chunks = chunk_source(Path::new("a.kt"), kt, &Config::default());
+        let found: Vec<(String, usize, usize)> = chunks
+            .iter()
+            .flat_map(|c| c.declarations.iter())
+            .map(|d| (d.symbol.label(), d.start_line, d.end_line))
+            .collect();
+        assert!(
+            found.contains(&("fn other".to_string(), 14, 14)),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&("fn K::m".to_string(), 17, 17)),
+            "{found:?}"
+        );
+        // Every line of the file is still in a chunk.
+        let code = |l: &&str| !l.trim().is_empty() && l.trim() != "}";
+        for (at, _) in kt.lines().enumerate().filter(|(_, l)| code(l)) {
+            let line = at + 1;
+            assert!(
+                chunks
+                    .iter()
+                    .any(|c| c.start_line <= line && line <= c.end_line),
+                "line {line}"
+            );
+        }
     }
 
     #[test]

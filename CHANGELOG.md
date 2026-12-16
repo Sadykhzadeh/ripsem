@@ -4,6 +4,11 @@
 
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
   indexes its repository metadata.
+- A file whose grammar cannot read one construct, such as a Kotlin variable named `where`, no longer loses
+  every declaration: when the parse leaves an error node at the top of the file, the file is cut at its
+  top-level declarations and each part is read on its own, so only the part with the construct falls back to
+  line windows. The chunking revision moves from 65 to 66, so an index built before this change reads such
+  files again.
 - A Python lambda bound in a class body, `x = lambda self: 1`, is declared as a method of the class, as one
   bound at module level is declared as a function; before, a class body was read as a function body. The
   chunking revision moves from 64 to 65, so an index built before this change reads such files again.
