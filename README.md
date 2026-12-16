@@ -392,7 +392,7 @@ refused, since no call is ranked. Rust, Python, JavaScript, TypeScript, Go,
 Java, C#, C, C++, Ruby, PHP, Kotlin, Scala and Bash are read, and so is the
 JavaScript in an HTML page's `<script>` elements, at its lines in the page. In Bash a call is
 a command run by its name, so `callers deploy` finds `deploy` as a function
-call and as a program, also after `command`, `sudo`, `nohup`, `exec`, `nice`, `time` or `builtin` (`sudo deploy`), and a namespaced function `lib::log` is found as `lib::log` and as `log`; a command named by a variable is not found. A script run
+call and as a program, also after `command`, `sudo`, `nohup`, `exec`, `nice`, `time`, `builtin` or `env` (`sudo deploy`, `env A=1 deploy`), and a namespaced function `lib::log` is found as `lib::log` and as `log`; a command named by a variable is not found. A script run
 by a path, by a shell or by `source` is found by its file name: `bash run.sh`,
 `sh ./x/run.sh`, `./run.sh`, `source lib.sh` and `. lib.sh` are all calls of
 `run.sh` or `lib.sh`, while `run.sh.bak` and a quoted `"run.sh"` are not. Such a

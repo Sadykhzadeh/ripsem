@@ -290,7 +290,7 @@ fn call_of<'t>(
             // another, the first argument is the call, if it is no option.
             let starts_another = matches!(
                 runner,
-                "command" | "sudo" | "nohup" | "exec" | "nice" | "time" | "builtin"
+                "command" | "sudo" | "nohup" | "exec" | "nice" | "time" | "builtin" | "env"
             );
             if !starts_another
                 && !matches!(
@@ -2033,6 +2033,21 @@ mod tests {
                 "command 6:3 in fn main",
                 "sudo 7:3 in fn main",
                 "sudo 8:3 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_the_command_env_starts_is_a_call() {
+        let src = "main() {\n  env A=1 B=2 run_it\n  env FOO=bar ./go.sh\n  env\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "env 2:3 in fn main",
+                "run_it 2:15 in fn main",
+                "env 3:3 in fn main",
+                "go::sh 3:17 in fn main",
+                "env 4:3 in fn main",
             ]
         );
     }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a shell script, the command that `env` starts is a call too, as after `sudo`: `env A=1 deploy` is a
+  call of `deploy`, and the assignments before it are skipped.
 - In a short file with a file-scoped namespace (`namespace App;` in PHP or C#) an enum, interface or trait
   is listed under the namespace, as a class in a longer file already was: `enum Suit` is now
   `enum App::Suit`. The chunking revision moves from 69 to 70, so an index built before this change reads
