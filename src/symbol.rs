@@ -718,6 +718,11 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
         if node.kind() == "computed_property_name" {
             continue;
         }
+        // `impl Tr for [T; 3]` and `impl Tr for (A, B)` are named by the whole type, as its first
+        // identifier would name `T` or `A`.
+        if matches!(node.kind(), "array_type" | "tuple_type") {
+            return Some((node.start_byte(), node.end_byte()));
+        }
         // `operator bool` and `S::operator std::string` have no name leaf: the keyword and
         // the type it converts to are the name.
         if let Some(end) = conversion_operator_end(&node) {

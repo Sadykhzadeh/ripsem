@@ -4,6 +4,10 @@
 
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
   indexes its repository metadata.
+- A Rust `impl Trait for [T; 3]` or `impl Trait for (A, B)` is named by its whole type, `[T; 3]` or `(A, B)`,
+  and its methods under it; before, the first identifier named it, `T` or `A`, so it looked like an impl of
+  another type. The chunking revision moves from 63 to 64, so an index built before this change reads such
+  files again.
 - A call written through parentheses, `(*fp)(2)` in Go or C, `(s->cb)(3)` or Rust's `(self.f)()`, is a call
   of the name inside them, with its receiver as qualifier; before, it was not found by `callers`.
 - A C++ `static_cast<T>(x)`, `dynamic_cast`, `const_cast` or `reinterpret_cast` is no longer a call, so
