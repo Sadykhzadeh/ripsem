@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A TypeScript tagged template with type arguments, `` sql<Row>`select 1` `` or `` a.b<T>`x` ``, is a call of the tag; the grammar reads it as a comparison chain and no call site was listed. A plain comparison `p < q > r` is still no call.
+
 - A Rust call through a dereference, `(*fp)(2)` or `(*self.cb)(3)`, is a call of the name it holds (`fp`, `self::cb`), as the same call in C and Go is; before, only the parenthesised `(self.f)()` was read and the dereferenced form gave no call site.
 
 - The member prototypes of a C++ class declared with an export macro and a base class, such as

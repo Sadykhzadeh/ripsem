@@ -417,6 +417,24 @@ fn call_of<'t>(
             }
             callee(left.child_by_field_name("left")?, text)
         }
+        // ``tag<T>`x` `` reads as `(tag < T) > `x``, a comparison of a comparison with a template,
+        // which is never meant: it is a tagged template with type arguments.
+        ("typescript" | "tsx", "binary_expression") => {
+            let operator = |n: &Node| n.child(1).map(|c| c.kind().to_string());
+            let left = node.child_by_field_name("left")?;
+            let right = node.child_by_field_name("right")?;
+            let generic = operator(node).as_deref() == Some(">")
+                && right.kind() == "template_string"
+                && left.kind() == "binary_expression"
+                && operator(&left).as_deref() == Some("<")
+                && left
+                    .child_by_field_name("right")
+                    .is_some_and(|t| t.kind() == "identifier");
+            if !generic {
+                return None;
+            }
+            callee(left.child_by_field_name("left")?, text)
+        }
         ("php", "function_call_expression") => callee(node.child_by_field_name("function")?, text),
         ("php", "member_call_expression" | "nullsafe_member_call_expression") => {
             php_method(node, "object", text)
@@ -1942,6 +1960,18 @@ mod tests {
             sites("a.rs", "fn f() {\n    (*fp)(2);\n    (*self.cb)(3);\n}\n"),
             ["fp 2:7 in fn f", "self::cb 3:12 in fn f"]
         );
+    }
+
+    #[test]
+    fn a_typescript_tagged_template_with_type_arguments_is_a_call_of_the_tag() {
+        let src = "function g() {\n  tag<T>`x ${y}`;\n  a.b<T>`x`;\n  p < q > r;\n}\n";
+        for file in ["a.ts", "a.tsx"] {
+            assert_eq!(
+                sites(file, src),
+                ["tag 2:3 in fn g", "a::b 3:5 in fn g"],
+                "{file}"
+            );
+        }
     }
 
     #[test]
