@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A call on a receiver followed by TypeScript's `!`, Rust's `?` or Kotlin's `!!`, as in `this.store!.load()`,
+  `a.b?.c()` and `a!!.b()`, keeps the receiver as its qualifier, so `callers store.load` finds it; before, the
+  call had no qualifier. A TypeScript call written `a.b!()` was not read as a call at all and is now.
 - A Ruby operator method, `def ==(other)`, `def [](i)`, `def -@` or `def <=>(other)`, is a declaration named
   by its symbol (`Vec::==`), so `outline` and `symbol` list it and a call inside it belongs to it instead of
   to its class; before, it was skipped. The chunking revision moves from 56 to 57, so an index built before

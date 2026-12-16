@@ -651,6 +651,21 @@ fn unwrap(node: Node) -> Node {
         "dependent_name",
         "template_type",
     ];
+    // `a!.b()` in TypeScript, `a?.b()` after a Rust `?` and `a!!.b()` in Kotlin read the
+    // value they follow, as parentheses do.
+    let asserts = match node.kind() {
+        "non_null_expression" | "try_expression" => true,
+        "unary_expression" => node
+            .child(node.child_count().saturating_sub(1))
+            .is_some_and(|c| c.kind() == "!!"),
+        _ => false,
+    };
+    if asserts {
+        return match node.named_child(0) {
+            Some(inner) => unwrap(inner),
+            None => node,
+        };
+    }
     if !WRAPPERS.contains(&node.kind()) {
         return node;
     }
@@ -1712,6 +1727,29 @@ mod tests {
                 "deep 27:9 in fn App::outer::inner",
                 "shallow 29:5 in fn App::outer",
             ]
+        );
+    }
+
+    #[test]
+    fn a_non_null_or_try_operator_after_a_receiver_keeps_the_receiver_as_the_qualifier() {
+        assert_eq!(
+            sites(
+                "a.ts",
+                "function f() {\n  a!.b();\n  this.c!.d();\n  e.f!.g!();\n}\n"
+            ),
+            [
+                "a::b 2:6 in fn f",
+                "this::c::d 3:11 in fn f",
+                "e::f::g 4:8 in fn f"
+            ]
+        );
+        assert_eq!(
+            sites("a.rs", "fn f() {\n    a.b?.c();\n    x?.y();\n}\n"),
+            ["a::b::c 2:10 in fn f", "x::y 3:8 in fn f"]
+        );
+        assert_eq!(
+            sites("a.kt", "fun f() {\n    a!!.b()\n    c.d!!.e()\n}\n"),
+            ["a::b 2:9 in fn f", "c::d::e 3:11 in fn f"]
         );
     }
 
