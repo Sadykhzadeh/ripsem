@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 75;
+const REVISION: u32 = 76;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -107,7 +107,7 @@ fn script_declarations(text: &str) -> Vec<Declaration> {
         let row = script.row;
         let mut pending: Vec<(Node, Option<Symbol>)> = vec![(tree.root_node(), None)];
         while let Some((node, scope)) = pending.pop() {
-            let inner = match crate::symbol::raw_declaration(&node) {
+            let inner = match crate::symbol::raw_declaration(&node, code) {
                 Some((kind, (start, end))) => {
                     let symbol = crate::symbol::named(kind, &code[start..end], scope.as_ref());
                     out.push(Declaration {
@@ -352,7 +352,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (75, expected),
+            (76, expected),
             "{seen}"
         );
     }
@@ -833,6 +833,22 @@ mod cutting {
         assert_eq!(
             declared_labels("a.rb", rb),
             ["class V", "fn V::==", "fn V::[]", "fn V::-@", "fn V::call"]
+        );
+    }
+
+    #[test]
+    fn a_ruby_attr_and_define_method_call_declares_the_methods_it_makes() {
+        let rb = "class V\n  attr_reader :id, :name\n  attr_accessor :total\n  define_method(:dyn) { |a| a + 1 }\n  define_method :other do\n    1\n  end\n  other.attr_reader :not_mine\n  helper :nope\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", rb),
+            [
+                "class V",
+                "fn V::id",
+                "fn V::name",
+                "fn V::total",
+                "fn V::dyn",
+                "fn V::other"
+            ]
         );
     }
 

@@ -84,7 +84,7 @@ pub fn declaration(
     text: &str,
     enclosing: Option<&Symbol>,
 ) -> Option<Symbol> {
-    let (kind, (start, end)) = raw_declaration(node)?;
+    let (kind, (start, end)) = raw_declaration(node, text)?;
     Some(named(kind, &text[start..end], enclosing))
 }
 
@@ -128,7 +128,10 @@ pub fn is_file_scoped_namespace(node: &tree_sitter::Node) -> bool {
 /// The kind a node declares and the bytes of its name, before the name of an
 /// enclosing declaration is put in front of it. [`named`] completes it.
 #[cfg(feature = "treesitter")]
-pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize, usize))> {
+pub fn raw_declaration(
+    node: &tree_sitter::Node,
+    text: &str,
+) -> Option<(&'static str, (usize, usize))> {
     let node_kind = node.kind();
     if is_reference(node, node_kind) {
         return None;
@@ -160,6 +163,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if let Some(span) = kotlin_secondary_constructor(node, node_kind) {
         return Some(("fn", span));
     }
+    if let Some(span) = ruby_dsl_method(node, node_kind, text) {
+        return Some(("fn", span));
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
@@ -175,6 +181,36 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
             Some((kind, (start, end)))
         }
     }
+}
+
+/// A Ruby method that a class declares by a call, with no receiver: each symbol of
+/// `attr_reader :a, :b`, `attr_writer` and `attr_accessor`, and the symbol of `define_method :x`.
+/// The name is the symbol without its colon.
+#[cfg(feature = "treesitter")]
+fn ruby_dsl_method(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+    text: &str,
+) -> Option<(usize, usize)> {
+    if node_kind != "simple_symbol" {
+        return None;
+    }
+    let arguments = node.parent().filter(|p| p.kind() == "argument_list")?;
+    let call = arguments.parent().filter(|p| p.kind() == "call")?;
+    let method = call.child_by_field_name("method")?;
+    if call.child_by_field_name("receiver").is_some() || method.kind() != "identifier" {
+        return None;
+    }
+    match &text[method.start_byte()..method.end_byte()] {
+        "attr_reader" | "attr_writer" | "attr_accessor" => {}
+        // Only the first argument of define_method names the method.
+        "define_method"
+            if arguments
+                .named_child(0)
+                .is_some_and(|f| f.id() == node.id()) => {}
+        _ => return None,
+    }
+    Some((node.start_byte() + 1, node.end_byte()))
 }
 
 /// A C# operator has no name field: its name is the `operator` keyword and the

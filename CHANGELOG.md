@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Ruby `attr_reader`, `attr_writer` or `attr_accessor` call declares each symbol it names as a method of the
+  class (`attr_accessor :total` lists `Invoice::total`), and `define_method(:x)` declares `x`, so `outline` and
+  `symbol` find them. A call inside a `define_method` block still belongs to the class. The chunking revision
+  moves from 73 to 74, so an index built before this change reads Ruby files again.
 - In a shell script, the handler that `trap` names and the command that `xargs` runs are calls too, as after
   `sudo`: `trap cleanup EXIT` is a call of `cleanup` and `ls | xargs rm_one` of `rm_one`. A quoted handler
   and an option first, as in `xargs -n1 cmd`, name no call.

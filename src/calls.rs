@@ -113,7 +113,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 enclosing: scope.as_deref().cloned(),
             });
         }
-        let inner = match symbol::raw_declaration(&node) {
+        let inner = match symbol::raw_declaration(&node, text) {
             Some((kind, (start, end))) => {
                 // A Go method belongs to its receiver's type, as the chunker names it.
                 let receiver = symbol::receiver_type(&node, text).map(|name| Symbol {
@@ -148,7 +148,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 within_type.clone(),
             ));
             if symbol::is_file_scoped_namespace(&child)
-                && let Some((kind, (start, end))) = symbol::raw_declaration(&child)
+                && let Some((kind, (start, end))) = symbol::raw_declaration(&child, text)
             {
                 let outer = inner.as_deref();
                 running = Some(Rc::new(symbol::named(kind, &text[start..end], outer)));

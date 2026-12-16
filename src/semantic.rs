@@ -411,7 +411,7 @@ impl Emitter<'_> {
             .raw
             .borrow_mut()
             .entry(node.id())
-            .or_insert_with(|| symbol::raw_declaration(node)))?;
+            .or_insert_with(|| symbol::raw_declaration(node, self.text)))?;
         let owner = symbol::receiver_type(node, self.text).map(|name| Symbol {
             kind: "type".into(),
             name,
