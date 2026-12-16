@@ -363,6 +363,40 @@ fn call_of<'t>(
         ("scala", "instance_expression") => callee(scala_class(node)?, text),
         // The callee is the first child; its arguments and a trailing lambda follow.
         ("kotlin", "call_expression") => callee(node.named_child(0)?, text),
+        // `open(file)` at the start of a statement reads as the modifier `open` before a
+        // parenthesis, and `make<Int>(2)` in some places as a name and type arguments before
+        // one: both are calls of the word.
+        ("kotlin", "parenthesized_expression") => {
+            let before = node.prev_sibling().filter(|p| {
+                p.kind() == "ERROR"
+                    && p.end_byte() == node.start_byte()
+                    && matches!(p.named_child_count(), 1 | 2)
+            })?;
+            let word = before.named_child(0)?;
+            match before.named_child_count() {
+                1 if word.kind().ends_with("_modifier") => Some((word, Vec::new())),
+                2 if before.named_child(1)?.kind() == "type_arguments" => callee(word, text),
+                _ => None,
+            }
+        }
+        // `arrayOfNulls<String>(1)` with arguments reads as `(arrayOfNulls < String) > (1)`, a
+        // comparison of a comparison, which is never valid code: it is a generic call.
+        ("kotlin", "binary_expression") => {
+            let operator = |n: &Node| n.child(1).map(|c| c.kind().to_string());
+            let left = node.child_by_field_name("left")?;
+            let right = node.child_by_field_name("right")?;
+            let generic = operator(node).as_deref() == Some(">")
+                && right.kind() == "parenthesized_expression"
+                && left.kind() == "binary_expression"
+                && operator(&left).as_deref() == Some("<")
+                && left
+                    .child_by_field_name("right")
+                    .is_some_and(|t| t.kind() == "identifier");
+            if !generic {
+                return None;
+            }
+            callee(left.child_by_field_name("left")?, text)
+        }
         ("php", "function_call_expression") => callee(node.child_by_field_name("function")?, text),
         ("php", "member_call_expression" | "nullsafe_member_call_expression") => {
             php_method(node, "object", text)
@@ -1862,6 +1896,19 @@ mod tests {
         assert_eq!(
             sites("a.c", c),
             ["one 5:5 in fn fold", "two 9:5 in fn fold"]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_open_call_and_a_generic_call_with_arguments_are_calls() {
+        let src = "class T {\n    fun a() {\n        open(sideways)\n        val q = 1\n    }\n\n    fun b() {\n        val x = arrayOfNulls<String>(1)\n        val y = obj.make<Int>(2)\n    }\n\n    fun c() {\n        val z = a < b\n        val w = a < b && c > (d)\n    }\n}\n";
+        assert_eq!(
+            sites("a.kt", src),
+            [
+                "open 3:9 in fn T::a",
+                "arrayOfNulls 8:17 in fn T::b",
+                "obj::make 9:21 in fn T::b"
+            ]
         );
     }
 
