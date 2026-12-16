@@ -1913,6 +1913,20 @@ mod tests {
     }
 
     #[test]
+    fn two_kotlin_open_calls_in_a_row_do_not_hide_the_calls_around_them() {
+        let src = "class T {\n    fun a() {\n        open(x)\n        open(y)\n        close(z)\n    }\n\n    fun b() {\n        run(1)\n    }\n}\n";
+        assert_eq!(
+            sites("a.kt", src),
+            [
+                "open 3:9 in fn T::a",
+                "open 4:9 in fn T::a",
+                "close 5:9 in fn T::a",
+                "run 9:9 in fn T::b"
+            ]
+        );
+    }
+
+    #[test]
     fn await_before_a_parenthesised_expression_is_not_a_call() {
         let src = "async function f() {\n  const a = await (await fetch(u)).json();\n}\n";
         assert_eq!(

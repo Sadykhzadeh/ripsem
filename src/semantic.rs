@@ -85,7 +85,45 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
             return Some(again);
         }
     }
+    if tree.root_node().has_error()
+        && spec.name == "kotlin"
+        && let Some(renamed) = rename_modifier_calls(text)
+        && let Some(again) = parser.parse(renamed.as_bytes(), None)
+        && !again.root_node().has_error()
+    {
+        return Some(again);
+    }
     Some(tree)
+}
+
+/// Kotlin reads `open(file)` at the start of a statement as the modifier `open`, and two of them
+/// in a row, or one before a declaration, can leave the whole file an error. `text` with the
+/// first letter of such a word changed, which keeps every byte offset, or `None` when no line
+/// starts with one.
+fn rename_modifier_calls(text: &str) -> Option<String> {
+    const WORDS: [&str; 14] = [
+        "open", "final", "abstract", "override", "data", "inner", "value", "enum", "sealed",
+        "inline", "suspend", "operator", "external", "const",
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_start();
+        let word = WORDS.iter().find(|w| {
+            body.strip_prefix(**w)
+                .is_some_and(|rest| rest.starts_with('('))
+        });
+        if word.is_some() {
+            let at = line.len() - body.len();
+            out.push_str(&line[..at]);
+            out.push('X');
+            out.push_str(&body[1..]);
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    changed.then_some(out)
 }
 
 /// `text` with those preprocessor lines replaced by spaces, byte for byte.
