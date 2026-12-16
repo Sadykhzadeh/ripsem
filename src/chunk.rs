@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 61;
+const REVISION: u32 = 62;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (61, expected),
+            (62, expected),
             "{seen}"
         );
     }
@@ -669,6 +669,12 @@ mod cutting {
             .iter()
             .flat_map(|c| c.declarations.iter().map(|d| d.symbol.label()))
             .collect()
+    }
+
+    #[test]
+    fn a_cpp_call_with_template_arguments_is_not_a_declaration() {
+        let cpp = "void run(Out& outs) {\n    auto* p = outs[0].GetData<float>();\n    auto n = j[\"a\"].get<int>();\n}\n";
+        assert_eq!(declared_labels("a.cpp", cpp), ["fn run"]);
     }
 
     #[test]

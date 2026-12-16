@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A C++ call with template arguments on an object, `out.GetData<float>()` or `json.get<std::string>()`, is no
+  longer listed as a function declaration inside the function that makes it, so `symbol get` finds only the
+  declarations of `get`. The chunking revision moves from 61 to 62, so an index built before this change
+  reads C++ files again.
 - A documented C# or PHP declaration below a file-scoped namespace, `namespace App;`, is named under it, as
   `App::Store::load`, in the record made of its documentation too; before, `symbol load` listed it a second
   time as `Store::load`, with no namespace. The chunking revision moves from 60 to 61, so an index built

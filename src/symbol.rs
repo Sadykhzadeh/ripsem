@@ -597,6 +597,7 @@ fn is_use(node_kind: &str) -> bool {
         "_parameter_declaration",
         "_parameters",
         "template_function",
+        "template_method",
         "enum_body",
         "val_definition",
         "var_definition",
