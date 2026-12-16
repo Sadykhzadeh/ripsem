@@ -19,6 +19,8 @@
   is listed under the namespace, as a class in a longer file already was: `enum Suit` is now
   `enum App::Suit`. The chunking revision moves from 69 to 70, so an index built before this change reads
   such files again.
+- A JavaScript or TypeScript `await (await fetch(u)).json()` no longer reports a call of a function named
+  `await`; the grammar reads the keyword before a parenthesis as one.
 - A TypeScript call with type arguments after an operator, `await db.query<Row>(sql)`, `void api<T>(path)` or
   `!ok<T>(x)`, is a call of the member it names; the grammar reads the operator as the callee, so `callers query`
   missed all of them (385 of the calls in a 1,000 file TypeScript sweep).

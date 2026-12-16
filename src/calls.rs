@@ -202,8 +202,6 @@ fn call_of<'t>(
         ("rust", "macro_invocation") => callee(node.child_by_field_name("macro")?, text),
         ("rust", "struct_expression") => callee(node.child_by_field_name("name")?, text),
         ("rust", "identifier") => token_call(node, parent_kind, text),
-        // A decorator's own call names the decorator, not a call made in the
-        // body; the calls in its arguments are real calls and are kept.
         // `type(self).count = 1` reads as a type alias statement, `type (self).count = 1`: the call
         // is the keyword and the parenthesis after it.
         ("python", "type_alias_statement") => {
@@ -213,13 +211,23 @@ fn call_of<'t>(
                 .starts_with('(')
                 .then_some((keyword, Vec::new()))
         }
+        // A decorator's own call names the decorator, not a call made in the
+        // body; the calls in its arguments are real calls and are kept.
         ("python", "call") if parent_kind != Some("decorator") => {
             callee(node.child_by_field_name("function")?, text)
         }
         ("javascript" | "typescript" | "tsx", "call_expression")
             if parent_kind != Some("decorator") =>
         {
-            callee(node.child_by_field_name("function")?, text)
+            let function = node.child_by_field_name("function")?;
+            // The grammar reads `await (await fetch(u)).json()` as a call of a function named
+            // `await`; the keyword calls nothing.
+            if function.kind() == "identifier"
+                && &text[function.start_byte()..function.end_byte()] == "await"
+            {
+                return None;
+            }
+            callee(function, text)
         }
         ("javascript" | "typescript" | "tsx", "new_expression") => {
             callee(node.child_by_field_name("constructor")?, text)
@@ -1845,6 +1853,15 @@ mod tests {
         assert_eq!(
             sites("a.c", c),
             ["one 5:5 in fn fold", "two 9:5 in fn fold"]
+        );
+    }
+
+    #[test]
+    fn await_before_a_parenthesised_expression_is_not_a_call() {
+        let src = "async function f() {\n  const a = await (await fetch(u)).json();\n}\n";
+        assert_eq!(
+            sites("a.js", src),
+            ["fetch 2:26 in fn f", "json 2:36 in fn f"]
         );
     }
 
