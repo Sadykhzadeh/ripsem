@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 70;
+const REVISION: u32 = 71;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (70, expected),
+            (71, expected),
             "{seen}"
         );
     }
@@ -798,6 +798,15 @@ mod cutting {
         assert_eq!(
             declared_labels("a.rb", rb),
             ["class V", "fn V::==", "fn V::[]", "fn V::-@", "fn V::call"]
+        );
+    }
+
+    #[test]
+    fn a_ruby_setter_method_is_declared_with_its_equals_sign() {
+        let rb = "class V\n  def size=(n)\n    @n = check(n)\n  end\n\n  def self.mode=(m)\n    @m = m\n  end\n\n  def size\n    @n\n  end\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", rb),
+            ["class V", "fn V::size=", "fn V::mode=", "fn V::size"]
         );
     }
 

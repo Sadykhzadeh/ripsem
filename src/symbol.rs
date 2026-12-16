@@ -749,6 +749,10 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
         if let Some(end) = conversion_operator_end(&node) {
             return Some((node.start_byte(), end));
         }
+        // Ruby's `def size=(n)` is named `size=`, with its equals sign.
+        if node.kind() == "setter" {
+            return Some((node.start_byte(), node.end_byte()));
+        }
         // Ruby's `class ::Top` is the scope resolution of nothing and `Top`, and names `Top`, as
         // `class ::A::B` names `A::B`.
         if node.kind() == "scope_resolution" {

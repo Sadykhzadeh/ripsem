@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Ruby setter method, `def size=(n)` or `def self.mode=(m)`, is declared as `size=` and `mode=`, with its
+  equals sign, so it is no longer listed under the name of the reader `size` beside it. The chunking
+  revision moves from 70 to 71, so an index built before this change reads such files again.
 - In a shell script, the command that `env` starts is a call too, as after `sudo`: `env A=1 deploy` is a
   call of `deploy`, and the assignments before it are skipped.
 - In a short file with a file-scoped namespace (`namespace App;` in PHP or C#) an enum, interface or trait
