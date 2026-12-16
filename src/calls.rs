@@ -652,7 +652,8 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
         let target = match deref {
             true => inner
                 .child_by_field_name("operand")
-                .or_else(|| inner.child_by_field_name("argument"))?,
+                .or_else(|| inner.child_by_field_name("argument"))
+                .or_else(|| inner.named_child(0))?,
             false => inner,
         };
         node = unwrap(target);
@@ -1936,6 +1937,10 @@ mod tests {
         assert_eq!(
             sites("a.rs", "fn f() {\n    (self.f)();\n}\n"),
             ["self::f 2:11 in fn f"]
+        );
+        assert_eq!(
+            sites("a.rs", "fn f() {\n    (*fp)(2);\n    (*self.cb)(3);\n}\n"),
+            ["fp 2:7 in fn f", "self::cb 3:12 in fn f"]
         );
     }
 
