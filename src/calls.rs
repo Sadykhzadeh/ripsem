@@ -526,6 +526,22 @@ fn token_call<'t>(
 /// when the callee is no name: `(f)()`, `handlers[i]()`, a closure in a field.
 fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     let mut node = unwrap(node);
+    // The grammar reads `await db.query<T>(sql)` as an await of `db.query`, applied to the
+    // type arguments and the call, and `void api<T>(path)` or `!people.asks!(x)` the same
+    // way with their operator, so the callee is the member the operator holds.
+    let operand = match node.kind() {
+        "await_expression" => text[node.start_byte()..].starts_with("await"),
+        "unary_expression" => ["!", "void", "typeof", "delete", "-", "+", "~"]
+            .iter()
+            .any(|op| text[node.start_byte()..].starts_with(op)),
+        _ => false,
+    };
+    if operand {
+        node = unwrap(
+            node.child_by_field_name("argument")
+                .or_else(|| node.named_child(0))?,
+        );
+    }
     // `(*fp)(2)` and `(self.f)()` call what the parentheses hold, and so does a
     // dereference in them.
     while node.kind() == "parenthesized_expression" {
@@ -1829,6 +1845,24 @@ mod tests {
         assert_eq!(
             sites("a.c", c),
             ["one 5:5 in fn fold", "two 9:5 in fn fold"]
+        );
+    }
+
+    #[test]
+    fn an_awaited_generic_call_is_a_call_of_the_member() {
+        let src = "async function f(db: Db) {\n  const a = await db.query<{ id: string }>(sql);\n  const b = await db.query<Row>(sql);\n  const c = await load<Row>(sql);\n  const d = await db.query(sql);\n  void api<Row>(path).then(g);\n  assert.ok(!people.asks!(x));\n}\n";
+        assert_eq!(
+            sites("a.ts", src),
+            [
+                "db::query 2:22 in fn f",
+                "db::query 3:22 in fn f",
+                "load 4:19 in fn f",
+                "db::query 5:22 in fn f",
+                "api 6:8 in fn f",
+                "then 6:23 in fn f",
+                "assert::ok 7:10 in fn f",
+                "people::asks 7:21 in fn f"
+            ]
         );
     }
 
