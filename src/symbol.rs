@@ -756,10 +756,15 @@ fn bound_function_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
 fn declared_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
     // A C or C++ function's `type` is its return type, so its declarator comes
     // first, and a typedef's `type` is what it aliases.
-    ["name", "declarator", "type"]
+    let named = ["name", "declarator", "type"]
         .into_iter()
         .filter_map(|field| node.child_by_field_name(field))
-        .find_map(|child| identifier_span(&child))
+        .find_map(|child| identifier_span(&child));
+    // A PHP constant, `const A = 1, B = 2;`, names each of its elements by its first child.
+    named.or_else(|| match node.kind() {
+        "const_element" => node.named_child(0).and_then(|n| identifier_span(&n)),
+        _ => None,
+    })
 }
 
 /// C-like grammars wrap the identifier in nested declarators, so the field node

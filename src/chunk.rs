@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 80;
+const REVISION: u32 = 81;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (80, expected),
+            (81, expected),
             "{seen}"
         );
     }
@@ -1201,6 +1201,29 @@ mod cutting {
         let small = "<style>\n.a { color: red; }\n</style>\n<p>x</p>\n";
         let one = chunk_source(Path::new("a.html"), small, &Config::default());
         assert_eq!(one.len(), 1);
+    }
+
+    #[test]
+    fn a_php_constant_is_declared_in_its_class_enum_or_interface() {
+        let php = "<?php\nconst TOP = 1;\n\nclass K {\n    public const A = 1, B = 2;\n    private const string C = 'c';\n    public function m() { return self::A; }\n}\n\nenum E: int {\n    case X = 1;\n    const D = self::X;\n    public function n() { return 1; }\n}\n\ninterface I { const V = 1; public function o(); }\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "const TOP",
+                "class K",
+                "const K::A",
+                "const K::B",
+                "const K::C",
+                "fn K::m",
+                "enum E",
+                "enum E::X",
+                "const E::D",
+                "fn E::n",
+                "interface I",
+                "const I::V",
+                "fn I::o"
+            ]
+        );
     }
 
     #[test]

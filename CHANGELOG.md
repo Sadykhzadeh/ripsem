@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A PHP constant is declared as `const`, as a Rust or Go one is: `const A = 1, B = 2;` in a class, enum or
+  interface lists `const K::A` and `const K::B`, and a top-level `const TOP = 1;` lists `const TOP`, so
+  `outline` and `symbol` find them. The chunking revision moves from 80 to 81, so an index built before this
+  change reads PHP files again.
 - A page whose `<style>` or `<script>` is longer than `max_chunk_lines` is cut with that element read as CSS
   or JavaScript: a chunk of a long inline stylesheet begins at a rule and one of a long inline script at a
   function, instead of both being line windows. The chunking revision moves from 79 to 80, so an index built
