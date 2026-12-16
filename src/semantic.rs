@@ -526,12 +526,14 @@ impl Emitter<'_> {
         // A file-scoped namespace, `namespace App.Models;`, names what follows it.
         let mut running: Option<Symbol> = None;
         for (at, child) in children.iter().copied().enumerate() {
+            let outer = scope;
             let scope = running.as_ref().or(scope);
+            // A later file-scoped namespace replaces the one before it.
             if symbol::is_file_scoped_namespace(&child)
-                && let Some(namespace) = self.declared(&child, scope)
+                && let Some(namespace) = self.declared(&child, outer)
             {
                 group.push(child);
-                self.flush(&mut group, &mut opening, scope, children.get(at + 1));
+                self.flush(&mut group, &mut opening, outer, children.get(at + 1));
                 lines = 0;
                 running = Some(namespace);
                 continue;
@@ -856,11 +858,13 @@ impl Emitter<'_> {
         let mut running: Option<Symbol> = None;
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            let inside = running.as_ref().or(scope);
+            let namespace_node = symbol::is_file_scoped_namespace(&child);
+            let inside = match namespace_node {
+                true => scope,
+                false => running.as_ref().or(scope),
+            };
             self.declarations_within(child, inside, out);
-            if symbol::is_file_scoped_namespace(&child)
-                && let Some(namespace) = self.declared(&child, inside)
-            {
+            if namespace_node && let Some(namespace) = self.declared(&child, inside) {
                 running = Some(namespace);
             }
         }
@@ -931,11 +935,13 @@ impl Emitter<'_> {
         let mut running: Option<Symbol> = None;
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            let inside = running.clone().or_else(|| scope.cloned());
+            let namespace_node = symbol::is_file_scoped_namespace(&child);
+            let inside = match namespace_node {
+                true => scope.cloned(),
+                false => running.clone().or_else(|| scope.cloned()),
+            };
             self.documentation(child, inside.as_ref());
-            if symbol::is_file_scoped_namespace(&child)
-                && let Some(namespace) = self.declared(&child, inside.as_ref())
-            {
+            if namespace_node && let Some(namespace) = self.declared(&child, inside.as_ref()) {
                 running = Some(namespace);
             }
         }
@@ -1354,6 +1360,12 @@ mod tests {
                 ("fn App::P::n".to_string(), 6, 6),
                 ("mod App".to_string(), 2, 2),
             ]
+        );
+        let two = "<?php\nnamespace A;\nclass P {}\nnamespace B;\nclass Q {\n    /** n */\n    function n() { one(); }\n}\n";
+        let found = declared_lines("Q.php", two);
+        assert!(
+            found.contains(&("class B::Q".to_string(), 5, 8)),
+            "{found:?}"
         );
     }
 

@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 71;
+const REVISION: u32 = 72;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (71, expected),
+            (72, expected),
             "{seen}"
         );
     }
@@ -926,6 +926,35 @@ mod cutting {
         assert_eq!(
             declared_labels("a.cs", cs),
             ["mod App", "interface App::IStore", "fn App::IStore::Load"]
+        );
+    }
+
+    #[test]
+    fn a_second_file_scoped_namespace_does_not_nest_in_the_first() {
+        let php = "<?php\nnamespace A;\n\nclass X {\n    public function m() {}\n}\n\nnamespace B;\n\nclass Y {\n    public function n() {}\n}\n\nfunction f() {}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "mod A",
+                "class A::X",
+                "fn A::X::m",
+                "mod B",
+                "class B::Y",
+                "fn B::Y::n",
+                "fn B::f"
+            ]
+        );
+        let small = "<?php\nnamespace A;\nenum E { case P; }\nnamespace B;\nenum F { case Q; }\n";
+        assert_eq!(
+            declared_labels("b.php", small),
+            [
+                "mod A",
+                "enum A::E",
+                "enum A::E::P",
+                "mod B",
+                "enum B::F",
+                "enum B::F::Q"
+            ]
         );
     }
 

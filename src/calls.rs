@@ -150,7 +150,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             if symbol::is_file_scoped_namespace(&child)
                 && let Some((kind, (start, end))) = symbol::raw_declaration(&child)
             {
-                let outer = running.as_deref().or(inner.as_deref());
+                let outer = inner.as_deref();
                 running = Some(Rc::new(symbol::named(kind, &text[start..end], outer)));
             }
         }
@@ -1404,6 +1404,15 @@ mod tests {
         assert_eq!(
             sites("a.cs", cs),
             ["Read 4:19 in fn App.Models::Store::Load"]
+        );
+    }
+
+    #[test]
+    fn a_call_after_a_second_file_scoped_namespace_is_not_nested_in_the_first() {
+        let php = "<?php\nnamespace A;\nclass X { function m() { one(); } }\nnamespace B;\nclass Y { function n() { two(); } }\n";
+        assert_eq!(
+            sites("a.php", php),
+            ["one 3:26 in fn A::X::m", "two 5:26 in fn B::Y::n"]
         );
     }
 
