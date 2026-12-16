@@ -606,13 +606,13 @@ fn is_local_variable(node: &tree_sitter::Node) -> bool {
     let mut above = node.parent();
     while let Some(at) = above {
         match at.kind() {
-            // `struct EXPORT_MACRO Name {` reads as a function with no parameter list, and its
-            // body is a class body.
+            // `struct EXPORT_MACRO Name {` and `struct EXPORT_MACRO Name : public Base {` read as a
+            // function whose declarator is no function declarator, and its body is a class body.
             "compound_statement" => {
                 return !at.parent().is_some_and(|f| {
                     f.kind() == "function_definition"
                         && f.child_by_field_name("declarator")
-                            .is_some_and(|d| matches!(d.kind(), "identifier" | "type_identifier"))
+                            .is_none_or(|d| !is_function_declarator_chain(&d))
                 });
             }
             "field_declaration_list" => return false,
@@ -620,6 +620,36 @@ fn is_local_variable(node: &tree_sitter::Node) -> bool {
         }
     }
     false
+}
+
+/// Whether a declarator is a function declarator, perhaps inside the pointer or reference of its return type.
+#[cfg(feature = "treesitter")]
+fn is_function_declarator_chain(node: &tree_sitter::Node) -> bool {
+    let mut at = *node;
+    loop {
+        match at.kind() {
+            "function_declarator" | "operator_cast" => return true,
+            "qualified_identifier" => {
+                return at
+                    .child_by_field_name("name")
+                    .is_some_and(|n| n.kind() == "operator_cast");
+            }
+            "pointer_declarator"
+            | "reference_declarator"
+            | "parenthesized_declarator"
+            | "attributed_declarator" => {
+                let mut cursor = at.walk();
+                let next = at
+                    .named_children(&mut cursor)
+                    .find(|c| c.kind().ends_with("_declarator"));
+                match next {
+                    Some(n) => at = n,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// `void (*on_full)(int)` declares a pointer to a function: a parenthesised

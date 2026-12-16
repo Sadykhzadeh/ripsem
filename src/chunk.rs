@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 87;
+const REVISION: u32 = 88;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (87, expected),
+            (88, expected),
             "{seen}"
         );
     }
@@ -508,6 +508,20 @@ mod cutting {
         assert!(
             labels.contains(&"fn at::V::plain".to_string()),
             "{labels:?}"
+        );
+        let based = "struct TORCH_API N : public c10::T {\n  int64_t size() const;\n  void refresh(int x);\n};\n";
+        let labels = declared_labels("b.h", based);
+        assert!(labels.iter().any(|l| l.ends_with("::size")), "{labels:?}");
+        assert!(
+            labels.iter().any(|l| l.ends_with("::refresh")),
+            "{labels:?}"
+        );
+        let lambda = "auto f = [](const char* path) {\n    std::ifstream file(path);\n};\n";
+        assert_eq!(declared_labels("c.cpp", lambda), Vec::<String>::new());
+        let ops = "struct S {\n  operator int() const { std::ifstream f(path); return 1; }\n};\nS::operator bool() const { std::ifstream k(p); return true; }\n";
+        assert_eq!(
+            declared_labels("d.cpp", ops),
+            ["struct S", "fn S::operator int", "fn S::operator bool"]
         );
     }
 

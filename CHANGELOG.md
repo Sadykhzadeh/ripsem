@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The member prototypes of a C++ class declared with an export macro and a base class, such as
+  `struct TORCH_API N : public c10::T { int64_t size() const; };`, are listed again in `outline`, `symbol` and
+  `callers`; the grammar reads such a class as a function and they were dropped as block-scope prototypes. The
+  chunking revision moves from 87 to 88, so an index built before this change reads such files again.
+
 - A TOML file is no longer cut at a `---` line, which in TOML is a line of a multi-line string and no document
   marker, and a `---` indented in a YAML block scalar was already text. The chunking revision moves from 82
   to 83, so an index built before this change cuts such TOML files again.
