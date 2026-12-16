@@ -18,6 +18,8 @@
   or JavaScript: a chunk of a long inline stylesheet begins at a rule and one of a long inline script at a
   function, instead of both being line windows. The chunking revision moves from 79 to 80, so an index built
   before this change cuts such pages again.
+- A JavaScript or TypeScript `new this(schema)` in a class is a call of the class it sits in, as Java's `this(...)` is;
+  it was reported as a call of `this`, so `callers` for the class missed it.
 - A JavaScript or TypeScript private field holding a function, `#isStale = () => false`, is declared as `isStale`,
   as a private method is, instead of `#isStale`, so `symbol isStale` finds it.
 - A JavaScript or TypeScript class expression bound to a name, `var Writer = class {}` or

@@ -96,6 +96,13 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                     let last = parts.pop().unwrap_or_default();
                     (last, parts)
                 }
+                // `new this(x)` in a static method constructs the class the method is in.
+                ("javascript" | "typescript" | "tsx", "this", Some(owner))
+                    if qualifier.is_empty() =>
+                {
+                    let last = owner.name.rsplit("::").next().unwrap_or_default();
+                    (last.to_string(), Vec::new())
+                }
                 ("java" | "csharp" | "kotlin" | "scala", "this", Some(owner))
                     if scope.as_deref().is_some_and(is_constructor) =>
                 {
@@ -1975,6 +1982,12 @@ mod tests {
             sites("a.go", src),
             ["convert 4:2 in fn f", "pkg::Max 5:11 in fn f"]
         );
+    }
+
+    #[test]
+    fn new_this_in_a_javascript_class_is_a_call_of_the_class() {
+        let src = "class Map2 {\n  static make(schema) {\n    return new this(schema);\n  }\n}\n";
+        assert_eq!(sites("a.js", src), ["Map2 3:16 in fn Map2::make"]);
     }
 
     #[test]
