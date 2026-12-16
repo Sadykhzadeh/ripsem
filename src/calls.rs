@@ -520,7 +520,22 @@ fn token_call<'t>(
 /// The name a callee expression ends in, and the qualifier before it. `None`
 /// when the callee is no name: `(f)()`, `handlers[i]()`, a closure in a field.
 fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
-    let node = unwrap(node);
+    let mut node = unwrap(node);
+    // `(*fp)(2)` and `(self.f)()` call what the parentheses hold, and so does a
+    // dereference in them.
+    while node.kind() == "parenthesized_expression" {
+        let mut cursor = node.walk();
+        let inner = node.named_children(&mut cursor).next()?;
+        let deref = matches!(inner.kind(), "unary_expression" | "pointer_expression")
+            && text[inner.start_byte()..].starts_with('*');
+        let target = match deref {
+            true => inner
+                .child_by_field_name("operand")
+                .or_else(|| inner.child_by_field_name("argument"))?,
+            false => inner,
+        };
+        node = unwrap(target);
+    }
     if is_name(&node) {
         return Some((node, Vec::new()));
     }
@@ -1772,6 +1787,25 @@ mod tests {
                 "pkg::Make 5:6 in fn f",
                 "Map 6:2 in fn f"
             ]
+        );
+    }
+
+    #[test]
+    fn a_call_through_parentheses_or_a_dereference_is_a_call_of_the_name() {
+        assert_eq!(
+            sites(
+                "a.go",
+                "package a\n\nfunc f() {\n\t(*fp)(2)\n\t(s.cb)(3)\n}\n"
+            ),
+            ["fp 4:4 in fn f", "s::cb 5:5 in fn f"]
+        );
+        assert_eq!(
+            sites("a.c", "void h(void) {\n  (*fp)(2);\n  (s->cb)(3);\n}\n"),
+            ["fp 2:5 in fn h", "s::cb 3:7 in fn h"]
+        );
+        assert_eq!(
+            sites("a.rs", "fn f() {\n    (self.f)();\n}\n"),
+            ["self::f 2:11 in fn f"]
         );
     }
 

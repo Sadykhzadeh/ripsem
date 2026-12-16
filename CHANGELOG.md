@@ -4,6 +4,8 @@
 
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
   indexes its repository metadata.
+- A call written through parentheses, `(*fp)(2)` in Go or C, `(s->cb)(3)` or Rust's `(self.f)()`, is a call
+  of the name inside them, with its receiver as qualifier; before, it was not found by `callers`.
 - A C++ `static_cast<T>(x)`, `dynamic_cast`, `const_cast` or `reinterpret_cast` is no longer a call, so
   `callers static_cast` finds nothing and a cast does not show as a call of the function it sits in.
 - A C or C++ variable built with arguments inside a function, `std::ifstream file(path);` or
