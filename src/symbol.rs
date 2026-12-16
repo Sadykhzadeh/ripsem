@@ -583,6 +583,7 @@ const KINDS: &[(&str, &str)] = &[
     ("enum", "enum"),
     ("impl", "impl"),
     ("type", "type"),
+    ("alias_declaration", "type"),
     ("mod", "mod"),
     ("def", "fn"),
 ];

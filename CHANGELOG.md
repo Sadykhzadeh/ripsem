@@ -19,6 +19,8 @@
   is listed under the namespace, as a class in a longer file already was: `enum Suit` is now
   `enum App::Suit`. The chunking revision moves from 69 to 70, so an index built before this change reads
   such files again.
+- A C++ `using Callback = std::function<void(int)>;`, also under a `template`, is declared as a type like a
+  `typedef`; `symbol Callback` found nothing.
 - A Python `type(self).count = 1` is a call of `type`; the grammar reads it as a type alias statement, and
   `callers type` missed it.
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
