@@ -700,6 +700,11 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
         if node.kind() == "computed_property_name" {
             continue;
         }
+        // `operator bool` and `S::operator std::string` have no name leaf: the keyword and
+        // the type it converts to are the name.
+        if let Some(end) = conversion_operator_end(&node) {
+            return Some((node.start_byte(), end));
+        }
         // Ruby's `class ::Top` is the scope resolution of nothing and `Top`, and names `Top`, as
         // `class ::A::B` names `A::B`.
         if node.kind() == "scope_resolution" {
@@ -723,6 +728,20 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
         pending.extend(children.into_iter().rev());
     }
     None
+}
+
+/// Where the name of a C++ conversion operator ends: the end of the type it converts to. The
+/// operator may be written with a scope, as in `S::operator bool`.
+#[cfg(feature = "treesitter")]
+fn conversion_operator_end(node: &tree_sitter::Node) -> Option<usize> {
+    let mut at = *node;
+    while at.kind() == "qualified_identifier" {
+        at = at.child_by_field_name("name")?;
+    }
+    match at.kind() {
+        "operator_cast" => Some(at.child_by_field_name("type")?.end_byte()),
+        _ => None,
+    }
 }
 
 /// Most grammars call the leaf holding a declared name some flavour of

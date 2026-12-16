@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A C++ conversion operator, `operator bool()` or `operator std::string()`, in a class or written out of it as
+  `S::operator bool()`, is a declaration named `S::operator bool`; `explicit operator bool()` was skipped, and
+  the others were named `S::std::string` and `S::operator bool() const`. The chunking revision moves from 57
+  to 58, so an index built before this change reads such files again.
 - A Go call that names one type argument, `conv[T](x)` or `pkg.Make[string](1)`, is a call of `conv` or
   `Make`; the grammar reads it as a conversion to a generic type, and `callers` found nothing.
 - A call inside a Go method is listed by `callers` under the method of its receiver's type, `fn Cache::Put`, as

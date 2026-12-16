@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 57;
+const REVISION: u32 = 58;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (57, expected),
+            (58, expected),
             "{seen}"
         );
     }
@@ -669,6 +669,20 @@ mod cutting {
             .iter()
             .flat_map(|c| c.declarations.iter().map(|d| d.symbol.label()))
             .collect()
+    }
+
+    #[test]
+    fn a_cpp_conversion_operator_is_declared_by_its_type() {
+        let cpp = "struct S {\n  explicit operator bool() const { return ok(); }\n  operator std::string() const { return str(); }\n};\nS::operator bool() const { return ok2(); }\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "struct S",
+                "fn S::operator bool",
+                "fn S::operator std::string",
+                "fn S::operator bool"
+            ]
+        );
     }
 
     #[test]
