@@ -220,6 +220,14 @@ fn call_of<'t>(
             callee(node.child_by_field_name("constructor")?, text)
         }
         ("go", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        // `conv[T](x)` names type arguments, which the grammar reads as a conversion to a
+        // generic type; a function instantiated by hand is far likelier than a type.
+        ("go", "type_conversion_expression") => {
+            let generic = node
+                .child_by_field_name("type")
+                .filter(|t| t.kind() == "generic_type")?;
+            callee(generic, text)
+        }
         ("go", "composite_literal") => callee(node.child_by_field_name("type")?, text),
         ("java", "method_invocation") => named_call(node, "name", "object", text),
         // `this(...)` runs a constructor of the class it sits in; `super(...)`
@@ -1733,6 +1741,21 @@ mod tests {
                 "App::Util::run 19:16 in fn App::boot",
                 "deep 27:9 in fn App::outer::inner",
                 "shallow 29:5 in fn App::outer",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_go_generic_function_called_with_its_type_arguments_is_a_call() {
+        assert_eq!(
+            sites(
+                "a.go",
+                "package a\n\nfunc f() {\n\tconv[T](x)\n\tpkg.Make[string](1)\n\tMap[int, string](a, b)\n\t_ = []byte(s)\n}\n"
+            ),
+            [
+                "conv 4:2 in fn f",
+                "pkg::Make 5:6 in fn f",
+                "Map 6:2 in fn f"
             ]
         );
     }

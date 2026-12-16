@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Go call that names one type argument, `conv[T](x)` or `pkg.Make[string](1)`, is a call of `conv` or
+  `Make`; the grammar reads it as a conversion to a generic type, and `callers` found nothing.
 - A call inside a Go method is listed by `callers` under the method of its receiver's type, `fn Cache::Put`, as
   `outline` and `symbol` name it; before, it was listed as `fn Put`, with no type.
 - A call on a receiver followed by TypeScript's `!`, Rust's `?` or Kotlin's `!!`, as in `this.store!.load()`,
