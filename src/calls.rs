@@ -257,7 +257,22 @@ fn call_of<'t>(
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("csharp", "invocation_expression") => callee(node.child_by_field_name("function")?, text),
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
-        ("c" | "cpp", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("cpp", "call_expression") => {
+            let function = node.child_by_field_name("function")?;
+            // `static_cast<int>(x)` converts, it calls nothing.
+            let cast = function.kind() == "template_function"
+                && function.child_by_field_name("name").is_some_and(|n| {
+                    matches!(
+                        &text[n.start_byte()..n.end_byte()],
+                        "static_cast" | "dynamic_cast" | "const_cast" | "reinterpret_cast"
+                    )
+                });
+            if cast {
+                return None;
+            }
+            callee(function, text)
+        }
+        ("c", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("cpp", "new_expression" | "compound_literal_expression") => {
             callee(node.child_by_field_name("type")?, text)
         }
@@ -1757,6 +1772,17 @@ mod tests {
                 "pkg::Make 5:6 in fn f",
                 "Map 6:2 in fn f"
             ]
+        );
+    }
+
+    #[test]
+    fn a_cpp_cast_is_not_a_call() {
+        assert_eq!(
+            sites(
+                "a.cpp",
+                "void f() {\n  auto a = static_cast<int>(x);\n  auto b = dynamic_cast<B*>(p);\n  g<int>(y);\n}\n"
+            ),
+            ["g 4:3 in fn f"]
         );
     }
 
