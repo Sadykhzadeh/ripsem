@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A call inside a Go method is listed by `callers` under the method of its receiver's type, `fn Cache::Put`, as
+  `outline` and `symbol` name it; before, it was listed as `fn Put`, with no type.
 - A call on a receiver followed by TypeScript's `!`, Rust's `?` or Kotlin's `!!`, as in `this.store!.load()`,
   `a.b?.c()` and `a!!.b()`, keeps the receiver as its qualifier, so `callers store.load` finds it; before, the
   call had no qualifier. A TypeScript call written `a.b!()` was not read as a call at all and is now.

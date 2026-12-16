@@ -118,11 +118,18 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             });
         }
         let inner = match symbol::raw_declaration(&node) {
-            Some((kind, (start, end))) => Some(Rc::new(symbol::named(
-                kind,
-                &text[start..end],
-                scope.as_deref(),
-            ))),
+            Some((kind, (start, end))) => {
+                // A Go method belongs to its receiver's type, as the chunker names it.
+                let receiver = symbol::receiver_type(&node, text).map(|name| Symbol {
+                    kind: "type".into(),
+                    name,
+                });
+                Some(Rc::new(symbol::named(
+                    kind,
+                    &text[start..end],
+                    receiver.as_ref().or(scope.as_deref()),
+                )))
+            }
             None => scope,
         };
         let within_type = match inner.as_deref() {
@@ -1012,7 +1019,7 @@ mod tests {
         assert_eq!(
             sites("a.go", src),
             [
-                "strings::ToUpper 6:17 in fn Name",
+                "strings::ToUpper 6:17 in fn Server::Name",
                 "NewBuilder 10:7 in fn main",
                 "Add 11:3 in fn main",
                 "b::Close 13:10 in fn main",
@@ -1727,6 +1734,17 @@ mod tests {
                 "deep 27:9 in fn App::outer::inner",
                 "shallow 29:5 in fn App::outer",
             ]
+        );
+    }
+
+    #[test]
+    fn a_go_method_call_sits_in_a_method_of_its_receiver_type() {
+        assert_eq!(
+            sites(
+                "a.go",
+                "package a\n\nfunc (s *Cache[K, V]) Put(k K) {\n\ts.put(k)\n}\n\nfunc (Store) Get() {\n\tload()\n}\n"
+            ),
+            ["s::put 4:4 in fn Cache::Put", "load 8:2 in fn Store::Get"]
         );
     }
 
