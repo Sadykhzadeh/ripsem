@@ -19,7 +19,7 @@ pub fn is_yaml(path: &Path) -> bool {
 /// level of indentation, and what has no level to cut at is cut in line windows.
 /// None for a file with no lines.
 pub fn chunk(text: &str, max_lines: usize, window: usize, overlap: usize) -> Option<Vec<Chunk>> {
-    cut(text, max_lines, window, overlap, yaml_shape)
+    cut(text, max_lines, window, overlap, &yaml_shape)
 }
 
 pub fn is_toml(path: &Path) -> bool {
@@ -37,7 +37,7 @@ pub fn chunk_toml(
     window: usize,
     overlap: usize,
 ) -> Option<Vec<Chunk>> {
-    cut(text, max_lines, window, overlap, toml_shape)
+    cut(text, max_lines, window, overlap, &toml_shape)
 }
 
 /// What a cutter needs to know of each line of a file: its level, None for a line that
@@ -62,27 +62,40 @@ fn toml_shape(lines: &[&str]) -> Shape {
 }
 
 pub fn is_css(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["css", "scss", "less"]
+            .iter()
+            .any(|c| e.eq_ignore_ascii_case(c))
+    })
+}
+
+/// SCSS and Less have `//` comments that run to the end of the line, which CSS has not.
+fn has_line_comments(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+        .is_some_and(|e| e.eq_ignore_ascii_case("scss") || e.eq_ignore_ascii_case("less"))
 }
 
 /// Cuts a CSS file at its rules, and a rule or an `@media` block longer than `max_lines` at the
 /// rules or declarations inside it, as a YAML file is cut at its entries, so a chunk begins at a
 /// selector and not in the middle of a rule.
 pub fn chunk_css(
+    path: &Path,
     text: &str,
     max_lines: usize,
     window: usize,
     overlap: usize,
 ) -> Option<Vec<Chunk>> {
-    cut(text, max_lines, window, overlap, css_shape)
+    let line_comments = has_line_comments(path);
+    cut(text, max_lines, window, overlap, &|lines| {
+        css_shape(lines, line_comments)
+    })
 }
 
 /// A line is at the level of the braces open where it starts. A comment, and a line that goes on
 /// a selector or a value, such as the second line of `a,\nb {`, are no start of an entry: a comment
 /// leads the entry below it and the other belongs to the entry above.
-fn css_shape(lines: &[&str]) -> Shape {
+fn css_shape(lines: &[&str], line_comments: bool) -> Shape {
     let mut ind = Vec::with_capacity(lines.len());
     let mut lead = Vec::with_capacity(lines.len());
     let (mut depth, mut in_comment, mut quote) = (0usize, false, None::<char>);
@@ -113,6 +126,14 @@ fn css_shape(lines: &[&str]) -> Shape {
                 continue;
             }
             match c {
+                '/' if line_comments
+                    && chars.peek() == Some(&'/')
+                    && last.is_none_or(|l| matches!(l, '{' | '}' | ';')) =>
+                {
+                    // `url(http://x)` is no comment: one starts a line of its own or follows a
+                    // declaration, and the rest of the line is gone.
+                    break;
+                }
                 '/' if chars.peek() == Some(&'*') => {
                     chars.next();
                     in_comment = true;
@@ -141,7 +162,11 @@ fn css_shape(lines: &[&str]) -> Shape {
         }
         // A string does not run past its line.
         quote = None;
-        let comment_only = !code && (starts_in_comment || in_comment || line.contains("/*"));
+        let comment_only = !code
+            && (starts_in_comment
+                || in_comment
+                || line.contains("/*")
+                || (line_comments && line.trim_start().starts_with("//")));
         let blank = !code && !comment_only;
         lead.push(comment_only);
         ind.push(match (blank || comment_only, start_last) {
@@ -172,7 +197,7 @@ fn cut(
     max_lines: usize,
     window: usize,
     overlap: usize,
-    shape: fn(&[&str]) -> Shape,
+    shape: &dyn Fn(&[&str]) -> Shape,
 ) -> Option<Vec<Chunk>> {
     let lines: Vec<&str> = text
         .strip_prefix('\u{feff}')

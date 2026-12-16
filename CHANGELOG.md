@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `.scss` and `.less` files are cut between their rules as a `.css` file is, and their `//` line comments
+  are left out of the brace count. The chunking revision moves from 78 to 79, so an index built before this
+  change cuts such files again.
 - A YAML file with several documents is cut at each `---`: two documents of more than a few lines are no longer
   joined in one chunk, so a chunk of a Kubernetes manifest holds one resource, or the small ones before it.
   The chunking revision moves from 75 to 76, so an index built before this change cuts such files again.

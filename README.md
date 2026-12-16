@@ -156,7 +156,7 @@ joins its neighbour. Results look like
 definition from a call site without opening the file. A function too large for
 one chunk passes its name to every piece. It covers Rust, Python, JavaScript,
 TypeScript, TSX, Go, Java, C, C++, C#, Ruby, PHP, Scala, Kotlin, Bash, HTML, CSS and
-JSON. CSS is cut between its rules, and a rule or an `@media` block longer than `max_chunk_lines` between the rules or declarations inside it. TOML is cut before its table headers, a table longer than `max_chunk_lines` between its keys. YAML is cut at its top-level keys and list items, each document of a multi-document file apart from the others unless the one before it is short, and an entry longer than `max_chunk_lines` at its own next level of indentation, so a chunk begins at an entry and not in the middle of one; other files are cut into line windows.
+JSON. CSS, SCSS and Less are cut between their rules, and a rule or an `@media` block longer than `max_chunk_lines` between the rules or declarations inside it. TOML is cut before its table headers, a table longer than `max_chunk_lines` between its keys. YAML is cut at its top-level keys and list items, each document of a multi-document file apart from the others unless the one before it is short, and an entry longer than `max_chunk_lines` at its own next level of indentation, so a chunk begins at an entry and not in the middle of one; other files are cut into line windows.
 
 The `hnsw` feature adds an approximate-nearest-neighbour graph for indexes above
 500 000 chunks. It changes only how the vector arm gathers candidates; the

@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 78;
+const REVISION: u32 = 79;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -148,6 +148,7 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
     }
     if crate::yaml::is_css(path)
         && let Some(chunks) = crate::yaml::chunk_css(
+            path,
             text,
             config.max_chunk_lines,
             config.chunk_lines,
@@ -363,7 +364,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (78, expected),
+            (79, expected),
             "{seen}"
         );
     }
@@ -1054,6 +1055,27 @@ mod cutting {
                 .any(|c| c.start_line <= at + 1 && at < c.end_line);
             assert!(covered || line.trim().is_empty(), "line {}", at + 1);
         }
+    }
+
+    #[test]
+    fn a_scss_file_is_cut_between_rules_with_its_line_comments_left_out_of_the_braces() {
+        let mut scss = String::from("@use \"x\";\n$c: red;\n");
+        for i in 0..30 {
+            scss.push_str(&format!(
+                "\n// opens {{ and closes }}\n.card{i} {{\n  background: url(http://a.b/c.png); // {{ trailing\n  &:hover {{ color: $c; }}\n  .inner {{\n    margin: #{{$i}}px;\n  }}\n}}\n"
+            ));
+        }
+        for name in ["a.scss", "a.less"] {
+            let chunks = chunk_source(Path::new(name), &scss, &Config::default());
+            assert!(chunks.len() > 2, "{name}");
+            for c in &chunks[1..] {
+                let first = c.text.lines().next().unwrap();
+                assert!(first.starts_with("// opens"), "{name}: {first}");
+            }
+        }
+        // in plain CSS `//` is no comment, so the same text is not cut that way
+        let css = chunk_source(Path::new("a.css"), &scss, &Config::default());
+        assert!(css.iter().any(|c| !c.text.starts_with("// opens")) || css.len() == 1);
     }
 
     #[test]
