@@ -727,13 +727,14 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
 
 /// Most grammars call the leaf holding a declared name some flavour of
 /// `identifier`; bash calls it `word`, PHP calls it `name`, Ruby names a
-/// module or a class by its `constant` and C++ writes a destructor `~Res`.
+/// module or a class by its `constant`, a Ruby operator method such as `==` is named by its
+/// `operator` and C++ writes a destructor `~Res`.
 #[cfg(feature = "treesitter")]
 fn is_name_leaf(kind: &str) -> bool {
     kind.ends_with("identifier")
         || matches!(
             kind,
-            "word" | "name" | "constant" | "operator_name" | "destructor_name"
+            "word" | "name" | "constant" | "operator" | "operator_name" | "destructor_name"
         )
 }
 
