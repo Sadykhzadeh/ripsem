@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
+  indexes its repository metadata.
 - A C or C++ variable built with arguments inside a function, `std::ifstream file(path);` or
   `std::mt19937 gen(rd());`, is no longer listed as a function declared in it, so `outline` and `symbol` stop
   naming `run::file` and `run::gen`; a prototype outside a function body is listed as before. The chunking

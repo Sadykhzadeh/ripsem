@@ -410,14 +410,20 @@ pub fn reaches_any(config: &Config, paths: &[PathBuf]) -> bool {
     })
 }
 
-/// ripsem's own data and `.git` are never source. Judged on the path below the
-/// root, so a repository that lives inside a directory named `.git` or
-/// `.ripsem` still indexes.
+/// ripsem's own data and the metadata directories of git, Mercurial and
+/// Subversion are never source. Judged on the path below the root, so a
+/// repository that lives inside a directory named `.git` or `.ripsem` still
+/// indexes.
 fn is_internal(path: &Path, root: &Path) -> bool {
     path.strip_prefix(root)
         .unwrap_or(path)
         .components()
-        .any(|c| matches!(c.as_os_str().to_str(), Some(".ripsem") | Some(".git")))
+        .any(|c| {
+            matches!(
+                c.as_os_str().to_str(),
+                Some(".ripsem") | Some(".git") | Some(".hg") | Some(".svn")
+            )
+        })
 }
 
 /// Windows-1252 for the bytes 0x80 to 0x9F, which that code page gives
@@ -682,6 +688,19 @@ mod tests {
                 .all(|p| !p.components().any(|c| c.as_os_str() == ".git"))
         );
         assert_eq!(collected.len(), 1);
+    }
+
+    #[test]
+    fn skips_mercurial_and_subversion_internals() {
+        let dir = TempDir::new();
+        dir.write("main.rs", "fn main() {}\n");
+        dir.write(".hg/hgrc", "[paths]\ndefault = http://example.com/repo\n");
+        dir.write(".hg/store/data/main.rs.i", "revlog text of a file\n");
+        dir.write(".svn/entries", "12\n\ndir\n");
+        dir.write("sub/.svn/wc.txt", "working copy metadata\n");
+
+        let collected = names(&collect(&config_at(dir.path())).unwrap());
+        assert_eq!(collected, ["main.rs"]);
     }
 
     #[test]
