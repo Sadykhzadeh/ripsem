@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A TOML file is no longer cut at a `---` line, which in TOML is a line of a multi-line string and no document
+  marker, and a `---` indented in a YAML block scalar was already text. The chunking revision moves from 82
+  to 83, so an index built before this change cuts such TOML files again.
 - A Scala 3 given with no name is declared under the name the compiler gives it, `given Show[Int] with` as
   `given_Show_Int` and `given [T](using Ord[T]): Show[List[T]]` as `given_Show_List`, and what it holds is
   named under it (`given_Show_Int::show`); before, the given was not declared and its methods carried no

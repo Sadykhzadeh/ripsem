@@ -19,7 +19,7 @@ pub fn is_yaml(path: &Path) -> bool {
 /// level of indentation, and what has no level to cut at is cut in line windows.
 /// None for a file with no lines.
 pub fn chunk(text: &str, max_lines: usize, window: usize, overlap: usize) -> Option<Vec<Chunk>> {
-    cut(text, max_lines, window, overlap, &yaml_shape)
+    cut(text, max_lines, window, overlap, true, &yaml_shape)
 }
 
 pub fn is_toml(path: &Path) -> bool {
@@ -37,7 +37,7 @@ pub fn chunk_toml(
     window: usize,
     overlap: usize,
 ) -> Option<Vec<Chunk>> {
-    cut(text, max_lines, window, overlap, &toml_shape)
+    cut(text, max_lines, window, overlap, false, &toml_shape)
 }
 
 /// What a cutter needs to know of each line of a file: its level, None for a line that
@@ -55,9 +55,13 @@ fn yaml_shape(lines: &[&str]) -> Shape {
 }
 
 fn toml_shape(lines: &[&str]) -> Shape {
+    // TOML has no document markers: a `---` is a line of a multi-line string.
     Shape {
         ind: lines.iter().map(|l| toml_indent(l)).collect(),
-        lead: lines.iter().map(|l| is_lead(l)).collect(),
+        lead: lines
+            .iter()
+            .map(|l| l.trim_start().starts_with('#'))
+            .collect(),
     }
 }
 
@@ -87,7 +91,7 @@ pub fn chunk_css(
     overlap: usize,
 ) -> Option<Vec<Chunk>> {
     let line_comments = has_line_comments(path);
-    cut(text, max_lines, window, overlap, &|lines| {
+    cut(text, max_lines, window, overlap, false, &|lines| {
         css_shape(lines, line_comments)
     })
 }
@@ -197,6 +201,7 @@ fn cut(
     max_lines: usize,
     window: usize,
     overlap: usize,
+    documents: bool,
     shape: &dyn Fn(&[&str]) -> Shape,
 ) -> Option<Vec<Chunk>> {
     let lines: Vec<&str> = text
@@ -223,7 +228,7 @@ fn cut(
     };
     // Each document is cut on its own, and `packed` joins the small ones.
     let mut starts: Vec<usize> = (1..lines.len())
-        .filter(|&i| is_marker(lines[i]) && lines[i].starts_with("---"))
+        .filter(|&i| documents && is_marker(lines[i]) && lines[i].starts_with("---"))
         .map(|mut i| {
             while i > 0 && cutter.lead[i - 1] && !is_marker(lines[i - 1]) {
                 i -= 1;
@@ -495,6 +500,28 @@ mod tests {
     fn a_document_marker_starts_the_chunk_it_precedes() {
         let text = format!("{}---\n{}", entry("a", 30), entry("b", 30));
         assert_eq!(ranges(&text, 50), [(1, 30), (31, 61)]);
+    }
+
+    #[test]
+    fn a_marker_inside_a_block_scalar_or_a_toml_string_is_no_document_boundary() {
+        let mut yaml = String::from("a: 1\nnote: |\n  first\n  ---\n  last\n");
+        yaml.push_str(&entry("b", 20));
+        // an indented marker is text, and the first four lines stay with their key
+        assert_eq!(ranges(&yaml, 50), [(1, 25)]);
+        let mut toml = String::from("[a]\ntext = \"\"\"\nfirst\n---\nlast\n\"\"\"\n");
+        for i in 0..20 {
+            toml.push_str(&format!("k{i} = {i}\n"));
+        }
+        assert_eq!(toml_ranges(&toml, 50), [(1, 26)]);
+        // a long one is cut by size, never at its marker
+        let long: String = (0..60)
+            .map(|i| format!("k{i} = {i}\n"))
+            .collect::<String>()
+            .replacen("k30", "---\nk30", 1);
+        let text = format!("[a]\ns = \"\"\"\n{long}\"\"\"\n");
+        for (start, _) in toml_ranges(&text, 50) {
+            assert_ne!(text.lines().nth(start - 1), Some("---"));
+        }
     }
 
     #[test]
