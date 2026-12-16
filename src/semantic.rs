@@ -93,7 +93,50 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
     {
         return Some(again);
     }
+    if tree.root_node().has_error()
+        && matches!(spec.name, "typescript" | "tsx")
+        && let Some(renamed) = rename_import_types(text)
+        && let Some(again) = parser.parse(renamed.as_bytes(), None)
+        && !again.root_node().has_error()
+    {
+        return Some(again);
+    }
     Some(tree)
+}
+
+/// The grammar loses a whole declaration file to an `import("x").T` type in some nested shapes, such
+/// as `{ a: { b: { c: (import("s").L & import("t").C)[] }; d: string } }`. `text` with each
+/// `import("...")` that a dot follows written as one identifier of the same length, which keeps every
+/// byte offset, or `None` when it has none.
+fn rename_import_types(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(at) = rest.find("import(") {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let named = !head.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+        let call = tail.find(')').filter(|&c| {
+            let name = &tail[7..c];
+            name.starts_with(['"', '\''])
+                && !name.contains(['\n', '('])
+                && tail[c + 1..].starts_with('.')
+        });
+        match call.filter(|_| named) {
+            Some(c) => {
+                out.push('I');
+                out.extend(std::iter::repeat_n('_', c));
+                rest = &tail[c + 1..];
+                changed = true;
+            }
+            None => {
+                out.push_str("import(");
+                rest = &tail[7..];
+            }
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
 }
 
 /// Kotlin reads `open(file)` at the start of a statement as the modifier `open`, and two of them

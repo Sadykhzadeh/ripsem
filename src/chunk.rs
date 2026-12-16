@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 88;
+const REVISION: u32 = 89;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (88, expected),
+            (89, expected),
             "{seen}"
         );
     }
@@ -895,6 +895,16 @@ mod cutting {
                     .any(|c| c.start_line <= line && line <= c.end_line),
                 "line {line}"
             );
+        }
+    }
+
+    #[test]
+    fn a_typescript_function_whose_nested_return_type_names_import_types_is_still_declared() {
+        // Two `import("x").T` types joined by `&` in an object type three levels down, followed by
+        // another property, leave the whole file an error for the grammar.
+        let dts = "export declare function f(): {\n    a: {\n        b: {\n            c: (import(\"s\").L & import(\"t\").C)[];\n        };\n        d: string;\n    };\n};\nexport declare function g(): void;\n";
+        for file in ["a.d.ts", "a.ts"] {
+            assert_eq!(declared_labels(file, dts), ["fn f", "fn g"], "{file}");
         }
     }
 

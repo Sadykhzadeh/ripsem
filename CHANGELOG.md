@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A TypeScript file that the grammar reads as an error because of `import("x").T` types in a nested object type, such as `{ a: { b: { c: (import("s").L & import("t").C)[] }; d: string } }` as the return type of a declaration file's function, is read again with those types written as plain names, so its declarations are listed in `outline`, `symbol` and `callers` instead of none; on 20,000 `.ts` and `.d.ts` files of installed packages 227 fewer files were read as errors and no file lost a declaration (`grammy`'s `core/api.d.ts` went from 24 declarations to 401). The chunking revision moves from 88 to 89, so an index built before this change reads such files again.
+
 - A TypeScript tagged template with type arguments, `` sql<Row>`select 1` `` or `` a.b<T>`x` ``, is a call of the tag; the grammar reads it as a comparison chain and no call site was listed. A plain comparison `p < q > r` is still no call.
 
 - A Rust call through a dereference, `(*fp)(2)` or `(*self.cb)(3)`, is a call of the name it holds (`fp`, `self::cb`), as the same call in C and Go is; before, only the parenthesised `(self.f)()` was read and the dereferenced form gave no call site.
