@@ -18,6 +18,9 @@
   or JavaScript: a chunk of a long inline stylesheet begins at a rule and one of a long inline script at a
   function, instead of both being line windows. The chunking revision moves from 79 to 80, so an index built
   before this change cuts such pages again.
+- A JavaScript or TypeScript class expression bound to a name, `var Writer = class {}` or
+  `export const Plain = class extends Base {}`, is declared as a class and its methods are named under it, as
+  `symbol Writer` finds one; a bundler writes every class this way.
 - A Go call of a generic function instantiated with a predeclared type, `convert[uint64](l, b)` or
   `reflect.Max[int]()`, is a call of the function; only a one-argument call was found before, as a conversion.
 - A Kotlin file with two `open(file)` statements in a row, or another modifier word such as `data(` or `inline(`

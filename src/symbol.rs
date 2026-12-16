@@ -173,7 +173,15 @@ pub fn raw_declaration(
         return Some(("fn", span));
     }
     match is_binding(node_kind) {
-        true => Some(("fn", bound_function_name(node)?)),
+        true => {
+            let name = bound_function_name(node)?;
+            // `var Writer = class {}` declares a class, as a bundler writes one.
+            let bound_class = node
+                .child_by_field_name("value")
+                .or_else(|| node.child_by_field_name("right"))
+                .is_some_and(|value| value.kind() == "class");
+            Some((if bound_class { "class" } else { "fn" }, name))
+        }
         false => {
             let kind = kotlin_class_kind(node, node_kind).or_else(|| declared_kind(node_kind))?;
             let (start, end) = declared_name(node)?;
@@ -775,7 +783,7 @@ fn bound_function_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
     let value = node
         .child_by_field_name("value")
         .or_else(|| node.child_by_field_name("right"))?;
-    if !(value.kind().contains("function") || value.kind() == "lambda") {
+    if !(value.kind().contains("function") || matches!(value.kind(), "lambda" | "class")) {
         return None;
     }
     let statement = node.parent()?;
