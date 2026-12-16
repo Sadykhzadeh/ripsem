@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 79;
+const REVISION: u32 = 80;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -170,6 +170,12 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
         return chunks;
     }
     #[cfg(feature = "treesitter")]
+    if is_html(path)
+        && let Some(chunks) = cut_html(text, config)
+    {
+        return chunks;
+    }
+    #[cfg(feature = "treesitter")]
     if let Some(spec) = crate::lang::detect_text(path, text)
         && let Some(chunks) =
             crate::semantic::chunk(text, &spec, config.max_chunk_lines, config.chunk_overlap)
@@ -178,6 +184,87 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
         return chunks;
     }
     chunk_file(text, config.chunk_lines, config.chunk_overlap)
+}
+
+fn is_html(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
+/// Cuts a page whose `<style>` or `<script>` holds more than `max_chunk_lines` lines: the
+/// markup around it is cut in windows, a style as a CSS file is cut and a script as a JavaScript
+/// file is, so a chunk of a long inline stylesheet begins at a rule and one of a long inline
+/// script at a function. None for a page with no such element.
+#[cfg(feature = "treesitter")]
+fn cut_html(text: &str, config: &Config) -> Option<Vec<Chunk>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let max = config.max_chunk_lines;
+    let mut regions: Vec<(usize, usize, bool)> = Vec::new();
+    for (bodies, css) in [
+        (crate::lang::page_scripts(text), false),
+        (crate::lang::page_styles(text), true),
+    ] {
+        for body in bodies {
+            let code = &text[body.start..body.end];
+            let newlines = code.matches('\n').count();
+            let first =
+                body.row + usize::from(newlines > 0 && code.split('\n').next()?.trim().is_empty());
+            let closes_alone = newlines > 0 && code.rsplit('\n').next()?.trim().is_empty();
+            let last = (body.row + newlines + usize::from(!closes_alone)).min(lines.len());
+            if last > first && last - first > max {
+                regions.push((first, last, css));
+            }
+        }
+    }
+    if regions.is_empty() {
+        return None;
+    }
+    regions.sort();
+    let js = crate::lang::detect(Path::new("page.js"));
+    let windows = |from: usize, to: usize, out: &mut Vec<Chunk>| {
+        let body = lines[from..to].join("\n");
+        for mut c in chunk_file(&body, config.chunk_lines, config.chunk_overlap) {
+            c.start_line += from;
+            c.end_line += from;
+            out.push(c);
+        }
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (first, last, css) in regions {
+        if first < at {
+            continue;
+        }
+        windows(at, first, &mut out);
+        let body = lines[first..last].join("\n");
+        let found = match css {
+            true => crate::yaml::chunk_css(
+                Path::new("a.css"),
+                &body,
+                max,
+                config.chunk_lines,
+                config.chunk_overlap,
+            ),
+            false => js
+                .as_ref()
+                .and_then(|spec| crate::semantic::chunk(&body, spec, max, config.chunk_overlap)),
+        };
+        match found.filter(|c| !c.is_empty()) {
+            Some(chunks) => out.extend(chunks.into_iter().map(|mut c| {
+                c.start_line += first;
+                c.end_line += first;
+                // The declarations of a page's scripts are added for the whole page afterwards.
+                c.declarations.clear();
+                c
+            })),
+            None => windows(first, last, &mut out),
+        }
+        at = last;
+    }
+    windows(at, lines.len(), &mut out);
+    out.retain(|c| !is_blank(&c.text));
+    Some(out)
 }
 
 fn has_long_line(chunk: &Chunk) -> bool {
@@ -364,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (79, expected),
+            (80, expected),
             "{seen}"
         );
     }
@@ -1076,6 +1163,44 @@ mod cutting {
         // in plain CSS `//` is no comment, so the same text is not cut that way
         let css = chunk_source(Path::new("a.css"), &scss, &Config::default());
         assert!(css.iter().any(|c| !c.text.starts_with("// opens")) || css.len() == 1);
+    }
+
+    #[test]
+    fn a_long_inline_style_and_script_are_cut_as_css_and_javascript_are() {
+        let mut page = String::from("<html>\n<head>\n<style>\n");
+        for i in 0..40 {
+            page.push_str(&format!(".r{i} {{\n  color: red;\n  margin: 0;\n}}\n"));
+        }
+        page.push_str("</style>\n</head>\n<body>\n<script>\n");
+        for i in 0..40 {
+            page.push_str(&format!("function f{i}() {{\n  return g{i}();\n}}\n"));
+        }
+        page.push_str("</script>\n<p>end</p>\n</body>\n</html>\n");
+        let chunks = chunk_source(Path::new("a.html"), &page, &Config::default());
+        let style = chunks
+            .iter()
+            .filter(|c| c.text.contains("color: red"))
+            .collect::<Vec<_>>();
+        assert!(style.len() > 1);
+        for c in &style {
+            assert!(c.text.starts_with(".r"), "{}", c.text);
+        }
+        // a function is declared once, in a chunk that starts at it
+        let found: Vec<_> = chunks
+            .iter()
+            .flat_map(|c| c.declarations.iter())
+            .filter(|d| d.symbol.label() == "fn f7")
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert!(
+            chunks
+                .iter()
+                .any(|c| c.text.starts_with("function f7()") && c.start_line == found[0].start_line)
+        );
+        // a short style stays with its page
+        let small = "<style>\n.a { color: red; }\n</style>\n<p>x</p>\n";
+        let one = chunk_source(Path::new("a.html"), small, &Config::default());
+        assert_eq!(one.len(), 1);
     }
 
     #[test]

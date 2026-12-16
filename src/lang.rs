@@ -370,6 +370,17 @@ fn is_javascript_type(kind: Option<&str>) -> bool {
 /// The bodies of the `<script>` elements of an HTML page, which hold JavaScript.
 #[cfg(feature = "treesitter")]
 pub fn page_scripts(text: &str) -> Vec<Script> {
+    page_bodies(text, "script_element")
+}
+
+/// The bodies of the `<style>` elements of an HTML page, which hold CSS.
+#[cfg(feature = "treesitter")]
+pub fn page_styles(text: &str) -> Vec<Script> {
+    page_bodies(text, "style_element")
+}
+
+#[cfg(feature = "treesitter")]
+fn page_bodies(text: &str, element: &str) -> Vec<Script> {
     let Some(html) = detect(Path::new("page.html")) else {
         return Vec::new();
     };
@@ -383,14 +394,20 @@ pub fn page_scripts(text: &str) -> Vec<Script> {
     let mut scripts = Vec::new();
     let mut pending = vec![tree.root_node()];
     while let Some(node) = pending.pop() {
-        if node.kind() == "script_element" {
+        if node.kind() == element {
             let mut cursor = node.walk();
-            let javascript = is_javascript_type(script_type(&node, text).as_deref());
+            let kind = script_type(&node, text);
+            let code = match element {
+                "script_element" => is_javascript_type(kind.as_deref()),
+                _ => kind.as_deref().is_none_or(|k| {
+                    k.trim().is_empty() || k.trim().eq_ignore_ascii_case("text/css")
+                }),
+            };
             let external = has_attribute(&node, text, "src");
             if let Some(body) = node
                 .named_children(&mut cursor)
                 .find(|c| c.kind() == "raw_text")
-                .filter(|_| javascript && !external)
+                .filter(|_| code && !external)
             {
                 scripts.push(Script {
                     start: body.start_byte(),

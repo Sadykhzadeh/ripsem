@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A page whose `<style>` or `<script>` is longer than `max_chunk_lines` is cut with that element read as CSS
+  or JavaScript: a chunk of a long inline stylesheet begins at a rule and one of a long inline script at a
+  function, instead of both being line windows. The chunking revision moves from 79 to 80, so an index built
+  before this change cuts such pages again.
 - `.scss` and `.less` files are cut between their rules as a `.css` file is, and their `//` line comments
   are left out of the brace count. The chunking revision moves from 78 to 79, so an index built before this
   change cuts such files again.
