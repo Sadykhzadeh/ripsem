@@ -3318,6 +3318,7 @@ mod tests {
 
     /// A rewrite at the same size and time is not seen by a stat check, but
     /// `symbol` must not name a declaration the file no longer has.
+    #[cfg(feature = "treesitter")]
     #[test]
     fn symbol_does_not_name_a_declaration_a_same_stat_rewrite_removed() {
         let dir = crate::testutil::TempDir::new();
