@@ -196,7 +196,24 @@ fn cut(
         overlap,
         out: Vec::new(),
     };
-    cutter.pieces(0, 0, lines.len());
+    // Each document is cut on its own, and `packed` joins the small ones.
+    let mut starts: Vec<usize> = (1..lines.len())
+        .filter(|&i| is_marker(lines[i]) && lines[i].starts_with("---"))
+        .map(|mut i| {
+            while i > 0 && cutter.lead[i - 1] && !is_marker(lines[i - 1]) {
+                i -= 1;
+            }
+            i
+        })
+        .collect();
+    starts.dedup();
+    starts.insert(0, 0);
+    starts.push(lines.len());
+    for pair in starts.windows(2) {
+        if pair[0] < pair[1] {
+            cutter.pieces(pair[0], pair[0], pair[1]);
+        }
+    }
     Some(cutter.packed())
 }
 
@@ -279,6 +296,10 @@ impl Cutter<'_> {
                 continue;
             }
             current = match current {
+                Some((cs, ce)) if self.parts_documents(cs, ce, s) => {
+                    self.push(cs, ce);
+                    Some((s, e))
+                }
                 Some((cs, _)) if e - cs <= self.max => Some((cs, e)),
                 Some((cs, ce)) => {
                     self.push(cs, ce);
@@ -295,11 +316,13 @@ impl Cutter<'_> {
     /// The chunks, with neighbours that follow each other joined while the two
     /// fit in one chunk, so the tails that cutting a long entry leaves are not
     /// chunks of a few lines each. Windows overlap and are left alone.
-    fn packed(self) -> Vec<Chunk> {
+    fn packed(mut self) -> Vec<Chunk> {
         let mut out: Vec<Chunk> = Vec::new();
-        for chunk in self.out {
+        let chunks = std::mem::take(&mut self.out);
+        for chunk in chunks {
             let joins = out.last().is_some_and(|last| {
-                chunk.start_line > last.end_line
+                !self.parts_documents(last.start_line - 1, last.end_line, chunk.start_line - 1)
+                    && chunk.start_line > last.end_line
                     && chunk.end_line - last.start_line < self.max
                     && self.lines[last.end_line..chunk.start_line - 1]
                         .iter()
@@ -314,6 +337,20 @@ impl Cutter<'_> {
             }
         }
         out
+    }
+
+    /// Whether the entry at line `next` begins a new document and the lines `a..b` before it
+    /// are more than a few: two documents are not joined in one chunk, as a short opening, such
+    /// as a comment or a one-line document, goes with the document after it.
+    fn parts_documents(&self, a: usize, b: usize, next: usize) -> bool {
+        let mut at = next;
+        while at < self.lines.len() && self.lead[at] {
+            if is_marker(self.lines[at]) && self.lines[at].starts_with("---") {
+                return b - a > HEAD;
+            }
+            at += 1;
+        }
+        false
     }
 
     /// `b` less the blank lines that end the range.
@@ -433,6 +470,14 @@ mod tests {
     fn a_document_marker_starts_the_chunk_it_precedes() {
         let text = format!("{}---\n{}", entry("a", 30), entry("b", 30));
         assert_eq!(ranges(&text, 50), [(1, 30), (31, 61)]);
+    }
+
+    #[test]
+    fn two_documents_are_not_joined_in_one_chunk() {
+        let text = format!("{}---\n{}", entry("a", 20), entry("b", 20));
+        assert_eq!(ranges(&text, 50), [(1, 20), (21, 41)]);
+        let short = format!("{}---\n{}", entry("a", 3), entry("b", 20));
+        assert_eq!(ranges(&short, 50), [(1, 24)]);
     }
 
     #[test]

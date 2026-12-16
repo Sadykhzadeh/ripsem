@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A YAML file with several documents is cut at each `---`: two documents of more than a few lines are no longer
+  joined in one chunk, so a chunk of a Kubernetes manifest holds one resource, or the small ones before it.
+  The chunking revision moves from 75 to 76, so an index built before this change cuts such files again.
 - A CSS file is cut between its rules, with the comment above a rule, and a rule or an `@media` block longer
   than `max_chunk_lines` between the rules or declarations inside it, so a chunk begins at a selector and not
   in the middle of a rule. Braces in comments and strings are not counted. The chunking revision moves from
