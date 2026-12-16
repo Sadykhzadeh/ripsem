@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 58;
+const REVISION: u32 = 59;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (58, expected),
+            (59, expected),
             "{seen}"
         );
     }
@@ -669,6 +669,16 @@ mod cutting {
             .iter()
             .flat_map(|c| c.declarations.iter().map(|d| d.symbol.label()))
             .collect()
+    }
+
+    #[test]
+    fn a_kotlin_class_is_cut_into_its_functions_as_a_java_class_is() {
+        let kt = "package x\n\nclass K {\n    fun m() {\n        one()\n    }\n\n    fun n() {\n        two()\n    }\n}\n";
+        let labels: Vec<String> = chunk_source(Path::new("K.kt"), kt, &Config::default())
+            .iter()
+            .map(|c| c.symbol.as_ref().map(Symbol::label).unwrap_or_default())
+            .collect();
+        assert_eq!(labels, ["", "fn K::m", "fn K::n"]);
     }
 
     #[test]

@@ -222,13 +222,23 @@ const FRAGMENT_LINES: usize = 2;
 /// The node holding a container's members: its body, or the container itself
 /// for a grammar that names no body.
 fn members_parent<'t>(node: &Node<'t>) -> Node<'t> {
-    node.child_by_field_name("body").unwrap_or(*node)
+    node.child_by_field_name("body")
+        .or_else(|| unnamed_body(node, &["class_body", "enum_class_body"]))
+        .unwrap_or(*node)
+}
+
+/// Kotlin's grammar names no fields, so a body is the child of its kind.
+fn unnamed_body<'t>(node: &Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .find(|child| kinds.contains(&child.kind()))
 }
 
 /// A function with a body is code to read; a signature in a trait, an interface
 /// or an overload list only names one.
 fn has_body(node: &Node) -> bool {
     node.child_by_field_name("body").is_some()
+        || unnamed_body(node, &["function_body"]).is_some()
         || node
             .child_by_field_name("value")
             .is_some_and(|value| value.child_by_field_name("body").is_some())

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Kotlin class is cut into its functions, each a record of its own named `K::m`, as a Java class is; its
+  grammar names no body field, so a class with a few small functions was one record named after the class.
+  The chunking revision moves from 58 to 59, so an index built before this change cuts Kotlin files again.
 - A C++ conversion operator, `operator bool()` or `operator std::string()`, in a class or written out of it as
   `S::operator bool()`, is a declaration named `S::operator bool`; `explicit operator bool()` was skipped, and
   the others were named `S::std::string` and `S::operator bool() const`. The chunking revision moves from 57
