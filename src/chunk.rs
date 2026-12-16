@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 86;
+const REVISION: u32 = 87;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (86, expected),
+            (87, expected),
             "{seen}"
         );
     }
@@ -499,6 +499,17 @@ mod tests {
 #[cfg(all(test, feature = "treesitter"))]
 mod cutting {
     use super::*;
+
+    #[test]
+    fn member_prototypes_of_a_class_read_as_a_function_stay_declared() {
+        let h = "namespace at {\nstruct TORCH_API V {\n  int64_t get(int64_t d) const;\n  void plain(int x);\n};\n}\n";
+        let labels = declared_labels("a.h", h);
+        assert!(labels.contains(&"fn at::V::get".to_string()), "{labels:?}");
+        assert!(
+            labels.contains(&"fn at::V::plain".to_string()),
+            "{labels:?}"
+        );
+    }
 
     /// First line, last line and label of every record cut from the code,
     /// leaving out the records that hold a declaration's prose.

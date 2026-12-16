@@ -606,7 +606,15 @@ fn is_local_variable(node: &tree_sitter::Node) -> bool {
     let mut above = node.parent();
     while let Some(at) = above {
         match at.kind() {
-            "compound_statement" => return true,
+            // `struct EXPORT_MACRO Name {` reads as a function with no parameter list, and its
+            // body is a class body.
+            "compound_statement" => {
+                return !at.parent().is_some_and(|f| {
+                    f.kind() == "function_definition"
+                        && f.child_by_field_name("declarator")
+                            .is_some_and(|d| matches!(d.kind(), "identifier" | "type_identifier"))
+                });
+            }
             "field_declaration_list" => return false,
             _ => above = at.parent(),
         }
