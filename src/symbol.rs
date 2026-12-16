@@ -670,10 +670,13 @@ fn bound_function_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
         return None;
     }
     let statement = node.parent()?;
-    if statement
-        .parent()
-        .is_some_and(|block| matches!(block.kind(), "statement_block" | "block"))
-    {
+    // A Python class body is a `block` too, and a lambda bound there is a method.
+    if statement.parent().is_some_and(|block| {
+        matches!(block.kind(), "statement_block" | "block")
+            && !block
+                .parent()
+                .is_some_and(|owner| owner.kind() == "class_definition")
+    }) {
         return None;
     }
     // `module.exports.parse = ...` is named by its last property, `parse`.

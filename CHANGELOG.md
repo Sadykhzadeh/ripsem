@@ -4,6 +4,9 @@
 
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
   indexes its repository metadata.
+- A Python lambda bound in a class body, `x = lambda self: 1`, is declared as a method of the class, as one
+  bound at module level is declared as a function; before, a class body was read as a function body. The
+  chunking revision moves from 64 to 65, so an index built before this change reads such files again.
 - A Rust `impl Trait for [T; 3]` or `impl Trait for (A, B)` is named by its whole type, `[T; 3]` or `(A, B)`,
   and its methods under it; before, the first identifier named it, `T` or `A`, so it looked like an impl of
   another type. The chunking revision moves from 63 to 64, so an index built before this change reads such
