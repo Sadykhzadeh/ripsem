@@ -19,6 +19,47 @@ pub fn is_yaml(path: &Path) -> bool {
 /// level of indentation, and what has no level to cut at is cut in line windows.
 /// None for a file with no lines.
 pub fn chunk(text: &str, max_lines: usize, window: usize, overlap: usize) -> Option<Vec<Chunk>> {
+    cut(text, max_lines, window, overlap, indent)
+}
+
+pub fn is_toml(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+/// Cuts a TOML file at its table headers, `[server]` and `[[bin]]`, the way a YAML file is cut at
+/// its top-level keys: the keys of a table are one level below its header, so a table longer
+/// than `max_lines` is cut between its keys.
+pub fn chunk_toml(
+    text: &str,
+    max_lines: usize,
+    window: usize,
+    overlap: usize,
+) -> Option<Vec<Chunk>> {
+    cut(text, max_lines, window, overlap, toml_indent)
+}
+
+/// A table header is level 0 and what is under it level 1 or deeper.
+fn toml_indent(line: &str) -> Option<usize> {
+    let body = line.trim_start();
+    if body.is_empty() || body.starts_with('#') {
+        return None;
+    }
+    let depth = line.len() - body.len();
+    Some(match depth == 0 && body.starts_with('[') {
+        true => 0,
+        false => depth + 1,
+    })
+}
+
+fn cut(
+    text: &str,
+    max_lines: usize,
+    window: usize,
+    overlap: usize,
+    level: fn(&str) -> Option<usize>,
+) -> Option<Vec<Chunk>> {
     let lines: Vec<&str> = text
         .strip_prefix('\u{feff}')
         .unwrap_or(text)
@@ -28,7 +69,7 @@ pub fn chunk(text: &str, max_lines: usize, window: usize, overlap: usize) -> Opt
         return None;
     }
     let mut cutter = Cutter {
-        ind: lines.iter().map(|l| indent(l)).collect(),
+        ind: lines.iter().map(|l| level(l)).collect(),
         closer: lines
             .iter()
             .map(|l| l.trim_start().starts_with(['}', ']', ')']))
@@ -211,6 +252,43 @@ mod tests {
             out.push_str(&format!("  k{i}: v\n"));
         }
         out
+    }
+
+    fn toml_ranges(text: &str, max: usize) -> Vec<(usize, usize)> {
+        chunk_toml(text, max, 40, 8)
+            .unwrap()
+            .iter()
+            .map(|c| (c.start_line, c.end_line))
+            .collect()
+    }
+
+    #[test]
+    fn toml_chunks_are_cut_before_table_headers() {
+        let mut text = String::from("title = \"x\"\n");
+        for i in 0..8 {
+            text.push_str(&format!("\n[[package]]\nname = \"p{i}\"\n"));
+            for j in 0..9 {
+                text.push_str(&format!("k{j} = {j}\n"));
+            }
+        }
+        // a table is 12 lines with its blank line; five fit in 60 lines
+        let found = toml_ranges(&text, 60);
+        assert!(found.len() > 1, "{found:?}");
+        for (start, _) in &found[1..] {
+            let line = text.lines().nth(start - 1).unwrap();
+            assert_eq!(line, "[[package]]", "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_toml_table_longer_than_the_window_is_cut_between_its_keys() {
+        let mut text = String::from("[deps]\n");
+        for i in 0..130 {
+            text.push_str(&format!("d{i} = \"1\"\n"));
+        }
+        let found = toml_ranges(&text, 50);
+        assert!(found.len() >= 3, "{found:?}");
+        assert!(found.iter().all(|(s, e)| e - s < 50), "{found:?}");
     }
 
     #[test]

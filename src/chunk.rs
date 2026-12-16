@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 72;
+const REVISION: u32 = 73;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -137,6 +137,17 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
     }
     if crate::yaml::is_yaml(path)
         && let Some(chunks) = crate::yaml::chunk(
+            text,
+            config.max_chunk_lines,
+            config.chunk_lines,
+            config.chunk_overlap,
+        )
+        && !chunks.is_empty()
+    {
+        return chunks;
+    }
+    if crate::yaml::is_toml(path)
+        && let Some(chunks) = crate::yaml::chunk_toml(
             text,
             config.max_chunk_lines,
             config.chunk_lines,
@@ -341,7 +352,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (72, expected),
+            (73, expected),
             "{seen}"
         );
     }
@@ -956,6 +967,23 @@ mod cutting {
                 "enum B::F::Q"
             ]
         );
+    }
+
+    #[test]
+    fn a_toml_file_is_cut_before_a_table_header() {
+        let mut toml = String::new();
+        for i in 0..12 {
+            toml.push_str(&format!("[[package]]\nname = \"p{i}\"\n"));
+            for j in 0..8 {
+                toml.push_str(&format!("k{j} = {j}\n"));
+            }
+            toml.push('\n');
+        }
+        let chunks = chunk_source(Path::new("Cargo.toml"), &toml, &Config::default());
+        assert!(chunks.len() > 1);
+        for c in &chunks {
+            assert!(c.text.starts_with("[[package]]"), "{}", c.text);
+        }
     }
 
     #[test]

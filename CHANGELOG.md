@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A TOML file is cut before its table headers (`[package]`, `[[bin]]`), and a table longer than
+  `max_chunk_lines` between its keys, as a YAML file is cut at its top-level keys, so a chunk of `Cargo.toml`
+  begins at a table and not in the middle of one. The chunking revision moves from 72 to 73, so an index
+  built before this change cuts such files again.
 - A second file-scoped namespace in one file (`namespace A; ... namespace B;` in PHP or C#) replaces the first
   instead of nesting in it: what follows `namespace B;` is named `B::Y`, not `A::B::Y`, in `outline`,
   `symbol` and `callers`. The chunking revision moves from 71 to 72, so an index built before this change
