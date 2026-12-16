@@ -4,6 +4,11 @@
 
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
   indexes its repository metadata.
+- A declaration of one or two lines right before a function longer than `max_chunk_lines`, such as
+  `class Gone(Exception): pass`, is a record of its own and is listed by `outline` and `symbol`; before, it
+  was held back to open the long function's record and its declaration was lost. In Python's `inspect.py`
+  this found `ClassFoundException`. The chunking revision moves from 68 to 69, so an index built before this
+  change reads such files again.
 - A C or C++ file that does not parse is read again with its `#if`, `#ifdef`, `#else`, `#endif`, `#line` and
   `#pragma` lines blanked, and that reading is used when it has no error: a function whose braces are opened
   in one `#ifdef` branch and closed in another, or a gperf table with `#line` lines in its initializer, is

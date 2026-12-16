@@ -598,7 +598,11 @@ impl Emitter<'_> {
                 }
             }
             if child_lines > self.max_lines {
-                match self.is_fragment(&group) && opening.is_none() {
+                // A fragment that declares something is a record of its own: as a prefix its
+                // declaration would be lost when the prefix is not taken up.
+                let prefix =
+                    self.is_fragment(&group) && opening.is_none() && !self.declares(&group, scope);
+                match prefix {
                     true => {
                         self.prefix = self.prefix.or(group
                             .first()
@@ -636,6 +640,15 @@ impl Emitter<'_> {
             }
         }
         self.flush(&mut group, &mut opening, scope, None);
+    }
+
+    /// Whether any of the nodes declares something.
+    fn declares(&self, group: &[Node], scope: Option<&Symbol>) -> bool {
+        let mut found = Vec::new();
+        for node in group {
+            self.declarations_within(*node, scope, &mut found);
+        }
+        !found.is_empty()
     }
 
     /// Whether the nodes grouped so far are too few lines to be a record.

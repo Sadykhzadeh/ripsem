@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 68;
+const REVISION: u32 = 69;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (68, expected),
+            (69, expected),
             "{seen}"
         );
     }
@@ -721,6 +721,18 @@ mod cutting {
         }
         gperf.push_str("      {\"z\", 1}\n    };\n  return 0;\n}\n");
         assert_eq!(declared_labels("b.c", &gperf), ["fn lookup"]);
+    }
+
+    #[test]
+    fn a_two_line_python_class_before_a_function_over_the_limit_is_still_declared() {
+        let mut py = String::from(
+            "def first():\n    return 1\n\n\nclass Gone(Exception):\n    pass\n\n\ndef long():\n",
+        );
+        for n in 0..200 {
+            py.push_str(&format!("    x{n} = {n}\n"));
+        }
+        let labels = declared_labels("a.py", &py);
+        assert_eq!(labels, ["fn first", "class Gone", "fn long"]);
     }
 
     #[test]
