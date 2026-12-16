@@ -811,7 +811,11 @@ fn bound_function_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
     names
         .into_iter()
         .find(|name| is_name_leaf(name.kind()))
-        .map(|name| (name.start_byte(), name.end_byte()))
+        .map(|name| {
+            // The `#` of a private field is not part of its name, as it is not of a method's.
+            let hash = usize::from(name.kind() == "private_property_identifier");
+            (name.start_byte() + hash, name.end_byte())
+        })
 }
 
 #[cfg(feature = "treesitter")]

@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 85;
+const REVISION: u32 = 86;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (85, expected),
+            (86, expected),
             "{seen}"
         );
     }
@@ -816,6 +816,15 @@ mod cutting {
                 "class Plain",
                 "fn Plain::run"
             ]
+        );
+    }
+
+    #[test]
+    fn a_javascript_private_field_holding_a_function_is_declared() {
+        let js = "class A {\n  #helper = () => {};\n  open = () => {};\n  #size = 3;\n  #mark(x) {}\n}\n";
+        assert_eq!(
+            declared_labels("a.js", js),
+            ["class A", "fn A::helper", "fn A::open", "fn A::mark"]
         );
     }
 

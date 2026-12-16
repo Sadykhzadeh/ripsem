@@ -18,6 +18,8 @@
   or JavaScript: a chunk of a long inline stylesheet begins at a rule and one of a long inline script at a
   function, instead of both being line windows. The chunking revision moves from 79 to 80, so an index built
   before this change cuts such pages again.
+- A JavaScript or TypeScript private field holding a function, `#isStale = () => false`, is declared as `isStale`,
+  as a private method is, instead of `#isStale`, so `symbol isStale` finds it.
 - A JavaScript or TypeScript class expression bound to a name, `var Writer = class {}` or
   `export const Plain = class extends Base {}`, is declared as a class and its methods are named under it, as
   `symbol Writer` finds one; a bundler writes every class this way.
