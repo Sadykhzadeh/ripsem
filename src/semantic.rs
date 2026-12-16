@@ -852,9 +852,17 @@ impl Emitter<'_> {
         if node.child_count() == 0 {
             return;
         }
+        // A file-scoped namespace, `namespace App;`, names what follows it.
+        let mut running: Option<Symbol> = None;
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            self.declarations_within(child, scope, out);
+            let inside = running.as_ref().or(scope);
+            self.declarations_within(child, inside, out);
+            if symbol::is_file_scoped_namespace(&child)
+                && let Some(namespace) = self.declared(&child, inside)
+            {
+                running = Some(namespace);
+            }
         }
     }
 

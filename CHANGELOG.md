@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In a short file with a file-scoped namespace (`namespace App;` in PHP or C#) an enum, interface or trait
+  is listed under the namespace, as a class in a longer file already was: `enum Suit` is now
+  `enum App::Suit`. The chunking revision moves from 69 to 70, so an index built before this change reads
+  such files again.
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
   indexes its repository metadata.
 - A declaration of one or two lines right before a function longer than `max_chunk_lines`, such as

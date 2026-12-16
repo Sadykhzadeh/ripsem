@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 69;
+const REVISION: u32 = 70;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (69, expected),
+            (70, expected),
             "{seen}"
         );
     }
@@ -903,6 +903,20 @@ mod cutting {
                 "fn App\\Models::User::save",
                 "fn App\\Models::helper"
             ]
+        );
+    }
+
+    #[test]
+    fn a_small_file_with_a_file_scoped_namespace_names_every_declaration_under_it() {
+        let php = "<?php\nnamespace App;\n\nenum Suit { case H; }\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            ["mod App", "enum App::Suit", "enum App::Suit::H"]
+        );
+        let cs = "namespace App;\n\npublic interface IStore { void Load(); }\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            ["mod App", "interface App::IStore", "fn App::IStore::Load"]
         );
     }
 
