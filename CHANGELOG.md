@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A C or C++ variable built with arguments inside a function, `std::ifstream file(path);` or
+  `std::mt19937 gen(rd());`, is no longer listed as a function declared in it, so `outline` and `symbol` stop
+  naming `run::file` and `run::gen`; a prototype outside a function body is listed as before. The chunking
+  revision moves from 62 to 63, so an index built before this change reads such files again.
 - A C++ call with template arguments on an object, `out.GetData<float>()` or `json.get<std::string>()`, is no
   longer listed as a function declaration inside the function that makes it, so `symbol get` finds only the
   declarations of `get`. The chunking revision moves from 61 to 62, so an index built before this change

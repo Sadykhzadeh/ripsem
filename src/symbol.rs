@@ -479,6 +479,23 @@ fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
     }
     parent.is_some_and(|p| matches!(p.kind(), "declaration" | "field_declaration"))
         && !is_function_pointer_variable(node)
+        && !is_local_variable(node)
+}
+
+/// `std::ifstream file(path);` in a function body reads as a prototype, and a block-scope
+/// prototype is so much rarer than a variable built with arguments that it is not one. A
+/// prototype in the body of a class defined inside a function still is.
+#[cfg(feature = "treesitter")]
+fn is_local_variable(node: &tree_sitter::Node) -> bool {
+    let mut above = node.parent();
+    while let Some(at) = above {
+        match at.kind() {
+            "compound_statement" => return true,
+            "field_declaration_list" => return false,
+            _ => above = at.parent(),
+        }
+    }
+    false
 }
 
 /// `void (*on_full)(int)` declares a pointer to a function: a parenthesised
