@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 67;
+const REVISION: u32 = 68;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (67, expected),
+            (68, expected),
             "{seen}"
         );
     }
@@ -705,6 +705,22 @@ mod cutting {
                 "line {line}"
             );
         }
+    }
+
+    #[test]
+    fn a_c_function_with_braces_split_by_preprocessor_branches_is_still_declared() {
+        let c = "int fold(int flag)\n{\n  int r = 0;\n#ifdef TURKISH\n  if (flag) {\n    r = 1;\n  }\n  else {\n#endif\n    r = 2;\n#ifdef TURKISH\n  }\n#endif\n  return r;\n}\n\nint after(void) { return 0; }\n";
+        assert_eq!(declared_labels("a.c", c), ["fn fold", "fn after"]);
+        let mut gperf = String::from(
+            "struct P *\nlookup(const char *s)\n{\n  static struct P words[] =\n    {\n      {\"\"}, {\"\"}, {\"\"}, {\"\"},\n",
+        );
+        for n in 0..12 {
+            gperf.push_str(&format!(
+                "#line {n} \"x.gperf\"\n      {{\"w{n}\", {n}}},\n      {{\"\"}}, {{\"\"}}, {{\"\"}}, {{\"\"}},\n"
+            ));
+        }
+        gperf.push_str("      {\"z\", 1}\n    };\n  return 0;\n}\n");
+        assert_eq!(declared_labels("b.c", &gperf), ["fn lookup"]);
     }
 
     #[test]

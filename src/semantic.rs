@@ -22,9 +22,7 @@ fn chunk_parts(
     overlap: usize,
     may_split: bool,
 ) -> Option<Vec<Chunk>> {
-    let mut parser = Parser::new();
-    parser.set_language(&spec.language).ok()?;
-    let tree = parser.parse(text.as_bytes(), None)?;
+    let tree = parse(text, spec)?;
     if deeper_than(tree.root_node(), MAX_DEPTH) {
         return None;
     }
@@ -68,6 +66,56 @@ fn chunk_parts(
     fill_gaps(text, &mut emitter.out, emitter.max_lines, emitter.overlap);
     emitter.documentation(tree.root_node(), None);
     Some(emitter.out)
+}
+
+/// The tree of `text`. A C or C++ file that does not parse is parsed again with its `#if`, `#else`,
+/// `#endif`, `#line` and `#pragma` lines blanked, as braces opened in one branch and closed after the
+/// `#endif`, or a `#line` inside an initializer, leave the grammar lost; the second tree is kept when it
+/// has no error. Both read the same offsets.
+pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&spec.language).ok()?;
+    let tree = parser.parse(text.as_bytes(), None)?;
+    if tree.root_node().has_error() && matches!(spec.name, "c" | "cpp") {
+        let blanked = blank_conditionals(text);
+        if blanked != text
+            && let Some(again) = parser.parse(blanked.as_bytes(), None)
+            && !again.root_node().has_error()
+        {
+            return Some(again);
+        }
+    }
+    Some(tree)
+}
+
+/// `text` with those preprocessor lines replaced by spaces, byte for byte.
+fn blank_conditionals(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut continued = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let word = body.trim_start().strip_prefix('#').map(|r| {
+            let r = r.trim_start();
+            r.split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+                .unwrap_or("")
+        });
+        let conditional = continued
+            || word.is_some_and(|w| {
+                matches!(
+                    w,
+                    "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif" | "line" | "pragma"
+                )
+            });
+        continued = conditional && body.ends_with('\\');
+        if conditional {
+            out.extend(body.chars().map(|c| " ".repeat(c.len_utf8())));
+            out.push_str(&line[body.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// Whether the file's root holds an error node of its own, as opposed to an error inside a

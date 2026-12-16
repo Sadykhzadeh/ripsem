@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 use crate::lang::LangSpec;
 use crate::symbol::{self, Symbol};
@@ -60,11 +60,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     if spec.name == "html" {
         return page_script_calls(text);
     }
-    let mut parser = Parser::new();
-    if parser.set_language(&spec.language).is_err() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(text.as_bytes(), None) else {
+    let Some(tree) = crate::semantic::parse(text, spec) else {
         return Vec::new();
     };
     let mut sites = Vec::new();
@@ -1806,6 +1802,15 @@ mod tests {
         assert_eq!(
             sites("a.rs", "fn f() {\n    (self.f)();\n}\n"),
             ["self::f 2:11 in fn f"]
+        );
+    }
+
+    #[test]
+    fn calls_in_a_c_function_with_braces_split_by_preprocessor_branches_are_found() {
+        let c = "int fold(int flag)\n{\n#ifdef T\n  if (flag) {\n    one();\n  }\n  else {\n#endif\n    two();\n#ifdef T\n  }\n#endif\n  return 0;\n}\n";
+        assert_eq!(
+            sites("a.c", c),
+            ["one 5:5 in fn fold", "two 9:5 in fn fold"]
         );
     }
 
