@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A CSS file is cut between its rules, with the comment above a rule, and a rule or an `@media` block longer
+  than `max_chunk_lines` between the rules or declarations inside it, so a chunk begins at a selector and not
+  in the middle of a rule. Braces in comments and strings are not counted. The chunking revision moves from
+  74 to 75, so an index built before this change cuts `.css` files again.
 - A Ruby `attr_reader`, `attr_writer` or `attr_accessor` call declares each symbol it names as a method of the
   class (`attr_accessor :total` lists `Invoice::total`), and `define_method(:x)` declares `x`, so `outline` and
   `symbol` find them. A call inside a `define_method` block still belongs to the class. The chunking revision

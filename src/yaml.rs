@@ -19,7 +19,7 @@ pub fn is_yaml(path: &Path) -> bool {
 /// level of indentation, and what has no level to cut at is cut in line windows.
 /// None for a file with no lines.
 pub fn chunk(text: &str, max_lines: usize, window: usize, overlap: usize) -> Option<Vec<Chunk>> {
-    cut(text, max_lines, window, overlap, indent)
+    cut(text, max_lines, window, overlap, yaml_shape)
 }
 
 pub fn is_toml(path: &Path) -> bool {
@@ -37,7 +37,121 @@ pub fn chunk_toml(
     window: usize,
     overlap: usize,
 ) -> Option<Vec<Chunk>> {
-    cut(text, max_lines, window, overlap, toml_indent)
+    cut(text, max_lines, window, overlap, toml_shape)
+}
+
+/// What a cutter needs to know of each line of a file: its level, None for a line that
+/// belongs to the entry below it, and whether it is a comment or marker that leads an entry.
+struct Shape {
+    ind: Vec<Option<usize>>,
+    lead: Vec<bool>,
+}
+
+fn yaml_shape(lines: &[&str]) -> Shape {
+    Shape {
+        ind: lines.iter().map(|l| indent(l)).collect(),
+        lead: lines.iter().map(|l| is_lead(l)).collect(),
+    }
+}
+
+fn toml_shape(lines: &[&str]) -> Shape {
+    Shape {
+        ind: lines.iter().map(|l| toml_indent(l)).collect(),
+        lead: lines.iter().map(|l| is_lead(l)).collect(),
+    }
+}
+
+pub fn is_css(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+}
+
+/// Cuts a CSS file at its rules, and a rule or an `@media` block longer than `max_lines` at the
+/// rules or declarations inside it, as a YAML file is cut at its entries, so a chunk begins at a
+/// selector and not in the middle of a rule.
+pub fn chunk_css(
+    text: &str,
+    max_lines: usize,
+    window: usize,
+    overlap: usize,
+) -> Option<Vec<Chunk>> {
+    cut(text, max_lines, window, overlap, css_shape)
+}
+
+/// A line is at the level of the braces open where it starts. A comment, and a line that goes on
+/// a selector or a value, such as the second line of `a,\nb {`, are no start of an entry: a comment
+/// leads the entry below it and the other belongs to the entry above.
+fn css_shape(lines: &[&str]) -> Shape {
+    let mut ind = Vec::with_capacity(lines.len());
+    let mut lead = Vec::with_capacity(lines.len());
+    let (mut depth, mut in_comment, mut quote) = (0usize, false, None::<char>);
+    // The last character of code before the line: a new entry follows `}`, `;` or `{`.
+    let mut last: Option<char> = None;
+    for line in lines {
+        let starts_in_comment = in_comment;
+        let (start_depth, start_last) = (depth, last);
+        let mut code = false;
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if in_comment {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    in_comment = false;
+                }
+                continue;
+            }
+            if let Some(q) = quote {
+                code = true;
+                match c {
+                    '\\' => {
+                        chars.next();
+                    }
+                    c if c == q => quote = None,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    in_comment = true;
+                }
+                '"' | '\'' => {
+                    quote = Some(c);
+                    code = true;
+                    last = Some(c);
+                }
+                c if c.is_whitespace() => {}
+                '{' => {
+                    depth += 1;
+                    code = true;
+                    last = Some(c);
+                }
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    code = true;
+                    last = Some(c);
+                }
+                _ => {
+                    code = true;
+                    last = Some(c);
+                }
+            }
+        }
+        // A string does not run past its line.
+        quote = None;
+        let comment_only = !code && (starts_in_comment || in_comment || line.contains("/*"));
+        let blank = !code && !comment_only;
+        lead.push(comment_only);
+        ind.push(match (blank || comment_only, start_last) {
+            (true, _) => None,
+            (false, None | Some('{' | '}' | ';')) => Some(start_depth * 2),
+            // Goes on a selector or a value: never the start of an entry.
+            (false, _) => Some(usize::MAX),
+        });
+    }
+    Shape { ind, lead }
 }
 
 /// A table header is level 0 and what is under it level 1 or deeper.
@@ -58,7 +172,7 @@ fn cut(
     max_lines: usize,
     window: usize,
     overlap: usize,
-    level: fn(&str) -> Option<usize>,
+    shape: fn(&[&str]) -> Shape,
 ) -> Option<Vec<Chunk>> {
     let lines: Vec<&str> = text
         .strip_prefix('\u{feff}')
@@ -68,13 +182,14 @@ fn cut(
     if lines.is_empty() {
         return None;
     }
+    let Shape { ind, lead } = shape(&lines);
     let mut cutter = Cutter {
-        ind: lines.iter().map(|l| level(l)).collect(),
+        ind,
         closer: lines
             .iter()
             .map(|l| l.trim_start().starts_with(['}', ']', ')']))
             .collect(),
-        lead: lines.iter().map(|l| is_lead(l)).collect(),
+        lead,
         lines: &lines,
         max: max_lines.max(1),
         window,

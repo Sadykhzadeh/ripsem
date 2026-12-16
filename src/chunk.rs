@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 76;
+const REVISION: u32 = 77;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -137,6 +137,17 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
     }
     if crate::yaml::is_yaml(path)
         && let Some(chunks) = crate::yaml::chunk(
+            text,
+            config.max_chunk_lines,
+            config.chunk_lines,
+            config.chunk_overlap,
+        )
+        && !chunks.is_empty()
+    {
+        return chunks;
+    }
+    if crate::yaml::is_css(path)
+        && let Some(chunks) = crate::yaml::chunk_css(
             text,
             config.max_chunk_lines,
             config.chunk_lines,
@@ -352,7 +363,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (76, expected),
+            (77, expected),
             "{seen}"
         );
     }
@@ -1007,6 +1018,42 @@ mod cutting {
                 "enum B::F::Q"
             ]
         );
+    }
+
+    #[test]
+    fn a_css_file_is_cut_between_rules_not_inside_them() {
+        let mut css = String::from("/* theme */\n:root { --c: red; }\n");
+        for i in 0..40 {
+            css.push_str(&format!(
+                "\n/* rule {i} }} */\n.a{i},\n.b{i} {{\n  content: \"}}\";\n  color: red;\n  margin: 0;\n}}\n"
+            ));
+        }
+        css.push_str("\n@media (max-width: 3px) {\n");
+        for i in 0..80 {
+            css.push_str(&format!("  .m{i} {{\n    top: 0;\n  }}\n"));
+        }
+        css.push_str("}\n");
+        let chunks = chunk_source(Path::new("a.css"), &css, &Config::default());
+        assert!(chunks.len() > 3);
+        for c in &chunks {
+            let first = c.text.lines().next().unwrap();
+            assert!(
+                first.starts_with("/*")
+                    || first.starts_with('.')
+                    || first.starts_with(':')
+                    || first.starts_with("@media")
+                    || first.starts_with("  .m"),
+                "{first}"
+            );
+            assert!(!c.text.starts_with(".b"), "{}", c.text);
+        }
+        // every line is kept once
+        for (at, line) in css.lines().enumerate() {
+            let covered = chunks
+                .iter()
+                .any(|c| c.start_line <= at + 1 && at < c.end_line);
+            assert!(covered || line.trim().is_empty(), "line {}", at + 1);
+        }
     }
 
     #[test]
