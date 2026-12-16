@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 66;
+const REVISION: u32 = 67;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -341,7 +341,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (66, expected),
+            (67, expected),
             "{seen}"
         );
     }
@@ -705,6 +705,15 @@ mod cutting {
                 "line {line}"
             );
         }
+    }
+
+    #[test]
+    fn a_typescript_method_signature_in_a_type_annotation_is_not_a_declaration() {
+        let ts = "export async function start(c: Ctx): Promise<{ port: number; stop(): Promise<void> }> {\n  return run(c);\n}\ninterface I { m(): void }\ntype O = { n(): void };\n";
+        assert_eq!(
+            declared_labels("a.ts", ts),
+            ["fn start", "interface I", "fn I::m", "type O", "fn O::n"]
+        );
     }
 
     #[test]

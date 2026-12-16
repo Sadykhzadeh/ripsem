@@ -136,6 +136,9 @@ pub fn raw_declaration(node: &tree_sitter::Node) -> Option<(&'static str, (usize
     if is_prototype(node, node_kind) {
         return Some(("fn", declared_name(node)?));
     }
+    if node_kind == "method_signature" && in_type_annotation(node) {
+        return None;
+    }
     if let Some(span) = kotlin_property(node, node_kind) {
         return Some(("val", span));
     }
@@ -480,6 +483,21 @@ fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
     parent.is_some_and(|p| matches!(p.kind(), "declaration" | "field_declaration"))
         && !is_function_pointer_variable(node)
         && !is_local_variable(node)
+}
+
+/// A method signature in the type of a value, as in `Promise<{ stop(): void }>` or `x: { run(): void }`,
+/// describes a shape and declares nothing; one in an interface or a type alias is a declaration.
+#[cfg(feature = "treesitter")]
+fn in_type_annotation(node: &tree_sitter::Node) -> bool {
+    let mut above = node.parent();
+    while let Some(at) = above {
+        match at.kind() {
+            "type_annotation" => return true,
+            "interface_declaration" | "type_alias_declaration" | "class_body" => return false,
+            _ => above = at.parent(),
+        }
+    }
+    false
 }
 
 /// `std::ifstream file(path);` in a function body reads as a prototype, and a block-scope

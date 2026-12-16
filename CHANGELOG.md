@@ -4,6 +4,10 @@
 
 - `.hg` and `.svn` directories are left out of the index as `.git` is, so a Mercurial or Subversion checkout no longer
   indexes its repository metadata.
+- A TypeScript method signature in the type of a value, as in a return type `Promise<{ stop(): void }>`, is no
+  longer a declaration named under the function (`startServer::stop`); one in an interface or a type alias is
+  still. The chunking revision moves from 66 to 67, so an index built before this change reads such files
+  again.
 - A file whose grammar cannot read one construct, such as a Kotlin variable named `where`, no longer loses
   every declaration: when the parse leaves an error node at the top of the file, the file is cut at its
   top-level declarations and each part is read on its own, so only the part with the construct falls back to
