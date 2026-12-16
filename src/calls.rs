@@ -307,7 +307,16 @@ fn call_of<'t>(
             // another, the first argument is the call, if it is no option.
             let starts_another = matches!(
                 runner,
-                "command" | "sudo" | "nohup" | "exec" | "nice" | "time" | "builtin" | "env"
+                "command"
+                    | "sudo"
+                    | "nohup"
+                    | "exec"
+                    | "nice"
+                    | "time"
+                    | "builtin"
+                    | "env"
+                    | "trap"
+                    | "xargs"
             );
             if !starts_another
                 && !matches!(
@@ -2128,6 +2137,24 @@ mod tests {
                 "env 3:3 in fn main",
                 "go::sh 3:17 in fn main",
                 "env 4:3 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_the_handler_trap_names_and_the_command_xargs_runs_are_calls() {
+        let src = "main() {\n  trap cleanup EXIT\n  trap 'on_err' ERR\n  trap - EXIT\n  ls | xargs rm_one\n  xargs -n1 skipped\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "trap 2:3 in fn main",
+                "cleanup 2:8 in fn main",
+                "trap 3:3 in fn main",
+                "trap 4:3 in fn main",
+                "ls 5:3 in fn main",
+                "xargs 5:8 in fn main",
+                "rm_one 5:14 in fn main",
+                "xargs 6:3 in fn main",
             ]
         );
     }

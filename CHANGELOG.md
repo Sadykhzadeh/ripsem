@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In a shell script, the handler that `trap` names and the command that `xargs` runs are calls too, as after
+  `sudo`: `trap cleanup EXIT` is a call of `cleanup` and `ls | xargs rm_one` of `rm_one`. A quoted handler
+  and an option first, as in `xargs -n1 cmd`, name no call.
 - A TOML file is cut before its table headers (`[package]`, `[[bin]]`), and a table longer than
   `max_chunk_lines` between its keys, as a YAML file is cut at its top-level keys, so a chunk of `Cargo.toml`
   begins at a table and not in the middle of one. The chunking revision moves from 72 to 73, so an index
