@@ -204,6 +204,15 @@ fn call_of<'t>(
         ("rust", "identifier") => token_call(node, parent_kind, text),
         // A decorator's own call names the decorator, not a call made in the
         // body; the calls in its arguments are real calls and are kept.
+        // `type(self).count = 1` reads as a type alias statement, `type (self).count = 1`: the call
+        // is the keyword and the parenthesis after it.
+        ("python", "type_alias_statement") => {
+            let keyword = node.child(0).filter(|k| k.kind() == "type")?;
+            text[keyword.end_byte()..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with('(')
+                .then_some((keyword, Vec::new()))
+        }
         ("python", "call") if parent_kind != Some("decorator") => {
             callee(node.child_by_field_name("function")?, text)
         }
@@ -1820,6 +1829,17 @@ mod tests {
         assert_eq!(
             sites("a.c", c),
             ["one 5:5 in fn fold", "two 9:5 in fn fold"]
+        );
+    }
+
+    #[test]
+    fn python_type_call_in_an_assignment_target_is_a_call() {
+        assert_eq!(
+            sites(
+                "a.py",
+                "def f(m, x):\n    type(m).attr = x\n    type X = int\n    y = type(m)\n"
+            ),
+            ["type 2:5 in fn f", "type 4:9 in fn f"]
         );
     }
 
