@@ -232,7 +232,20 @@ fn call_of<'t>(
         ("javascript" | "typescript" | "tsx", "new_expression") => {
             callee(node.child_by_field_name("constructor")?, text)
         }
-        ("go", "call_expression") => callee(node.child_by_field_name("function")?, text),
+        ("go", "call_expression") => {
+            let function = node.child_by_field_name("function")?;
+            // `convert[uint64](l, b)` instantiates a generic function; `fns[i]()` indexes a
+            // slice of them. A type no variable is named after tells the two apart.
+            let instance = function
+                .child_by_field_name("index")
+                .filter(|index| {
+                    function.kind() == "index_expression"
+                        && index.kind() == "identifier"
+                        && is_builtin_type(&text[index.start_byte()..index.end_byte()])
+                })
+                .and(function.child_by_field_name("operand"));
+            callee(instance.unwrap_or(function), text)
+        }
         // `conv[T](x)` names type arguments, which the grammar reads as a conversion to a
         // generic type; a function instantiated by hand is far likelier than a type.
         ("go", "type_conversion_expression") => {
@@ -571,6 +584,35 @@ fn token_call<'t>(
     }
     qualifier.reverse();
     Some((*node, qualifier))
+}
+
+/// A Go predeclared type, which no index is named after.
+fn is_builtin_type(name: &str) -> bool {
+    matches!(
+        name,
+        "bool"
+            | "byte"
+            | "rune"
+            | "string"
+            | "error"
+            | "any"
+            | "comparable"
+            | "int"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "uintptr"
+            | "float32"
+            | "float64"
+            | "complex64"
+            | "complex128"
+    )
 }
 
 /// The name a callee expression ends in, and the qualifier before it. `None`
@@ -1923,6 +1965,15 @@ mod tests {
                 "close 5:9 in fn T::a",
                 "run 9:9 in fn T::b"
             ]
+        );
+    }
+
+    #[test]
+    fn a_go_generic_call_instantiated_with_a_builtin_type_is_a_call() {
+        let src = "package a\n\nfunc f() {\n\tconvert[uint64](l, b)\n\tm := pkg.Max[int]()\n\tfns[i]()\n\tfns[i](x, y)\n\ts.hooks[n]()\n}\n";
+        assert_eq!(
+            sites("a.go", src),
+            ["convert 4:2 in fn f", "pkg::Max 5:11 in fn f"]
         );
     }
 
