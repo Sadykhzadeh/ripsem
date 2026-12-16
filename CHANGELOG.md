@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A Scala 3 given with no name is declared under the name the compiler gives it, `given Show[Int] with` as
+  `given_Show_Int` and `given [T](using Ord[T]): Show[List[T]]` as `given_Show_List`, and what it holds is
+  named under it (`given_Show_Int::show`); before, the given was not declared and its methods carried no
+  owner. The chunking revision moves from 81 to 82, so an index built before this change reads Scala files
+  again.
 - A PHP constant is declared as `const`, as a Rust or Go one is: `const A = 1, B = 2;` in a class, enum or
   interface lists `const K::A` and `const K::B`, and a top-level `const TOP = 1;` lists `const TOP`, so
   `outline` and `symbol` find them. The chunking revision moves from 80 to 81, so an index built before this

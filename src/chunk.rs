@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 81;
+const REVISION: u32 = 82;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (81, expected),
+            (82, expected),
             "{seen}"
         );
     }
@@ -1222,6 +1222,23 @@ mod cutting {
                 "interface I",
                 "const I::V",
                 "fn I::o"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_anonymous_scala_given_is_named_as_the_compiler_names_it() {
+        let scala = "given Show[Int] with\n  def show(t: Int): String = t.toString\n\ngiven [T](using o: Ord[T]): Show[List[T]] with\n  def show(xs: List[T]): String = xs.toString\n\ngiven Ordering[Foo] = Ordering.by(_.k)\n\ngiven intOrd: Ordering[Int] with\n  def compare(a: Int, b: Int): Int = a - b\n";
+        assert_eq!(
+            declared_labels("a.scala", scala),
+            [
+                "fn given_Show_Int",
+                "fn given_Show_Int::show",
+                "fn given_Show_List",
+                "fn given_Show_List::show",
+                "fn given_Ordering_Foo",
+                "fn intOrd",
+                "fn intOrd::compare"
             ]
         );
     }

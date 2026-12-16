@@ -430,7 +430,10 @@ fn kotlin_receiver(node: &tree_sitter::Node) -> Option<usize> {
 
 #[cfg(feature = "treesitter")]
 pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
-    let name = without_template_arguments(name);
+    let name = match anonymous_given_name(name) {
+        Some(given) => std::borrow::Cow::Owned(given),
+        None => without_template_arguments(name),
+    };
     // Scala's auxiliary constructor is declared as `def this(...)`; it is the
     // constructor of the class it sits in, named as Java's and Kotlin's are.
     let name = match (name.as_ref(), enclosing) {
@@ -449,6 +452,57 @@ pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
             None => name,
         },
     }
+}
+
+/// The name the Scala 3 compiler gives a given with none, from its source up to the end of its
+/// type: `given Show[Int]` is `given_Show_Int`. The type parameters of the given, in
+/// `given [T](using Ord[T]): Show[List[T]]`, are left out, as the compiler leaves them out.
+fn anonymous_given_name(source: &str) -> Option<String> {
+    let rest = source.strip_prefix("given")?;
+    if !rest.starts_with(|c: char| c.is_whitespace() || c == '[' || c == '(') {
+        return None;
+    }
+    let mut rest = rest.trim_start();
+    let mut params: Vec<&str> = Vec::new();
+    // Skips the type parameters and the using clauses before the type.
+    while rest.starts_with(['[', '(']) {
+        let (open, close) = match rest.starts_with('[') {
+            true => ('[', ']'),
+            false => ('(', ')'),
+        };
+        let mut depth = 0usize;
+        let mut end = None;
+        for (at, c) in rest.char_indices() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(at);
+                    break;
+                }
+            }
+        }
+        let end = end?;
+        if open == '[' {
+            params.extend(
+                rest[1..end]
+                    .split(',')
+                    .filter_map(|p| p.split(['<', '>', ':']).next())
+                    .map(str::trim),
+            );
+        }
+        rest = rest[end + 1..].trim_start();
+    }
+    let ty = rest.strip_prefix(':').unwrap_or(rest);
+    let mut name = String::from("given");
+    for word in ty.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if !word.is_empty() && !params.contains(&word) {
+            name.push('_');
+            name.push_str(word);
+        }
+    }
+    (name != "given").then_some(name)
 }
 
 /// A C++ qualifier with template arguments, as in `Box<T>::put` where a member
@@ -763,6 +817,12 @@ fn declared_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
     // A PHP constant, `const A = 1, B = 2;`, names each of its elements by its first child.
     named.or_else(|| match node.kind() {
         "const_element" => node.named_child(0).and_then(|n| identifier_span(&n)),
+        // An anonymous Scala given has no name: `given Show[Int] with` is named from its type
+        // by `named`, so its name is the source from `given` to the end of the type.
+        "given_definition" => Some((
+            node.start_byte(),
+            node.child_by_field_name("return_type")?.end_byte(),
+        )),
         _ => None,
     })
 }
