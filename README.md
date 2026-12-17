@@ -334,7 +334,7 @@ more results below this; pass --offset 2 to see them
 
 `ripsem similar <path>[:LINE[-LINE]]` finds the code nearest to a place
 already in the index: `ripsem similar src/auth.rs:40-72`, one line
-`src/auth.rs:40`, or a bare path for the whole file. A name that is not a path,
+`src/auth.rs:40` (or `src/auth.rs:40:5`, as a compiler prints a place, the column being ignored), or a bare path for the whole file. A name that is not a path,
 such as `refresh` or `Session::refresh`, is looked up as `symbol` looks it up:
 one declaration gives its span, and several are listed with their places for
 you to pick one as `similar path:line`. It reads the vectors the
@@ -364,7 +364,8 @@ every declaration whose last part is that name, so `ripsem symbol refresh` lists
 `fn Session::refresh` and `fn Cache::refresh` alike, and a qualified name matches
 only the declarations whose name ends in it: `ripsem symbol Session::refresh`
 finds `fn Session::refresh` and `fn auth::Session::refresh`, not
-`fn Cache::refresh`. Each line is `path:start-end`
+`fn Cache::refresh`. A `.` may stand for the `::` between the parts, so
+`Session.refresh` finds the same declarations. Each line is `path:start-end`
 and the declaration, as a search prints a hit's header. The tree is read again
 first, as `search` does, and no model runs unless a changed file has to be
 embedded again. `--json` prints
