@@ -849,6 +849,22 @@ mod cutting {
     }
 
     #[test]
+    fn a_line_inside_a_raw_string_is_no_start_of_a_part_when_the_file_is_cut_in_parts() {
+        let go = "package a\n\nfunc real() { x() }\n)\nvar s = `\ntext\n\nfunc fake() { y() }\n`\n\nfunc after() { z() }\n";
+        assert_eq!(
+            declared_labels("a.go", go),
+            ["fn real", "var s", "fn after"]
+        );
+        let kt = "fun real() = 1\n)\nval s = \"\"\"\ntext\n\nfun fake() = 2\n\"\"\"\n\nfun after() = 4\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["fn real", "val s", "fn after"]
+        );
+        let c = "int real(void) { return 1; }\n)\n/*\n\nint fake(void) { return 2; }\n*/\n\nint after(void) { return 3; }\n";
+        assert_eq!(declared_labels("a.c", c), ["fn real", "fn after"]);
+    }
+
+    #[test]
     fn kotlin_classes_written_on_one_line_each_are_all_declared() {
         let kt = "class A { fun f() = g(1) }\nclass B { fun h() = i(2) }\nfun top() { j(3) }\n";
         assert_eq!(

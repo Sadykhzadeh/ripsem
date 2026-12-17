@@ -27,7 +27,10 @@ fn chunk_parts(
         return None;
     }
     if may_split && has_error_child(tree.root_node()) {
-        let starts = top_level_starts(text);
+        let mut starts = top_level_starts(text);
+        // A line inside a raw string or a block comment starts nothing, whatever it says.
+        let inside = rows_inside_literals(tree.root_node());
+        starts.retain(|&at| !inside.contains(&at));
         if starts.len() >= 2 {
             let lines: Vec<&str> = text.split_inclusive('\n').collect();
             let mut out = Vec::new();
@@ -496,6 +499,40 @@ fn has_error_child(root: Node) -> bool {
     root.is_error() || {
         let mut cursor = root.walk();
         root.children(&mut cursor).any(|c| c.is_error())
+    }
+}
+
+/// The rows, counted from 0, that begin inside a string, a template or a comment that runs over
+/// more than one line.
+fn rows_inside_literals(root: Node) -> std::collections::HashSet<usize> {
+    let mut rows = std::collections::HashSet::new();
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        let kind = node.kind();
+        if kind.contains("string")
+            || kind.contains("comment")
+            || kind.contains("heredoc")
+            || kind.contains("template")
+        {
+            let (from, to) = (node.start_position(), node.end_position());
+            // A node that ends at the start of a row does not reach into it.
+            let last = if to.column == 0 {
+                to.row.saturating_sub(1)
+            } else {
+                to.row
+            };
+            rows.extend(from.row + 1..=last);
+        }
+        // What the grammar made of the text around an error is no telling what is a literal.
+        if !node.is_error() && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return rows;
+            }
+        }
     }
 }
 
