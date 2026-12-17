@@ -555,7 +555,9 @@ pub enum InstallCmd {
 }
 
 pub fn run(cli: Cli) -> Result<()> {
-    if let Command::Search { opts, .. } | Command::Similar { opts, .. } = &cli.command
+    if let Command::Search { opts, .. }
+    | Command::Similar { opts, .. }
+    | Command::Callers { opts, .. } = &cli.command
         && opts.count_by_file
         && opts.sort == SortBy::Path
     {
