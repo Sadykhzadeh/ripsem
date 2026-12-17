@@ -75,7 +75,7 @@ ranges.
    `ripsem install roo`, `ripsem install opencode` or `ripsem install codex` (see
    [below](#use-with-coding-agents)).
 
-The first `search`, `similar`, `outline`, `symbol` or `callers` from the top directory of a
+The first `search`, `similar`, `outline`, `symbol`, `callers` or `callees` from the top directory of a
 git repository, or from a directory where `ripsem init` has run, builds the
 index: it downloads the model (~133 MB) once and embeds the repository. Every
 search after that first embeds whatever changed since, so results never point
@@ -182,6 +182,7 @@ ripsem similar src/auth.rs:40-72  # the code nearest to a location, no model run
 ripsem outline src/auth.rs        # the declarations the index holds for a file
 ripsem symbol refresh             # where a declaration named refresh is defined
 ripsem callers load               # where load is called, from the syntax tree
+ripsem callees load               # what load calls, and where each call leads
 ripsem status                     # index size, counts, model, drift from the tree
 ripsem status --json              # the same as JSON (schema ripsem/status/v1)
 ripsem status --verify            # also read every indexed file and list the ones that changed
@@ -311,7 +312,7 @@ more results below this; pass --offset 2 to see them
 - `--jsonl` prints each hit as the JSON object `--json` gives it, one to a line,
   for `jq -c` and line readers; no hit prints nothing. It cannot be combined with
   `--json`, `-l`, `-q`, `--vimgrep` or `--count-by-file`, and it is taken by
-  `similar` and `callers` too.
+  `similar`, `callers` and `callees` too.
 - `--vimgrep` prints one `path:line:column:text` line per hit, the format
   quickfix lists and grep tools read. Column is 1 and text is the hit's first
   non-blank line. It cannot be combined with `--json`, `-l`, `-q` or
@@ -420,6 +421,45 @@ not narrowed to any type, and neither is a receiver chain of more than 256 links
 A call that the grammar reads as a plain name is not found: Ruby `save` written with no
 receiver, arguments or parentheses, and Scala `save` or `a.size` without parentheses.
 
+`ripsem callees <NAME> [PATH...]` is the reverse of `callers`: it lists the calls
+inside one function or method, each as `path:line:column`, the callee as it was
+written and its line, followed by where it leads. The declaration is found as
+`symbol` finds it, so `Index::load`, `Index.load` and `load` all work, and the
+calls are read from its syntax tree as `callers` reads them, so a name in a
+string or a comment is not one. A call in a function nested inside it is listed
+too. Each call is then looked up among the functions, methods, classes and
+structs the index declares: the one declaration of its name is shown as
+`path:line` and its kind and name, `3 declarations` says that several answer
+it, and `external` means the index has none, as for a library function. The
+lookup is by name, as `callers` is: a qualifier narrows it (`Store::validate`
+leads to `Store::validate`, also when written as `Self::validate` inside
+`impl Store`), and of several declarations the ones in the file of the call are
+kept when it holds any. A receiver's type is not known, so `s.load()` leads to
+the declaration of `load` when there is one, whatever `s` is.
+
+```
+$ ripsem callees Store::load
+src/store.rs:5:29  std::fs::read_to_string  ->  external
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+
+src/store.rs:6:22  parse  ->  src/store.rs:16  fn parse
+    let parsed = parse(&text);
+
+src/store.rs:7:15  Store::validate  ->  src/store.rs:11  fn Store::validate
+    Self::validate(&parsed);
+```
+
+A name that the index declares more than once is refused, with each place
+listed, as `similar` refuses it: qualify it (`Index::load`) or give the file as
+`PATH`, which limits where the declaration is looked for as `--in` does and not
+where the calls lead. A function is taken over the type or `impl` block of the
+same name. The output options, `-k`, `--offset`, `--lang`, `-g` and `--since`
+are those of `callers`, and so are the refusals of `--min-score` and `-e`; `-l`
+lists the file of the declaration, and `--count-by-file` counts its calls. A
+name the index does not declare says so, a declaration with no call says where
+it is, and `-q` exits 1 for both. The lines of the declaration come from the
+index, which is brought up to date first.
+
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
 of `search`. Its results come back as structured `calls`.
@@ -432,13 +472,13 @@ of `search`. Its results come back as structured `calls`.
   glob that does not parse, or a path outside the repository. A `--in`,
   `--lang`, `--glob` or `--since` filter that no indexed file passes is an
   error too, so a mistyped scope is not taken for no hits. A `-q` search
-  with no hit left, and a `-q` symbol or callers lookup that finds nothing, also exit 1.
+  with no hit left, and a `-q` symbol, callers or callees lookup that finds nothing, also exit 1.
 - `2`: the command line was not accepted, such as an unknown flag or a value
   out of range. The usage message goes to stderr.
 
 ## JSON output
 
-`search`, `similar`, `outline`, `symbol`, `callers` and `status` print one JSON
+`search`, `similar`, `outline`, `symbol`, `callers`, `callees` and `status` print one JSON
 document with `--json`. The tables below list every field with its type and meaning. A test
 runs each command on a small repository and fails when the fields in a table
 and the keys the command prints differ, so the tables stay true.
@@ -519,6 +559,28 @@ table of `search --count-by-file`, or with `-l` an array of paths:
 | `kind` | string or null | The kind of the declaration the call sits in; `null` outside any. |
 | `symbol` | string or null | The name of that declaration, such as `Session::refresh`; `null` outside any. |
 | `snippet` | string | The line of the call, trimmed. |
+
+### `callees`
+
+An array of the calls inside the declaration, in source order, or with
+`--count-by-file` the table of `search --count-by-file`, or with `-l` an array
+of paths. The first six fields are those of `callers`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | The file of the call, which is the file of the declaration. |
+| `line` | number | The line of the called name, 1-based. |
+| `column` | number | The column of the called name, 1-based, counted in bytes. |
+| `callee` | string | The name called. |
+| `qualifier` | array of strings | The receiver or path the call was written with, outermost first; empty for a bare call. |
+| `snippet` | string | The line of the call, trimmed. |
+| `candidates` | number | How many declarations in the index answer the call: 0 when it is external, 1 when `declaration` is set. |
+| `declaration` | object or null | The one declaration the call leads to; `null` when there is none or more than one. |
+| `declaration.path` | string | The file of that declaration. |
+| `declaration.kind` | string | Its kind, such as `fn`. |
+| `declaration.symbol` | string | Its qualified name, such as `Store::validate`. |
+| `declaration.start_line` | number | The line it starts on, 1-based. |
+| `declaration.end_line` | number | The last line of it, 1-based and inclusive. |
 
 ### `status`
 

@@ -131,8 +131,10 @@ impl<'a> Known<'a> {
 
     /// Where a call of `callee`, written with `qualifier`, leads. A qualifier
     /// narrows the declarations when some are named under it; otherwise the
-    /// name alone decides, since the type of a receiver is not known.
-    pub fn resolve(&self, callee: &str, qualifier: &[String]) -> Resolved {
+    /// name alone decides, since the type of a receiver is not known. Of
+    /// several that remain, those in the file `from` the call is in are kept
+    /// when it holds any.
+    pub fn resolve(&self, callee: &str, qualifier: &[String], from: &str) -> Resolved {
         let Some(all) = self.by_leaf.get(callee) else {
             return Resolved::External;
         };
@@ -150,6 +152,16 @@ impl<'a> Known<'a> {
                 .collect();
             if !named.is_empty() {
                 all = named;
+            }
+        }
+        if all.len() > 1 {
+            let here: Vec<&(&str, &Declaration)> = all
+                .iter()
+                .copied()
+                .filter(|(path, _)| *path == from)
+                .collect();
+            if !here.is_empty() {
+                all = here;
             }
         }
         match all.as_slice() {
@@ -215,15 +227,19 @@ mod tests {
         ];
         let index = Known::new(all.iter().map(|(p, d)| (*p, d)));
         let q = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| s.to_string()).collect() };
-        assert_eq!(index.resolve("nowhere", &[]), Resolved::External);
-        assert_eq!(index.resolve("load", &[]), Resolved::Many(2));
-        assert_eq!(index.resolve("load", &q(&["x"])), Resolved::Many(2));
-        let Resolved::One((path, d)) = index.resolve("load", &q(&["B"])) else {
+        assert_eq!(index.resolve("nowhere", &[], "z.rs"), Resolved::External);
+        assert_eq!(index.resolve("load", &[], "z.rs"), Resolved::Many(2));
+        assert_eq!(index.resolve("load", &q(&["x"]), "z.rs"), Resolved::Many(2));
+        let Resolved::One((path, d)) = index.resolve("load", &q(&["B"]), "z.rs") else {
             panic!("B::load is one declaration");
         };
         assert_eq!((path.as_str(), d.start_line), ("b.rs", 4));
-        assert_eq!(index.resolve("solo", &[]).candidates(), 1);
-        assert_eq!(index.resolve("B", &[]), Resolved::External);
+        assert_eq!(index.resolve("solo", &[], "z.rs").candidates(), 1);
+        assert_eq!(index.resolve("B", &[], "z.rs"), Resolved::External);
+        let Resolved::One((path, _)) = index.resolve("load", &[], "a.rs") else {
+            panic!("a call in a.rs reads the load in a.rs");
+        };
+        assert_eq!(path, "a.rs");
     }
 
     #[cfg(feature = "treesitter")]

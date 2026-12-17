@@ -199,6 +199,25 @@ pub enum Command {
         #[command(flatten)]
         opts: SearchOpts,
     },
+    /// List the calls inside a function or method, by its name, with where each leads.
+    ///
+    /// What does `load` call? The declaration is the one `symbol` finds, and
+    /// the calls are read from its syntax tree as `callers` reads them, so a
+    /// name in a string or a comment is not one. Each call shows the one
+    /// declaration of its name in the index, how many there are when several
+    /// answer it, or `external` when none does. Matching is by name, not by
+    /// type. A name declared more than once is refused with the places listed;
+    /// qualify it, as `Index::load`, or give the file as a path.
+    Callees {
+        /// The function or method name, such as `load`, qualified as `symbol`
+        /// takes it: `Index::load` or `Index.load`.
+        name: String,
+        /// Only declarations in files under these paths, as `--in` reads them.
+        /// With none, every indexed file is searched for the name.
+        paths: Vec<String>,
+        #[command(flatten)]
+        opts: SearchOpts,
+    },
     /// Index and keep the index in sync as files change.
     #[command(after_long_help = "Examples:
   ripsem watch
@@ -557,7 +576,8 @@ pub enum InstallCmd {
 pub fn run(cli: Cli) -> Result<()> {
     if let Command::Search { opts, .. }
     | Command::Similar { opts, .. }
-    | Command::Callers { opts, .. } = &cli.command
+    | Command::Callers { opts, .. }
+    | Command::Callees { opts, .. } = &cli.command
         && opts.count_by_file
         && opts.sort == SortBy::Path
     {
@@ -597,6 +617,7 @@ pub fn run(cli: Cli) -> Result<()> {
         } => cmd_outline(&root, &file, json, quiet, vimgrep),
         Command::Symbol { name, opts } => cmd_symbol(&root, &name, &opts),
         Command::Callers { name, paths, opts } => cmd_callers(&root, &name, &paths, &opts),
+        Command::Callees { name, paths, opts } => cmd_callees(&root, &name, &paths, &opts),
         Command::Watch => watch::run(load_config(&root)?),
         Command::Status { json, verify } => cmd_status(&root, json, verify),
         Command::Mcp => mcp::serve(load_config(&root)?, cli.path.is_some()),
@@ -1288,6 +1309,67 @@ impl Place for crate::callers::Found {
     }
 }
 
+#[cfg(feature = "treesitter")]
+impl Place for crate::callees::Callee {
+    fn path(&self) -> &str {
+        &self.found.path
+    }
+
+    fn start_line(&self) -> usize {
+        self.found.site.line
+    }
+
+    fn header(&self, color: bool) -> String {
+        let site = &self.found.site;
+        let at = format!(
+            "{}:{}",
+            paint(&printable(&self.found.path), "1", color),
+            paint(&format!("{}:{}", site.line, site.column), "32", color)
+        );
+        let leads = match &self.resolved {
+            crate::callees::Resolved::External => "external".to_string(),
+            crate::callees::Resolved::One((path, d)) => format!(
+                "{}:{}  {}",
+                printable(path),
+                d.start_line,
+                printable(&d.symbol.label())
+            ),
+            crate::callees::Resolved::Many(n) => format!("{n} declarations"),
+        };
+        format!("{at}  {}  ->  {leads}", printable(&self.written()))
+    }
+
+    fn snippet(&self) -> &str {
+        &self.found.text
+    }
+
+    fn vimgrep(&self) -> (usize, usize, &str) {
+        (
+            self.found.site.line,
+            self.found.site.column,
+            &self.found.text,
+        )
+    }
+
+    fn json(&self) -> Value {
+        let site = &self.found.site;
+        let declaration = match &self.resolved {
+            crate::callees::Resolved::One((path, d)) => Some(definition_row(path, d)),
+            _ => None,
+        };
+        json!({
+            "path": self.found.path,
+            "line": site.line,
+            "column": site.column,
+            "callee": site.callee,
+            "qualifier": site.qualifier,
+            "snippet": self.found.text,
+            "candidates": self.resolved.candidates(),
+            "declaration": declaration,
+        })
+    }
+}
+
 /// Counts hits per file for `--count-by-file`, most hits first, then by path.
 fn file_hit_counts<P: Place>(hits: &[P]) -> Vec<(String, usize)> {
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -1688,6 +1770,75 @@ pub(crate) fn no_calls_message(query: &crate::callers::Query, declared: usize) -
             plural(n, "time")
         ),
     }
+}
+
+#[cfg(feature = "treesitter")]
+fn cmd_callees(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> Result<()> {
+    anyhow::ensure!(
+        opts.min_score.is_none() && opts.regex.is_none(),
+        "callees does not rank by score, so --min-score and -e do not apply"
+    );
+    let query = crate::callers::Query::parse(name)?;
+    let config = load_config(root)?;
+    let scope = scope_for(&config, opts)?;
+    let prefixes: Vec<Option<String>> = paths
+        .iter()
+        .map(|raw| mcp::scope_prefix(&from_here(raw, &config.root), &config.root))
+        .collect::<Result<_>>()?;
+    // A path that is the whole repository (`.`) is no restriction at all.
+    let prefixes: Vec<String> = match prefixes.iter().all(Option::is_some) {
+        true => prefixes.into_iter().flatten().collect(),
+        false => Vec::new(),
+    };
+    let page = pipeline::callees_page(
+        &config,
+        &query.raw,
+        opts.limit,
+        opts.offset,
+        scope.as_ref(),
+        &prefixes,
+    )?;
+    let plain = !(opts.quiet
+        || opts.json
+        || opts.jsonl
+        || opts.vimgrep
+        || opts.files_with_matches
+        || opts.count_by_file);
+    if plain && page.hits.is_empty() && opts.offset == 0 {
+        out!("{}", no_callees_message(&query, page.declaration.as_ref()));
+        return Ok(());
+    }
+    show_places(page.hits, page.more, opts, shown(opts), &[])
+}
+
+/// What a `callees` lookup with no call says: a name the index does not
+/// declare is told from a declaration that calls nothing.
+#[cfg(feature = "treesitter")]
+pub(crate) fn no_callees_message(
+    query: &crate::callers::Query,
+    declaration: Option<&crate::callees::Declared>,
+) -> String {
+    let name = printable(&query.raw);
+    match declaration {
+        None => {
+            format!("no declaration named {name} in the index; check the spelling")
+        }
+        Some((path, d)) => format!(
+            "no calls found inside {} at {}:{}-{}",
+            printable(&d.symbol.label()),
+            printable(path),
+            d.start_line,
+            d.end_line
+        ),
+    }
+}
+
+#[cfg(not(feature = "treesitter"))]
+fn cmd_callees(_: &Path, _: &str, _: &[String], _: &SearchOpts) -> Result<()> {
+    anyhow::bail!(
+        "this build has no call-site grammars, so `ripsem callees` is unavailable; \
+         build with the default features"
+    )
 }
 
 #[cfg(not(feature = "treesitter"))]

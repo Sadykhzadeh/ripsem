@@ -1381,7 +1381,7 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
     );
     dir.write(
         "src/header.rs",
-        "fn parse_header(s: &str) -> bool {\n    s.is_empty()\n}\n",
+        "fn parse_header(s: &str) -> bool {\n    s.is_empty() && retry_on_failure(1) > 0\n}\n",
     );
     ripsem(&dir.path, &["init"]);
     ripsem(&dir.path, &["model", "backend", "hash"]);
@@ -1402,6 +1402,7 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
         cases.push(("### `outline`", &["outline", "src/retry.rs", "--json"]));
         cases.push(("### `symbol`", &["symbol", "retry_on_failure", "--json"]));
         cases.push(("### `callers`", &["callers", "is_empty", "--json"]));
+        cases.push(("### `callees`", &["callees", "parse_header", "--json"]));
     }
     for (heading, args) in cases {
         let out = ripsem(&dir.path, args);
@@ -1640,6 +1641,10 @@ fn help_states_the_name_forms_and_the_call_qualifiers_it_now_resolves() {
         "{callers}"
     );
     assert!(callers.contains("`self::load()`"), "{callers}");
+
+    let callees = stdout(&ripsem(&dir.path, &["callees", "--help"]));
+    assert!(callees.contains("`Index::load`"), "{callees}");
+    assert!(callees.contains("`external`"), "{callees}");
 
     let outline = stdout(&ripsem(&dir.path, &["outline", "--help"]));
     assert!(outline.contains("front matter"), "{outline}");
@@ -4505,6 +4510,225 @@ fn callers_narrows_to_the_qualifier_a_call_was_written_with() {
     );
     let other = ripsem(&dir.path, &["callers", "Index::load", "-q"]);
     assert_eq!(other.status.code(), Some(1));
+}
+
+/// A repository where `Store::load` calls a method of its own type, a function
+/// declared twice in two files, one declared once and a library function.
+#[cfg(feature = "treesitter")]
+fn repository_with_callees() -> TempDir {
+    let dir = TempDir::new();
+    dir.write(
+        "src/store.rs",
+        "pub struct Store;\n\nimpl Store {\n    pub fn load(&self, path: &str) -> String {\n        let text = std::fs::read_to_string(path).unwrap_or_default();\n        let parsed = parse(&text);\n        Self::validate(&parsed);\n        helper(parsed)\n    }\n\n    fn validate(text: &str) {\n        check(text);\n    }\n}\n\nfn parse(text: &str) -> String {\n    text.trim().to_string()\n}\n\nfn helper(text: String) -> String {\n    text\n}\n\nfn check(text: &str) {}\n\nfn idle() {}\n",
+    );
+    dir.write(
+        "src/other.rs",
+        "fn parse(x: &str) -> usize {\n    x.len()\n}\n\nfn go() {\n    parse(\"a\");\n}\n\nfn idle() {}\n",
+    );
+    dir.write(
+        "src/main.rs",
+        "fn main() {\n    let s = store::Store;\n    s.load(\"a\");\n}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    dir
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_lists_each_call_in_a_declaration_with_where_it_leads() {
+    let dir = repository_with_callees();
+    let out = ripsem(&dir.path, &["callees", "Store::load"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("src/")).collect();
+    assert_eq!(
+        heads,
+        [
+            "src/store.rs:5:29  std::fs::read_to_string  ->  external",
+            "src/store.rs:5:50  unwrap_or_default  ->  external",
+            "src/store.rs:6:22  parse  ->  src/store.rs:16  fn parse",
+            "src/store.rs:7:15  Store::validate  ->  src/store.rs:11  fn Store::validate",
+            "src/store.rs:8:9  helper  ->  src/store.rs:20  fn helper",
+        ],
+        "{text}"
+    );
+    assert!(text.contains("    Self::validate(&parsed);"), "{text}");
+
+    let vimgrep = stdout(&ripsem(&dir.path, &["callees", "Store::load", "--vimgrep"]));
+    assert_eq!(vimgrep.lines().count(), 5, "{vimgrep}");
+    assert!(
+        vimgrep.contains("src/store.rs:7:15:Self::validate(&parsed);"),
+        "{vimgrep}"
+    );
+    assert_eq!(
+        stdout(&ripsem(&dir.path, &["callees", "Store.load", "-l"])),
+        "src/store.rs\n"
+    );
+    let counts = stdout(&ripsem(&dir.path, &["callees", "load", "src", "-c"]));
+    assert_eq!(counts.trim(), "5  src/store.rs", "{counts}");
+    let jsonl = stdout(&ripsem(&dir.path, &["callees", "load", "--jsonl"]));
+    assert_eq!(jsonl.lines().count(), 5, "{jsonl}");
+
+    let json: serde_json::Value = serde_json::from_str(&stdout(&ripsem(
+        &dir.path,
+        &["callees", "Store::load", "--json"],
+    )))
+    .unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 5);
+    assert_eq!(json[0]["callee"], "read_to_string");
+    assert_eq!(json[0]["qualifier"], json!(["std", "fs"]));
+    assert_eq!(json[0]["candidates"], 0);
+    assert!(json[0]["declaration"].is_null());
+    assert_eq!(json[3]["callee"], "validate");
+    assert_eq!(json[3]["candidates"], 1);
+    assert_eq!(
+        json[3]["declaration"],
+        json!({
+            "path": "src/store.rs",
+            "kind": "fn",
+            "symbol": "Store::validate",
+            "start_line": 11,
+            "end_line": 13
+        })
+    );
+
+    let page = stdout(&ripsem(
+        &dir.path,
+        &[
+            "callees",
+            "Store::load",
+            "-k",
+            "2",
+            "--offset",
+            "3",
+            "--vimgrep",
+        ],
+    ));
+    assert_eq!(page.lines().count(), 2, "{page}");
+    assert!(page.starts_with("src/store.rs:7:15:"), "{page}");
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_says_how_many_declarations_answer_a_call_and_prefers_the_file_it_is_in() {
+    let dir = repository_with_callees();
+    // `parse` is declared in two files; the call in other.rs reads the one beside it.
+    let go = stdout(&ripsem(&dir.path, &["callees", "go"]));
+    assert!(
+        go.starts_with("src/other.rs:6:5  parse  ->  src/other.rs:1  fn parse"),
+        "{go}"
+    );
+    // A call through a receiver leads to the one declaration of its name.
+    let main = ripsem(&dir.path, &["callees", "main", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&stdout(&main)).unwrap();
+    assert_eq!(json[0]["callee"], "load");
+    assert_eq!(json[0]["candidates"], 1);
+    assert_eq!(json[0]["declaration"]["symbol"], "Store::load");
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_refuses_a_name_declared_twice_and_a_path_or_qualifier_picks_one() {
+    let dir = repository_with_callees();
+    let twice = ripsem(&dir.path, &["callees", "idle"]);
+    assert_eq!(twice.status.code(), Some(1));
+    let err = stderr(&twice);
+    assert!(err.contains("'idle' is declared 2 times"), "{err}");
+    assert!(err.contains("src/other.rs:9  fn idle"), "{err}");
+    assert!(err.contains("src/store.rs:26  fn idle"), "{err}");
+    assert!(twice.stdout.is_empty());
+
+    let by_path = ripsem(&dir.path, &["callees", "idle", "src/other.rs"]);
+    assert!(by_path.status.success(), "{}", stderr(&by_path));
+    assert_eq!(
+        stdout(&by_path).trim(),
+        "no calls found inside fn idle at src/other.rs:9-9"
+    );
+    let by_lang = ripsem(&dir.path, &["callees", "go", "src", "--lang", "py"]);
+    assert!(!by_lang.status.success());
+    assert!(
+        stderr(&by_lang).contains("no indexed file matches path 'src' and lang py"),
+        "{}",
+        stderr(&by_lang)
+    );
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_reports_nothing_with_the_exit_codes_of_callers() {
+    let dir = repository_with_callees();
+    let unknown = ripsem(&dir.path, &["callees", "nowhere"]);
+    assert!(unknown.status.success());
+    assert_eq!(
+        stdout(&unknown).trim(),
+        "no declaration named nowhere in the index; check the spelling"
+    );
+    assert_eq!(
+        ripsem(&dir.path, &["callees", "nowhere", "-q"])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        ripsem(&dir.path, &["callees", "Store::load", "-q"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let quiet_idle = ripsem(&dir.path, &["callees", "check", "-q"]);
+    assert_eq!(quiet_idle.status.code(), Some(1));
+    let json = stdout(&ripsem(&dir.path, &["callees", "check", "--json"]));
+    assert_eq!(json.trim(), "[]");
+    let past = ripsem(
+        &dir.path,
+        &["callees", "Store::load", "--offset", "9", "--vimgrep"],
+    );
+    assert!(past.status.success());
+    assert!(past.stdout.is_empty());
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_refuses_the_options_callers_refuses() {
+    let dir = repository_with_callees();
+    for args in [
+        vec!["callees", "go", "--min-score", "0.5"],
+        vec!["callees", "go", "-e", "x"],
+        vec!["callees", "go", "-c", "--sort", "path"],
+        vec!["callees", "go", "--json", "--vimgrep"],
+        vec!["callees", "go", "-0"],
+        vec!["callees", "Index::"],
+    ] {
+        let out = ripsem(&dir.path, &args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+    assert_eq!(
+        ripsem(&dir.path, &["callees", "go", "-c", "--sort", "path"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let listed = ripsem(&dir.path, &["callees", "Store::load", "-l", "-0"]);
+    assert_eq!(listed.stdout, b"src/store.rs\0");
+}
+
+#[test]
+#[cfg(not(feature = "treesitter"))]
+fn callees_says_this_build_has_no_call_site_grammars() {
+    let dir = TempDir::new();
+    dir.write("a.rs", "fn a() { b(); }\nfn b() {}\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    let out = ripsem(&dir.path, &["callees", "a"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("no call-site grammars"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 /// `callers --since` and the MCP `since` argument of `find_callers` keep the

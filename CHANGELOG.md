@@ -11,6 +11,11 @@
 - Reading the calls of a Kotlin file with thousands of nested parentheses takes time in proportion to their depth, where it grew with its square (38 seconds for 20,000 levels in a debug build, a fraction of a second now).
 
 - `callers` no longer overflows the stack, and so no longer crashes the indexer, on a receiver that ends in thousands of Rust `?`, TypeScript `!` or Kotlin `!!` marks; it is read as the receiver it follows, as before.
+- New `ripsem callees <NAME> [PATH...]`, the reverse of `callers`: it lists the calls inside one function or
+  method, each with its line and where it leads, the one declaration of its name in the index with its place,
+  how many declarations answer it, or `external` when the index has none. The name is read as `symbol` reads it,
+  `Index::load` included, and a name declared more than once is refused with the places listed. It takes the
+  output options, filters, paging and exit codes of `callers`, and prints an array with `--json`.
 
 - A TypeScript file that the grammar reads as an error because of `import("x").T` types in a nested object type, such as `{ a: { b: { c: (import("s").L & import("t").C)[] }; d: string } }` as the return type of a declaration file's function, is read again with those types written as plain names, so its declarations are listed in `outline`, `symbol` and `callers` instead of none; on 20,000 `.ts` and `.d.ts` files of installed packages 227 fewer files were read as errors and no file lost a declaration (`grammy`'s `core/api.d.ts` went from 24 declarations to 401). The chunking revision moves from 88 to 89, so an index built before this change reads such files again.
 

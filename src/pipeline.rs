@@ -1530,6 +1530,77 @@ impl Searcher {
         })
     }
 
+    /// The page of calls inside the one declaration `name` asks about, among
+    /// the declarations of the files `scope` admits and that lie under one of
+    /// `prefixes`, each with where it leads. The declaration is None when the
+    /// index holds none of that name. Calls come in source order; the page is
+    /// the window `offset` to `offset + limit` of them.
+    #[cfg(feature = "treesitter")]
+    pub(crate) fn callees_page(
+        &self,
+        name: &str,
+        limit: usize,
+        offset: usize,
+        scope: Option<&Scope>,
+        prefixes: &[String],
+    ) -> Result<CalleePage> {
+        if !prefixes.is_empty() {
+            let under = |path: &str| prefixes.iter().any(|p| path_in_scope(path, p));
+            if !self
+                .index
+                .records
+                .iter()
+                .any(|r| scope.is_none_or(|s| s.admits(&r.path)) && under(&r.path))
+            {
+                anyhow::bail!(match scope {
+                    Some(scope) => scope.nothing_matches_under(prefixes),
+                    None => Scope::under(&prefixes[0]).nothing_matches(),
+                });
+            }
+        }
+        let mut found = definitions_of(&self.index, name, scope)?;
+        if !prefixes.is_empty() {
+            found.retain(|(path, _)| prefixes.iter().any(|p| path_in_scope(path, p)));
+        }
+        let Some(declaration) = crate::callees::choose(name, found)? else {
+            return Ok(CalleePage::default());
+        };
+        let stale = stale_files(
+            &self.root,
+            &self.index,
+            std::iter::once(declaration.0.as_str()),
+        );
+        if !stale.is_empty() {
+            return Ok(CalleePage {
+                declaration: Some(declaration),
+                stale,
+                ..CalleePage::default()
+            });
+        }
+        let calls = crate::callees::calls_in(&self.root, &declaration.0, &declaration.1);
+        let end = offset.saturating_add(limit);
+        let known = crate::callees::Known::new(
+            self.index
+                .records
+                .iter()
+                .flat_map(|r| r.declarations.iter().map(move |d| (r.path.as_str(), d))),
+        );
+        Ok(CalleePage {
+            more: calls.len() > end,
+            hits: calls
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|found| crate::callees::Callee {
+                    resolved: known.resolve(&found.site.callee, &found.site.qualifier, &found.path),
+                    found,
+                })
+                .collect(),
+            declaration: Some(declaration),
+            stale: Vec::new(),
+        })
+    }
+
     /// The best `k` places for a query embedded as `qv`, through the
     /// nearest-neighbour graph when there is one and nothing limits the scope.
     fn ranked(
@@ -2021,6 +2092,68 @@ pub fn callers_page(
     };
     if let Some(fresh) = fresh {
         found = fresh.callers_page(query, limit, offset, scope, prefixes);
+        leave_to_exit(fresh.index);
+    }
+    leave_to_exit(searcher.index);
+    found
+}
+
+/// The calls a page of `ripsem callees` shows, and whether another page
+/// follows it.
+#[cfg(feature = "treesitter")]
+#[derive(Default)]
+pub struct CalleePage {
+    /// The declaration the calls are in, None when the index holds none of
+    /// the name asked about.
+    pub declaration: Option<crate::callees::Declared>,
+    pub hits: Vec<crate::callees::Callee>,
+    pub more: bool,
+    /// The file of the declaration when it changed since it was indexed, so
+    /// its lines are not the ones the index holds.
+    pub stale: Vec<String>,
+}
+
+/// The calls inside the declaration `name` asks about, read the way
+/// [`callers_page`] reads the index. See [`Searcher::callees_page`] for the
+/// arguments.
+#[cfg(feature = "treesitter")]
+pub fn callees_page(
+    config: &Config,
+    name: &str,
+    limit: usize,
+    offset: usize,
+    scope: Option<&Scope>,
+    prefixes: &[String],
+) -> Result<CalleePage> {
+    build_first_index(config)?;
+    if !config.index_path().exists() {
+        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+    }
+    let embedder = Arc::new(LazyEmbedder::new(config));
+    let (refreshed, _) = refresh(config, &[]);
+    let searcher = match refreshed {
+        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
+        None => open_with(config, embedder),
+    }?;
+    let mut found = searcher.callees_page(name, limit, offset, scope, prefixes);
+    let stale = match &found {
+        Ok(page) => page.stale.clone(),
+        Err(_) => Vec::new(),
+    };
+    let fresh = match stale.is_empty() {
+        true => None,
+        false => match refresh(config, &stale).0 {
+            Some(index) => Some(searcher_over(
+                config,
+                index,
+                searcher.embedder(),
+                file_mtime(&config.index_path()),
+            )?),
+            None => None,
+        },
+    };
+    if let Some(fresh) = fresh {
+        found = fresh.callees_page(name, limit, offset, scope, prefixes);
         leave_to_exit(fresh.index);
     }
     leave_to_exit(searcher.index);
