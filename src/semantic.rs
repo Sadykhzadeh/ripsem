@@ -337,7 +337,7 @@ fn blank_bare_macros(text: &str) -> String {
             last = name;
         }
         if macro_name {
-            out.extend(body.chars().map(|_| ' '));
+            out.extend(body.chars().map(|c| " ".repeat(c.len_utf8())));
             out.push_str(&line[body.len()..]);
         } else {
             out.push_str(line);

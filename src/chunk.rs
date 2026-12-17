@@ -831,6 +831,15 @@ mod cutting {
     }
 
     #[test]
+    fn a_macro_line_with_a_no_break_space_after_it_does_not_shift_the_names_below() {
+        let cpp = "SPDLOG_NAMESPACE_BEGIN\u{a0}\nnamespace details {\nint first_fn(void) { return 1; }\n}\nSPDLOG_NAMESPACE_END\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            ["mod details", "fn details::first_fn"]
+        );
+    }
+
+    #[test]
     fn kotlin_classes_written_on_one_line_each_are_all_declared() {
         let kt = "class A { fun f() = g(1) }\nclass B { fun h() = i(2) }\nfun top() { j(3) }\n";
         assert_eq!(
