@@ -506,6 +506,11 @@ fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<Stri
             names.push(at);
             continue;
         }
+        // C#'s `global::` only says the name starts at the root namespace.
+        if at.kind() == "alias_qualified_name" {
+            pending.extend(at.child_by_field_name("name"));
+            continue;
+        }
         let mut cursor = at.walk();
         pending.extend(at.named_children(&mut cursor));
     }
@@ -742,7 +747,7 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
     }
-    if is_dotted_path(&node) {
+    if is_dotted_path(&node) || node.kind() == "alias_qualified_name" {
         let (name, mut segments) = qualified_name(&node, text)?;
         segments.push(name_text(&name, text));
         return Some(segments);
@@ -1431,6 +1436,20 @@ mod tests {
                 "A::B::C::run 3:11 in fn f",
                 "Billing::Invoice 4:12 in fn f",
                 "Billing::Invoice::pay 4:24 in fn f"
+            ]
+        );
+    }
+
+    #[test]
+    fn csharp_calls_through_the_global_alias_keep_the_namespace() {
+        let src = "class A {\n void F() {\n  global::System.Console.WriteLine(1);\n  global::Util.Run(2);\n  new global::Ns.Box().Open();\n }\n}\n";
+        assert_eq!(
+            sites("a.cs", src),
+            [
+                "System::Console::WriteLine 3:26 in fn A::F",
+                "Util::Run 4:16 in fn A::F",
+                "Ns::Box 5:18 in fn A::F",
+                "Ns::Box::Open 5:24 in fn A::F"
             ]
         );
     }
