@@ -1540,7 +1540,7 @@ impl Searcher {
     pub(crate) fn callees_page(
         &self,
         name: &str,
-        depth: usize,
+        walk: crate::callees::Walk,
         limit: usize,
         offset: usize,
         scope: Option<&Scope>,
@@ -1586,10 +1586,22 @@ impl Searcher {
                 .iter()
                 .flat_map(|r| r.declarations.iter().map(move |d| (r.path.as_str(), d))),
         );
-        let calls = crate::callees::tree(&self.root, &known, &declaration, depth);
+        let tree = crate::callees::tree(&self.root, &known, &declaration, walk);
+        let stale = stale_files(
+            &self.root,
+            &self.index,
+            tree.opened.iter().map(String::as_str),
+        );
+        if !stale.is_empty() {
+            return Ok(CalleePage {
+                declaration: Some(declaration),
+                stale,
+                ..CalleePage::default()
+            });
+        }
         Ok(CalleePage {
-            more: calls.len() > end,
-            hits: calls.into_iter().skip(offset).take(limit).collect(),
+            more: tree.calls.len() > end,
+            hits: tree.calls.into_iter().skip(offset).take(limit).collect(),
             declaration: Some(declaration),
             stale: Vec::new(),
         })
@@ -2115,7 +2127,7 @@ pub struct CalleePage {
 pub fn callees_page(
     config: &Config,
     name: &str,
-    depth: usize,
+    walk: crate::callees::Walk,
     limit: usize,
     offset: usize,
     scope: Option<&Scope>,
@@ -2131,7 +2143,7 @@ pub fn callees_page(
         Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
         None => open_with(config, embedder),
     }?;
-    let mut found = searcher.callees_page(name, depth, limit, offset, scope, prefixes);
+    let mut found = searcher.callees_page(name, walk, limit, offset, scope, prefixes);
     let stale = match &found {
         Ok(page) => page.stale.clone(),
         Err(_) => Vec::new(),
@@ -2149,7 +2161,7 @@ pub fn callees_page(
         },
     };
     if let Some(fresh) = fresh {
-        found = fresh.callees_page(name, depth, limit, offset, scope, prefixes);
+        found = fresh.callees_page(name, walk, limit, offset, scope, prefixes);
         leave_to_exit(fresh.index);
     }
     leave_to_exit(searcher.index);

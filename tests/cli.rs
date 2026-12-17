@@ -4549,7 +4549,7 @@ fn callees_lists_each_call_in_a_declaration_with_where_it_leads() {
             "src/store.rs:5:29  std::fs::read_to_string  ->  external",
             "src/store.rs:5:50  unwrap_or_default  ->  external",
             "src/store.rs:6:22  parse  ->  src/store.rs:16  fn parse",
-            "src/store.rs:7:15  Store::validate  ->  src/store.rs:11  fn Store::validate",
+            "src/store.rs:7:15  Self::validate  ->  src/store.rs:11  fn Store::validate",
             "src/store.rs:8:9  helper  ->  src/store.rs:20  fn helper",
         ],
         "{text}"
@@ -4642,9 +4642,9 @@ fn callees_depth_lists_the_calls_inside_what_each_call_leads_to_once() {
             "src/store.rs:5:29  std::fs::read_to_string  ->  external",
             "src/store.rs:5:50  unwrap_or_default  ->  external",
             "src/store.rs:6:22  parse  ->  src/store.rs:16  fn parse",
-            "  src/store.rs:17:10  text::trim  ->  external",
+            "  src/store.rs:17:10  text.trim  ->  external",
             "  src/store.rs:17:17  to_string  ->  external",
-            "src/store.rs:7:15  Store::validate  ->  src/store.rs:11  fn Store::validate",
+            "src/store.rs:7:15  Self::validate  ->  src/store.rs:11  fn Store::validate",
             "  src/store.rs:12:9  check  ->  src/store.rs:24  fn check",
             "src/store.rs:8:9  helper  ->  src/store.rs:20  fn helper",
         ],
@@ -4689,6 +4689,83 @@ fn callees_depth_lists_the_calls_inside_what_each_call_leads_to_once() {
         let refused = ripsem(&dir.path, &["callees", "go", "--depth", bad]);
         assert_eq!(refused.status.code(), Some(2), "{bad}");
     }
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_declared_and_external_keep_one_kind_of_call_and_the_tree_links_its_levels() {
+    let dir = repository_with_callees();
+    let own = ripsem(
+        &dir.path,
+        &[
+            "callees",
+            "Store::load",
+            "--depth",
+            "2",
+            "--declared",
+            "--vimgrep",
+        ],
+    );
+    assert!(own.status.success(), "{}", stderr(&own));
+    let lines: Vec<String> = stdout(&own).lines().map(String::from).collect();
+    assert_eq!(
+        lines,
+        [
+            "src/store.rs:6:22:let parsed = parse(&text);",
+            "src/store.rs:7:15:Self::validate(&parsed);",
+            "src/store.rs:12:9:check(text);",
+            "src/store.rs:8:9:helper(parsed)",
+        ]
+    );
+    let outside = stdout(&ripsem(
+        &dir.path,
+        &[
+            "callees",
+            "Store::load",
+            "--depth",
+            "2",
+            "--external",
+            "--vimgrep",
+        ],
+    ));
+    assert_eq!(outside.lines().count(), 4, "{outside}");
+    assert!(!outside.contains("parse(&text)"), "{outside}");
+
+    let both = ripsem(&dir.path, &["callees", "go", "--declared", "--external"]);
+    assert_eq!(both.status.code(), Some(2));
+    let none = ripsem(
+        &dir.path,
+        &["callees", "idle", "src/other.rs", "--declared"],
+    );
+    assert_eq!(
+        stdout(&none).trim(),
+        "no declared calls found inside fn idle at src/other.rs:9-9"
+    );
+
+    let json: serde_json::Value = serde_json::from_str(&stdout(&ripsem(
+        &dir.path,
+        &["callees", "Store::load", "--depth", "2", "--json"],
+    )))
+    .unwrap();
+    let from: Vec<(&str, Option<&str>)> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["callee"].as_str().unwrap(), c["from"].as_str()))
+        .collect();
+    assert_eq!(
+        from,
+        [
+            ("read_to_string", None),
+            ("unwrap_or_default", None),
+            ("parse", None),
+            ("trim", Some("src/store.rs:6:22")),
+            ("to_string", Some("src/store.rs:6:22")),
+            ("validate", None),
+            ("check", Some("src/store.rs:7:15")),
+            ("helper", None),
+        ]
+    );
 }
 
 #[test]
@@ -5036,6 +5113,45 @@ fn find_callees_returns_the_calls_over_stdio_and_not_structure_to_an_old_client(
             .as_str()
             .unwrap()
             .contains("\n  src/store.rs:12:9  check  ->  src/store.rs:24  fn check")
+    );
+    let only = |args: &str| {
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"find_callees","arguments":{args}}}}}"#
+        );
+        let answer = mcp_over_stdio(&dir.path, &[request.as_str()]);
+        answer[0]["result"].clone()
+    };
+    let declared = only(r#"{"name":"Store::load","depth":2,"limit":20,"declared":true}"#);
+    let calls = declared["structuredContent"]["calls"].as_array().unwrap();
+    let named: Vec<(&str, Option<&str>)> = calls
+        .iter()
+        .map(|c| (c["callee"].as_str().unwrap(), c["from"].as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("parse", None),
+            ("validate", None),
+            ("check", Some("src/store.rs:7:15")),
+            ("helper", None)
+        ]
+    );
+    let external = only(r#"{"name":"Store::load","external":true}"#);
+    assert_eq!(
+        external["structuredContent"]["calls"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let both = only(r#"{"name":"Store::load","declared":true,"external":true}"#);
+    assert_eq!(both["isError"], true);
+    let unknown = only(r#"{"name":"Store::load","nope":1}"#);
+    assert!(
+        unknown["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("limit, offset, since, depth, declared and external")
     );
     assert_eq!(responses[5]["result"]["isError"], true);
     assert!(

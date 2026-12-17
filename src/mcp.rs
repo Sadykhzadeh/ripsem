@@ -875,6 +875,13 @@ fn callers_schema() -> Value {
 #[cfg(feature = "treesitter")]
 const CALLERS_ARGUMENTS: [&str; 7] = ["name", "path", "lang", "glob", "limit", "offset", "since"];
 
+/// The arguments `find_callees` takes: those of `find_callers`, and how deep to go
+/// and which calls to keep.
+#[cfg(feature = "treesitter")]
+const CALLEES_ARGUMENTS: [&str; 10] = [
+    "name", "path", "lang", "glob", "limit", "offset", "since", "depth", "declared", "external",
+];
+
 /// `find_callers`: the call sites of a name in the indexed files, answered by
 /// the function the CLI's `callers` uses.
 #[cfg(feature = "treesitter")]
@@ -1058,6 +1065,14 @@ fn callees_schema() -> Value {
         "default": 1,
         "description": "How many levels of calls to list: 2 adds the calls inside each declaration a call leads to, 3 those inside theirs. Each call has its depth; a declaration is opened once, so a cycle ends where it returns."
     });
+    properties["declared"] = json!({
+        "type": "boolean",
+        "description": "Only the calls that lead to a declaration in the index: with depth, a tree of the repository's own code. Not with external."
+    });
+    properties["external"] = json!({
+        "type": "boolean",
+        "description": "Only the calls that lead to no declaration in the index, such as library calls. Not with declared."
+    });
     let declaration = json!({
         "type": ["object", "null"],
         "properties": {
@@ -1090,9 +1105,10 @@ fn callees_schema() -> Value {
                             "snippet": { "type": "string" },
                             "candidates": { "type": "integer", "minimum": 0 },
                             "depth": { "type": "integer", "minimum": 1 },
+                            "from": { "type": ["string", "null"] },
                             "declaration": declaration
                         },
-                        "required": ["path", "line", "column", "callee", "qualifier", "snippet", "candidates", "depth", "declaration"]
+                        "required": ["path", "line", "column", "callee", "qualifier", "snippet", "candidates", "depth", "from", "declaration"]
                     }
                 },
                 "next_offset": { "type": ["integer", "null"], "minimum": 0 }
@@ -1118,7 +1134,7 @@ fn find_callees(
     id: Value,
     args: &Value,
 ) -> Value {
-    let (depth, args) = match callees_depth(args) {
+    let (walk, args) = match callees_options(args) {
         Ok(split) => split,
         Err(e) => return tool_error(id, &e),
     };
@@ -1128,12 +1144,12 @@ fn find_callees(
     };
     let (limit, offset) = (filters.limit, filters.offset);
     let found = match session {
-        Some(s) => s.callees_page(&name.raw, depth, limit, offset, scope.as_ref(), &prefixes),
+        Some(s) => s.callees_page(&name.raw, walk, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
             "the index is being built in the background; search again shortly"
         )),
         None => pipeline::open(config).and_then(|s| {
-            s.callees_page(&name.raw, depth, limit, offset, scope.as_ref(), &prefixes)
+            s.callees_page(&name.raw, walk, limit, offset, scope.as_ref(), &prefixes)
         }),
     };
     match found {
@@ -1158,13 +1174,25 @@ fn find_callees(_: &Config, _: Option<&pipeline::Searcher>, id: Value, _: &Value
     )
 }
 
-/// The `depth` of a `find_callees` call and the rest of its arguments, which
-/// are those of `find_callers`.
+/// The `depth`, `declared` and `external` of a `find_callees` call and the rest
+/// of its arguments, which are those of `find_callers`.
 #[cfg(feature = "treesitter")]
-fn callees_depth(args: &Value) -> Result<(usize, Value)> {
+fn callees_options(args: &Value) -> Result<(crate::callees::Walk, Value)> {
     let Some(object) = args.as_object() else {
-        return Ok((1, args.clone()));
+        let plain = crate::callees::Walk {
+            depth: 1,
+            only: crate::callees::Only::All,
+        };
+        return Ok((plain, args.clone()));
     };
+    if let Some(name) = object
+        .keys()
+        .find(|k| !CALLEES_ARGUMENTS.contains(&k.as_str()))
+    {
+        bail!(
+            "unknown argument '{name}'; the arguments are name, path, lang, glob, limit, offset, since, depth, declared and external"
+        );
+    }
     let mut rest = object.clone();
     let depth = match rest.remove("depth").filter(|v| !v.is_null()) {
         None => 1,
@@ -1174,7 +1202,21 @@ fn callees_depth(args: &Value) -> Result<(usize, Value)> {
             .ok_or_else(|| anyhow!("'depth' must be an integer from 1 to 8, not {value}"))?
             as usize,
     };
-    Ok((depth, Value::Object(rest)))
+    let mut flag = |name: &str| -> Result<bool> {
+        match rest.remove(name).filter(|v| !v.is_null()) {
+            None => Ok(false),
+            Some(Value::Bool(set)) => Ok(set),
+            Some(other) => bail!("'{name}' must be true or false, not {other}"),
+        }
+    };
+    let (declared, external) = (flag("declared")?, flag("external")?);
+    let only = match (declared, external) {
+        (true, true) => bail!("'declared' and 'external' cannot both be true"),
+        (true, false) => crate::callees::Only::Declared,
+        (false, true) => crate::callees::Only::External,
+        (false, false) => crate::callees::Only::All,
+    };
+    Ok((crate::callees::Walk { depth, only }, Value::Object(rest)))
 }
 
 /// What a `find_callees` answer with no call says: no declaration of the name,
@@ -1248,7 +1290,7 @@ fn callees_result(
                     h.found.path,
                     h.found.site.line,
                     h.found.site.column,
-                    h.written(),
+                    h.written,
                     h.found.text
                 ));
             }
@@ -1278,6 +1320,7 @@ fn callees_result(
                 "snippet": h.found.text,
                 "candidates": h.resolved.candidates(),
                 "depth": h.depth,
+                "from": h.from,
                 "declaration": declaration,
             })
         })

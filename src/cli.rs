@@ -227,6 +227,14 @@ pub enum Command {
         /// declaration is opened once, so a cycle ends where it returns.
         #[arg(long, default_value_t = 1, value_name = "N", value_parser = tree_depth)]
         depth: usize,
+        /// Only the calls that lead to a declaration in the index, which with
+        /// `--depth` is a tree of the repository's own code.
+        #[arg(long, conflicts_with = "external")]
+        declared: bool,
+        /// Only the calls that lead to no declaration in the index: libraries,
+        /// and files left out of it.
+        #[arg(long)]
+        external: bool,
         #[command(flatten)]
         opts: SearchOpts,
     },
@@ -633,8 +641,10 @@ pub fn run(cli: Cli) -> Result<()> {
             name,
             paths,
             depth,
+            declared,
+            external,
             opts,
-        } => cmd_callees(&root, &name, &paths, depth, &opts),
+        } => cmd_callees(&root, &name, &paths, (depth, declared, external), &opts),
         Command::Watch => watch::run(load_config(&root)?),
         Command::Status { json, verify } => cmd_status(&root, json, verify),
         Command::Mcp => mcp::serve(load_config(&root)?, cli.path.is_some()),
@@ -1356,7 +1366,7 @@ impl Place for crate::callees::Callee {
         format!(
             "{}{at}  {}  ->  {leads}",
             "  ".repeat(self.depth - 1),
-            printable(&self.written())
+            printable(&self.written)
         )
     }
 
@@ -1387,6 +1397,7 @@ impl Place for crate::callees::Callee {
             "snippet": self.found.text,
             "candidates": self.resolved.candidates(),
             "depth": self.depth,
+            "from": self.from,
             "declaration": declaration,
         })
     }
@@ -1799,7 +1810,7 @@ fn cmd_callees(
     root: &Path,
     name: &str,
     paths: &[String],
-    depth: usize,
+    (depth, declared, external): (usize, bool, bool),
     opts: &SearchOpts,
 ) -> Result<()> {
     anyhow::ensure!(
@@ -1807,6 +1818,12 @@ fn cmd_callees(
         "callees does not rank by score, so --min-score and -e do not apply"
     );
     let query = crate::callers::Query::parse(name)?;
+    let only = match (declared, external) {
+        (true, _) => crate::callees::Only::Declared,
+        (_, true) => crate::callees::Only::External,
+        _ => crate::callees::Only::All,
+    };
+    let walk = crate::callees::Walk { depth, only };
     let config = load_config(root)?;
     let scope = scope_for(&config, opts)?;
     let prefixes: Vec<Option<String>> = paths
@@ -1821,12 +1838,17 @@ fn cmd_callees(
     let page = pipeline::callees_page(
         &config,
         &query.raw,
-        depth,
+        walk,
         opts.limit,
         opts.offset,
         scope.as_ref(),
         &prefixes,
     )?;
+    if let Some(path) = page.stale.first() {
+        anyhow::bail!(
+            "{path} changed since it was indexed and the index could not be updated; run `ripsem index`"
+        );
+    }
     let plain = !(opts.quiet
         || opts.json
         || opts.jsonl
@@ -1834,7 +1856,10 @@ fn cmd_callees(
         || opts.files_with_matches
         || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!("{}", no_callees_message(&query, page.declaration.as_ref()));
+        out!(
+            "{}",
+            no_callees_message(&query, page.declaration.as_ref(), only)
+        );
         return Ok(());
     }
     show_places(page.hits, page.more, opts, shown(opts), &[])
@@ -1846,6 +1871,7 @@ fn cmd_callees(
 pub(crate) fn no_callees_message(
     query: &crate::callers::Query,
     declaration: Option<&crate::callees::Declared>,
+    only: crate::callees::Only,
 ) -> String {
     let name = printable(&query.raw);
     match declaration {
@@ -1853,7 +1879,12 @@ pub(crate) fn no_callees_message(
             format!("no declaration named {name} in the index; check the spelling")
         }
         Some((path, d)) => format!(
-            "no calls found inside {} at {}:{}-{}",
+            "no{} calls found inside {} at {}:{}-{}",
+            match only {
+                crate::callees::Only::All => "",
+                crate::callees::Only::Declared => " declared",
+                crate::callees::Only::External => " external",
+            },
             printable(&d.symbol.label()),
             printable(path),
             d.start_line,
@@ -1863,7 +1894,13 @@ pub(crate) fn no_callees_message(
 }
 
 #[cfg(not(feature = "treesitter"))]
-fn cmd_callees(_: &Path, _: &str, _: &[String], _: usize, _: &SearchOpts) -> Result<()> {
+fn cmd_callees(
+    _: &Path,
+    _: &str,
+    _: &[String],
+    _: (usize, bool, bool),
+    _: &SearchOpts,
+) -> Result<()> {
     anyhow::bail!(
         "this build has no call-site grammars, so `ripsem callees` is unavailable; \
          build with the default features"

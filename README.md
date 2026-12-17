@@ -423,7 +423,8 @@ receiver, arguments or parentheses, and Scala `save` or `a.size` without parenth
 
 `ripsem callees <NAME> [PATH...]` is the reverse of `callers`: it lists the calls
 inside one function or method, each as `path:line:column`, the callee as it was
-written and its line, followed by where it leads. The declaration is found as
+written in the source (`s.load`, `Self::validate`, `std::fs::read`) and its line,
+followed by where it leads. The declaration is found as
 `symbol` finds it, so `Index::load`, `Index.load` and `load` all work, and the
 calls are read from its syntax tree as `callers` reads them, so a name in a
 string or a comment is not one. A call in a function nested inside it is listed
@@ -434,7 +435,10 @@ it, and `external` means the index has none, as for a library function. The
 lookup is by name, as `callers` is: a qualifier narrows it (`Store::validate`
 leads to `Store::validate`, also when written as `Self::validate` inside
 `impl Store`), and of several declarations the ones in the file of the call are
-kept when it holds any. A receiver's type is not known, so `s.load()` leads to
+kept when it holds any. A call on `self` in Python, on `this` in JavaScript, TypeScript,
+Java, C# and Kotlin, and on `Self` in Rust is a call of the type it sits in, as in `callers`; a call with
+no receiver inside a method of a type, in Java, C#, Kotlin, Scala, Ruby and C++, leads first to a method
+of that type of the name. Another receiver's type is not known, so `s.load()` leads to
 the declaration of `load` when there is one, whatever `s` is.
 
 ```
@@ -445,7 +449,7 @@ src/store.rs:5:29  std::fs::read_to_string  ->  external
 src/store.rs:6:22  parse  ->  src/store.rs:16  fn parse
     let parsed = parse(&text);
 
-src/store.rs:7:15  Store::validate  ->  src/store.rs:11  fn Store::validate
+src/store.rs:7:15  Self::validate  ->  src/store.rs:11  fn Store::validate
     Self::validate(&parsed);
 ```
 
@@ -470,6 +474,15 @@ tree in the order it is printed, and `-l` lists every file it reaches. The
 lines of the declarations below the first come from the index as it stood
 when the command started.
 
+`--declared` keeps only the calls that lead to a declaration in the index, and
+`--external` only the rest; they cannot be given together. With `--depth` the
+tree still opens through every call that leads to a declaration, so
+`--depth 4 --declared` is the tree of the repository's own code, and
+`--external` lists every library call in it. In the JSON, `from` of a call
+inside a declaration opened below the first level is the place of the call
+that opened it, `path:line:column`, and `null` at the first level, so a client
+can rebuild the tree.
+
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
 of `search`. Its results come back as structured `calls`.
@@ -482,7 +495,7 @@ looked for in. It returns the declaration it read and its calls as text and as
 `declaration` it leads to, and `next_offset` for the next page. A name declared
 more than once is a tool error that lists the places. Use it to see what a
 function depends on before reading its body, and `find_callers` for the other
-direction. Its `depth` argument, 1 to 8, is the command's `--depth`: the calls of each level come in the same list, each with its `depth`.
+direction. Its `depth` argument, 1 to 8, is the command's `--depth`, and `declared` and `external` are `--declared` and `--external`: the calls of each level come in the same list, each with its `depth` and `from`.
 
 ## Exit codes
 
@@ -596,6 +609,7 @@ of paths. The first six fields are those of `callers`:
 | `snippet` | string | The line of the call, trimmed. |
 | `candidates` | number | How many declarations in the index answer the call: 0 when it is external, 1 when `declaration` is set. |
 | `depth` | number | 1 for a call inside the declaration asked about; with `--depth`, 2 for a call inside a declaration that one leads to, and so on. |
+| `from` | string or null | With `--depth`, the place `path:line:column` of the call that opened the declaration this call is in; `null` for a call at depth 1. |
 | `declaration` | object or null | The one declaration the call leads to; `null` when there is none or more than one. |
 | `declaration.path` | string | The file of that declaration. |
 | `declaration.kind` | string | Its kind, such as `fn`. |

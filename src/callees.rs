@@ -40,23 +40,50 @@ impl Resolved {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Callee {
     pub found: Found,
+    /// The callee as the source wrote it: `s.load`, `Index::load` or `load`.
+    pub written: String,
     pub resolved: Resolved,
     /// 1 for a call in the declaration asked about, 2 for one in a declaration
     /// that call leads to, and so on.
     pub depth: usize,
+    /// The place, `path:line:column`, of the call that led to the declaration
+    /// this call is in; None at depth 1.
+    pub from: Option<String>,
 }
 
-impl Callee {
-    /// The callee as the call wrote it: `Index::load`, `self::load` or `load`.
-    pub fn written(&self) -> String {
-        let site = &self.found.site;
-        site.qualifier
-            .iter()
-            .map(String::as_str)
-            .chain(std::iter::once(site.callee.as_str()))
-            .collect::<Vec<_>>()
-            .join("::")
+/// Which calls of a tree are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Only {
+    #[default]
+    All,
+    /// Calls that lead to a declaration in the index.
+    Declared,
+    /// Calls that lead to none.
+    External,
+}
+
+impl Only {
+    fn keeps(self, resolved: &Resolved) -> bool {
+        match self {
+            Only::All => true,
+            Only::Declared => !matches!(resolved, Resolved::External),
+            Only::External => matches!(resolved, Resolved::External),
+        }
     }
+}
+
+/// What a call tree reads: how many levels, and which calls it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Walk {
+    pub depth: usize,
+    pub only: Only,
+}
+
+/// What a call tree holds and the files it read the declarations of.
+#[derive(Debug, Default)]
+pub struct Tree {
+    pub calls: Vec<Callee>,
+    pub opened: Vec<String>,
 }
 
 /// What a call can lead to: a function, or a type built by calling it.
@@ -93,9 +120,41 @@ pub fn choose(name: &str, found: Vec<Declared>) -> Result<Option<Declared>> {
     }
 }
 
+/// The callee of a call as the line wrote it, with the receiver or path before
+/// it: `s.load` for `s.load(x)`, `std::fs::read` for `std::fs::read(p)`, and
+/// the bare name when what precedes is not a name, as in `a().b()`.
+fn written_in(line: &str, column: usize, callee: &str) -> String {
+    let end = column.saturating_sub(1).min(line.len());
+    let Some(head) = line.get(..end) else {
+        return callee.to_string();
+    };
+    let mut start = head.len();
+    loop {
+        let before = &head[..start];
+        let Some(rest) = ["?.", "&.", "::", "->", "."]
+            .iter()
+            .find_map(|sep| before.strip_suffix(sep))
+        else {
+            break;
+        };
+        let name = rest.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
+        if name.len() == rest.len() {
+            break;
+        }
+        start = name.len();
+    }
+    match line.get(start..end) {
+        Some(prefix) if line.get(end..end + callee.len()) == Some(callee) => {
+            format!("{prefix}{callee}")
+        }
+        _ => callee.to_string(),
+    }
+}
+
 /// The calls whose name sits within the lines of `declaration` in the file
-/// `rel`, in source order, those of a function nested in it included.
-pub fn calls_in(root: &Path, rel: &str, declaration: &Declaration) -> Vec<Found> {
+/// `rel`, in source order, those of a function nested in it included, each
+/// with the callee as the line wrote it.
+pub fn calls_in(root: &Path, rel: &str, declaration: &Declaration) -> Vec<(Found, String)> {
     let Ok(bytes) = std::fs::read(root.join(rel)) else {
         return Vec::new();
     };
@@ -108,12 +167,14 @@ pub fn calls_in(root: &Path, rel: &str, declaration: &Declaration) -> Vec<Found>
         .into_iter()
         .filter(|site| declaration.start_line <= site.line && site.line <= declaration.end_line)
         .map(|site| {
-            let line = lines.get(site.line - 1).map_or("", |l| l.trim());
-            Found {
+            let whole = lines.get(site.line - 1).copied().unwrap_or("");
+            let written = written_in(whole, site.column, &site.callee);
+            let found = Found {
                 path: rel.to_string(),
-                text: line.to_string(),
+                text: whole.trim().to_string(),
                 site,
-            }
+            };
+            (found, written)
         })
         .collect()
 }
@@ -179,45 +240,100 @@ impl<'a> Known<'a> {
 /// stays an answer that can be read.
 pub const TREE_CAP: usize = 10_000;
 
-/// The calls inside `start`, each followed by the calls inside the one
-/// declaration it leads to, down to `depth` levels. A declaration is opened
-/// once, the first time a call leads to it, so a cycle ends where it comes
-/// back, and the list stops at [`TREE_CAP`] calls.
-pub fn tree(root: &Path, known: &Known, start: &Declared, depth: usize) -> Vec<Callee> {
-    let mut seen = std::collections::HashSet::new();
-    seen.insert((start.0.clone(), start.1.start_line));
-    let mut out = Vec::new();
-    open(root, known, start, 1, depth, &mut seen, &mut out);
-    out
+/// Languages where a call with no receiver inside a method of a type is a call
+/// of a method of that type when it has one of the name.
+fn has_implicit_receiver(path: &str) -> bool {
+    crate::lang::detect(Path::new(path)).is_some_and(|spec| {
+        matches!(
+            spec.name,
+            "java" | "csharp" | "kotlin" | "scala" | "ruby" | "cpp"
+        )
+    })
 }
 
+/// The calls inside `start`, each followed by the calls inside the one
+/// declaration it leads to, down to `walk.depth` levels, and only those
+/// `walk.only` keeps. A declaration is opened once, the first time a call
+/// leads to it, so a cycle ends where it comes back, and the list stops at
+/// [`TREE_CAP`] calls.
+pub fn tree(root: &Path, known: &Known, start: &Declared, walk: Walk) -> Tree {
+    let mut seen = std::collections::HashSet::new();
+    seen.insert((start.0.clone(), start.1.start_line));
+    let mut all = Tree {
+        calls: Vec::new(),
+        opened: vec![start.0.clone()],
+    };
+    let mut kept = 0;
+    open(
+        root,
+        known,
+        start,
+        (1, None),
+        walk,
+        &mut seen,
+        &mut all,
+        &mut kept,
+    );
+    all
+}
+
+#[allow(clippy::too_many_arguments)]
 fn open(
     root: &Path,
     known: &Known,
     from: &Declared,
-    level: usize,
-    depth: usize,
+    (level, via): (usize, Option<String>),
+    walk: Walk,
     seen: &mut std::collections::HashSet<(String, usize)>,
-    out: &mut Vec<Callee>,
+    out: &mut Tree,
+    kept: &mut usize,
 ) {
-    for found in calls_in(root, &from.0, &from.1) {
-        if out.len() >= TREE_CAP {
+    for (found, written) in calls_in(root, &from.0, &from.1) {
+        if *kept >= TREE_CAP {
             return;
         }
-        let resolved = known.resolve(&found.site.callee, &found.site.qualifier, &found.path);
+        let mut qualifier = found.site.qualifier.clone();
+        if qualifier.is_empty()
+            && has_implicit_receiver(&found.path)
+            && let Some(owner) = found
+                .site
+                .enclosing
+                .as_ref()
+                .and_then(|s| s.name.rsplit_once("::"))
+                .map(|(owner, _)| owner)
+        {
+            qualifier = owner.split("::").map(str::to_string).collect();
+        }
+        let resolved = known.resolve(&found.site.callee, &qualifier, &found.path);
+        let place = format!("{}:{}:{}", found.path, found.site.line, found.site.column);
         let next = match &resolved {
-            Resolved::One(target) if level < depth => Some(target.clone()),
+            Resolved::One(target) if level < walk.depth => Some(target.clone()),
             _ => None,
         };
-        out.push(Callee {
-            found,
-            resolved,
-            depth: level,
-        });
+        if walk.only.keeps(&resolved) {
+            *kept += 1;
+            out.calls.push(Callee {
+                found,
+                written,
+                resolved,
+                depth: level,
+                from: via.clone(),
+            });
+        }
         if let Some(target) = next
             && seen.insert((target.0.clone(), target.1.start_line))
         {
-            open(root, known, &target, level + 1, depth, seen, out);
+            out.opened.push(target.0.clone());
+            open(
+                root,
+                known,
+                &target,
+                (level + 1, Some(place)),
+                walk,
+                seen,
+                out,
+                kept,
+            );
         }
     }
 }
@@ -308,9 +424,14 @@ mod tests {
         let known = Known::new(all.iter().map(|(p, d)| (*p, d)));
         let start = ("a.rs".to_string(), all[0].1.clone());
         let shown = |depth: usize| -> Vec<(usize, String)> {
-            tree(dir.path(), &known, &start, depth)
+            let walk = Walk {
+                depth,
+                only: Only::All,
+            };
+            tree(dir.path(), &known, &start, walk)
+                .calls
                 .iter()
-                .map(|c| (c.depth, c.written()))
+                .map(|c| (c.depth, c.written.clone()))
                 .collect()
         };
         let one = |n: usize, name: &str| (n, name.to_string());
@@ -329,6 +450,61 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_callee_is_written_as_the_line_wrote_it() {
+        let at = |line: &str, callee: &str| {
+            let column = line.find(callee).unwrap() + 1;
+            written_in(line, column, callee)
+        };
+        assert_eq!(at("    let t = s.load(x);", "load"), "s.load");
+        assert_eq!(at("    std::fs::read(p);", "read"), "std::fs::read");
+        assert_eq!(at("    text.trim().to_string()", "to_string"), "to_string");
+        assert_eq!(at("    $this->save($a);", "save"), "$this->save");
+        assert_eq!(at("    a?.b.run();", "run"), "a?.b.run");
+        assert_eq!(at("    go(1);", "go"), "go");
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn only_keeps_the_calls_that_lead_where_it_says_and_the_tree_still_opens_through_them() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "a.rs",
+            "fn a() {\n    b();\n    lib();\n}\nfn b() {\n    c();\n    lib();\n}\nfn c() {}\n",
+        );
+        let all = [
+            ("a.rs", declaration("fn", "a", 1, 4)),
+            ("a.rs", declaration("fn", "b", 5, 8)),
+            ("a.rs", declaration("fn", "c", 9, 9)),
+        ];
+        let known = Known::new(all.iter().map(|(p, d)| (*p, d)));
+        let start = ("a.rs".to_string(), all[0].1.clone());
+        let list = |only: Only| -> Vec<(usize, String, Option<String>)> {
+            tree(dir.path(), &known, &start, Walk { depth: 3, only })
+                .calls
+                .iter()
+                .map(|c| (c.depth, c.written.clone(), c.from.clone()))
+                .collect()
+        };
+        let entry = |d: usize, n: &str, f: Option<&str>| (d, n.to_string(), f.map(String::from));
+        assert_eq!(
+            list(Only::All),
+            [
+                entry(1, "b", None),
+                entry(2, "c", Some("a.rs:2:5")),
+                entry(2, "lib", Some("a.rs:2:5")),
+                entry(1, "lib", None),
+            ]
+        );
+        assert_eq!(
+            list(Only::Declared),
+            [entry(1, "b", None), entry(2, "c", Some("a.rs:2:5"))]
+        );
+        assert_eq!(
+            list(Only::External),
+            [entry(2, "lib", Some("a.rs:2:5")), entry(1, "lib", None)]
+        );
+    }
     #[cfg(feature = "treesitter")]
     #[test]
     fn only_the_calls_within_the_declaration_are_read() {
@@ -340,10 +516,11 @@ mod tests {
         let found = calls_in(dir.path(), "a.rs", &declaration("fn", "one", 1, 4));
         let names: Vec<(&str, usize)> = found
             .iter()
-            .map(|f| (f.site.callee.as_str(), f.site.line))
+            .map(|(f, _)| (f.site.callee.as_str(), f.site.line))
             .collect();
         assert_eq!(names, [("two", 2), ("load", 3)]);
-        assert_eq!(found[0].text, "two();");
+        assert_eq!(found[0].0.text, "two();");
+        assert_eq!(found[1].1, "Index::load");
         assert!(calls_in(dir.path(), "gone.rs", &declaration("fn", "x", 1, 2)).is_empty());
     }
 }

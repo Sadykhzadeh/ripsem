@@ -24,6 +24,14 @@
 - Reading the calls of a Kotlin file with thousands of nested parentheses takes time in proportion to their depth, where it grew with its square (38 seconds for 20,000 levels in a debug build, a fraction of a second now).
 
 - `callers` no longer overflows the stack, and so no longer crashes the indexer, on a receiver that ends in thousands of Rust `?`, TypeScript `!` or Kotlin `!!` marks; it is read as the receiver it follows, as before.
+- `callees` writes each call as the source wrote it (`s.load`, `Self::validate`, `std::fs::read`), and with `--depth`
+  also checks the files of the declarations it opens below the first level for changes, as it does the first.
+  `--declared` keeps only the calls that lead to a declaration in the index and `--external` only the rest, which
+  with `--depth` give a tree of the repository's own code or its library calls; the MCP tool takes `declared` and
+  `external` too. The JSON of a call has `from`, the place of the call that opened its level, to rebuild the tree.
+  A call with no receiver inside a method of a type leads first to a method of that type, in Java, C#, Kotlin,
+  Scala, Ruby and C++.
+
 - New `ripsem callees <NAME> [PATH...]`, the reverse of `callers`: it lists the calls inside one function or
   method, each with its line and where it leads, the one declaration of its name in the index with its place,
   how many declarations answer it, or `external` when the index has none. The name is read as `symbol` reads it,
