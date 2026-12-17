@@ -720,6 +720,7 @@ const KINDS: &[(&str, &str)] = &[
     ("impl", "impl"),
     ("type", "type"),
     ("alias_declaration", "type"),
+    ("delegate_declaration", "type"),
     ("mod", "mod"),
     ("def", "fn"),
 ];
