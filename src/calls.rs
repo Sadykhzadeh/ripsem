@@ -35,8 +35,10 @@ pub struct CallSite {
 /// names it. Rust's `Self`, PHP's `self` and `static`, and the `cls` of a Python
 /// method name the innermost enclosing type, which `owner` holds; a function
 /// nested in a method keeps the type of the method, and one at module level has
-/// none, so the keyword stays. `self::` is left alone in Rust, which names the
-/// current module there, and `self` in Python is an instance.
+/// none, so the keyword stays. A call on `self` in Python and on `this` in
+/// JavaScript, TypeScript, Java, C#, Kotlin and Scala is a call of the type too.
+/// `self::` is left alone in Rust, which names the
+/// current module there.
 fn qualify_by_enclosing_type(
     qualifier: Vec<String>,
     lang: &str,
@@ -45,7 +47,9 @@ fn qualify_by_enclosing_type(
     let names_own_type = match (lang, qualifier.as_slice()) {
         ("rust", [word]) => word == "Self",
         ("php", [word]) => word == "self" || word == "static",
-        ("python", [word]) => word == "cls",
+        ("python", [word]) => word == "cls" || word == "self",
+        ("javascript" | "typescript" | "tsx", [word]) => word == "this",
+        ("java" | "csharp" | "kotlin" | "scala", [word]) => word == "this",
         _ => false,
     };
     match owner {
@@ -1207,7 +1211,7 @@ mod tests {
                    \x20 handle = (e: Event) => this.emit(e);\n\
                    \x20 go() { const f = this.handle; handlers[key](); return \"go()\"; }\n\
                    }\n";
-        assert_eq!(sites("a.ts", src), ["this::emit 4:31 in fn View::handle"]);
+        assert_eq!(sites("a.ts", src), ["View::emit 4:31 in fn View::handle"]);
     }
 
     #[test]
@@ -1759,7 +1763,7 @@ mod tests {
                 "super::go 3:17 in fn A::m",
                 "super 4:9 in fn A::m",
                 "super::stop 4:24 in fn A::m",
-                "self::go 5:14 in fn A::m",
+                "A::go 5:14 in fn A::m",
             ]
         );
     }
@@ -1807,13 +1811,69 @@ mod tests {
     }
 
     #[test]
-    fn python_cls_inside_a_method_is_qualified_by_its_class_but_self_is_not() {
+    fn a_call_on_the_receiver_keyword_of_a_method_is_a_call_of_its_type_in_each_language() {
+        let cases: [(&str, &str, &str); 7] = [
+            (
+                "a.py",
+                "class Store:\n    def run(self):\n        self.load()\n        self.inner.load()\n",
+                "Store::load 3:14 in fn Store::run",
+            ),
+            (
+                "a.js",
+                "class Store {\n  run() {\n    this.load();\n  }\n}\n",
+                "Store::load 3:10 in fn Store::run",
+            ),
+            (
+                "a.ts",
+                "class Store {\n  run(): void {\n    this.load();\n  }\n}\n",
+                "Store::load 3:10 in fn Store::run",
+            ),
+            (
+                "A.java",
+                "class Store {\n  void run() {\n    this.load();\n  }\n}\n",
+                "Store::load 3:10 in fn Store::run",
+            ),
+            (
+                "A.cs",
+                "class Store {\n  void Run() {\n    this.Load();\n  }\n}\n",
+                "Store::Load 3:10 in fn Store::Run",
+            ),
+            (
+                "a.kt",
+                "class Store {\n  fun run() {\n    this.load()\n  }\n}\n",
+                "Store::load 3:10 in fn Store::run",
+            ),
+            (
+                "a.scala",
+                "class Store {\n  def run(): Unit = {\n    this.load()\n  }\n}\n",
+                "Store::load 3:10 in fn Store::run",
+            ),
+        ];
+        for (file, src, want) in cases {
+            let found = sites(file, src);
+            assert_eq!(
+                found.first().map(String::as_str),
+                Some(want),
+                "{file}: {found:?}"
+            );
+        }
+        // A receiver that is a field of the instance, or a function outside any type, stays as written.
+        let field = sites(
+            "a.py",
+            "class S:\n    def run(self):\n        self.inner.load()\n",
+        );
+        assert_eq!(field, ["self::inner::load 3:20 in fn S::run"]);
+        let free = sites("a.js", "function run() {\n  this.load();\n}\n");
+        assert_eq!(free, ["this::load 2:8 in fn run"]);
+    }
+    #[test]
+    fn python_cls_and_self_inside_a_method_are_qualified_by_its_class() {
         let src = "class Store:\n    @classmethod\n    def load(cls):\n        pass\n\n    @classmethod\n    def run(cls):\n        cls.load()\n        self.load()\n";
         assert_eq!(
             sites("a.py", src),
             [
                 "Store::load 8:13 in fn Store::run",
-                "self::load 9:14 in fn Store::run",
+                "Store::load 9:14 in fn Store::run",
             ]
         );
     }
@@ -1883,7 +1943,7 @@ mod tests {
     #[test]
     fn a_javascript_private_method_is_called_by_its_name_without_the_hash() {
         let src = "class Box {\n  #secret() { return 2; }\n  run() { return this.#secret(); }\n}\n";
-        assert_eq!(sites("a.js", src), ["this::secret 3:24 in fn Box::run"]);
+        assert_eq!(sites("a.js", src), ["Box::secret 3:24 in fn Box::run"]);
     }
 
     #[test]
@@ -1893,7 +1953,7 @@ mod tests {
             sites("a.cs", src),
             [
                 "base::Helper 3:30 in fn A::Run",
-                "this::Helper 3:45 in fn A::Run"
+                "A::Helper 3:45 in fn A::Run"
             ]
         );
     }

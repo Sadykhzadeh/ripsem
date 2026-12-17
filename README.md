@@ -414,9 +414,9 @@ The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
 matches. A call through the type it sits in is read as a call of that type, so
-`Self::load()` in Rust, `cls.load()` in Python and `self::load()` or `static::load()` in PHP
-match `Index::load` inside `Index`, a Python `super().load()` is `super::load`, and a Go call on a composite literal, `Index{}.load()`, is a call of `Index`. Other names are not resolved, so `self.load()` and
-`this.load()` do not match it, and a receiver that is a call, as in `a.b().load()`, is
+`Self::load()` in Rust, `cls.load()` and `self.load()` in Python, `this.load()` in JavaScript, TypeScript, Java, C#, Kotlin and Scala, and `self::load()` or `static::load()` in PHP
+match `Index::load` inside `Index`, a Python `super().load()` is `super::load`, and a Go call on a composite literal, `Index{}.load()`, is a call of `Index`. Other names are not resolved, so a Rust `self.load()`
+does not match it, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type, and neither is a receiver chain of more than 256 links. Find those by the name alone, or with grep.
 A call that the grammar reads as a plain name is not found: Ruby `save` written with no
 receiver, arguments or parentheses, and Scala `save` or `a.size` without parentheses.
@@ -436,9 +436,8 @@ lookup is by name, as `callers` is: a qualifier narrows it (`Store::validate`
 leads to `Store::validate`, also when written as `Self::validate` inside
 `impl Store`), and of several declarations the ones in the file of the call are
 kept when it holds any. A call on `self` in Python, on `this` in JavaScript, TypeScript,
-Java, C# and Kotlin, and on `Self` in Rust is a call of the type it sits in, as in `callers`; a call with
-no receiver inside a method of a type, in Java, C#, Kotlin, Scala, Ruby and C++, leads first to a method
-of that type of the name. Another receiver's type is not known, so `s.load()` leads to
+Java, C# and Kotlin, and on `Self` in Rust is a call of the type it sits in, as in `callers`. Another
+receiver's type is not known, so `s.load()` leads to
 the declaration of `load` when there is one, whatever `s` is.
 
 ```

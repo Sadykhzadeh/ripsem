@@ -240,17 +240,6 @@ impl<'a> Known<'a> {
 /// stays an answer that can be read.
 pub const TREE_CAP: usize = 10_000;
 
-/// Languages where a call with no receiver inside a method of a type is a call
-/// of a method of that type when it has one of the name.
-fn has_implicit_receiver(path: &str) -> bool {
-    crate::lang::detect(Path::new(path)).is_some_and(|spec| {
-        matches!(
-            spec.name,
-            "java" | "csharp" | "kotlin" | "scala" | "ruby" | "cpp"
-        )
-    })
-}
-
 /// The calls inside `start`, each followed by the calls inside the one
 /// declaration it leads to, down to `walk.depth` levels, and only those
 /// `walk.only` keeps. A declaration is opened once, the first time a call
@@ -292,19 +281,7 @@ fn open(
         if *kept >= TREE_CAP {
             return;
         }
-        let mut qualifier = found.site.qualifier.clone();
-        if qualifier.is_empty()
-            && has_implicit_receiver(&found.path)
-            && let Some(owner) = found
-                .site
-                .enclosing
-                .as_ref()
-                .and_then(|s| s.name.rsplit_once("::"))
-                .map(|(owner, _)| owner)
-        {
-            qualifier = owner.split("::").map(str::to_string).collect();
-        }
-        let resolved = known.resolve(&found.site.callee, &qualifier, &found.path);
+        let resolved = known.resolve(&found.site.callee, &found.site.qualifier, &found.path);
         let place = format!("{}:{}:{}", found.path, found.site.line, found.site.column);
         let next = match &resolved {
             Resolved::One(target) if level < walk.depth => Some(target.clone()),
@@ -505,6 +482,7 @@ mod tests {
             [entry(2, "lib", Some("a.rs:2:5")), entry(1, "lib", None)]
         );
     }
+
     #[cfg(feature = "treesitter")]
     #[test]
     fn only_the_calls_within_the_declaration_are_read() {
