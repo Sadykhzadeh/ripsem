@@ -414,7 +414,7 @@ The match is by name, not by type: `open` on two types gives the calls of
 both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
 matches. A call through the type it sits in is read as a call of that type, so
-`Self::load()` in Rust, `cls.load()` and `self.load()` in Python, `this.load()` in JavaScript, TypeScript, Java, C#, Kotlin and Scala, and `self::load()` or `static::load()` in PHP
+`Self::load()` in Rust, `cls.load()` and `self.load()` in Python, `this.load()` in JavaScript, TypeScript, Java, C#, Kotlin and Scala, `s.load()` in a Go method with receiver `s`, and `self::load()` or `static::load()` in PHP
 match `Index::load` inside `Index`, a Python `super().load()` is `super::load`, and a Go call on a composite literal, `Index{}.load()`, is a call of `Index`. Other names are not resolved, so a Rust `self.load()`
 does not match it, and a receiver that is a call, as in `a.b().load()`, is
 not narrowed to any type, and neither is a receiver chain of more than 256 links. Find those by the name alone, or with grep.

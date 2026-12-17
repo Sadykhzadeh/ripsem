@@ -813,6 +813,21 @@ pub fn receiver_type(node: &tree_sitter::Node, text: &str) -> Option<String> {
     Some(text[start..end].to_string())
 }
 
+/// The name a Go method gives its receiver: `s` in `func (s *Store) load()`.
+/// None for a receiver with no name, `func (*Store) load()`, and for a `_`.
+#[cfg(feature = "treesitter")]
+pub fn receiver_name(node: &tree_sitter::Node, text: &str) -> Option<String> {
+    if node.kind() != "method_declaration" {
+        return None;
+    }
+    let receiver = node.child_by_field_name("receiver")?;
+    let mut cursor = receiver.walk();
+    let parameter = receiver.named_children(&mut cursor).next()?;
+    let name = parameter.child_by_field_name("name")?;
+    let name = &text[name.start_byte()..name.end_byte()];
+    (name != "_").then(|| name.to_string())
+}
+
 /// The name has to be a plain identifier: a destructuring pattern, a string or
 /// a computed key does not name one function. A variable inside a function
 /// body holds a closure, which belongs to the function around it as a Rust

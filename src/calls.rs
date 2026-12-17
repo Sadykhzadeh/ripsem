@@ -77,9 +77,10 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
         Option<Node<'t>>,
         Option<Rc<Symbol>>,
         Option<Rc<Symbol>>,
+        Option<Rc<(String, String)>>,
     );
-    let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None)];
-    while let Some((node, parent, scope, owner)) = pending.pop() {
+    let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None, None)];
+    while let Some((node, parent, scope, owner, receiver)) = pending.pop() {
         if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref()) {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
@@ -93,6 +94,10 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 && !qualifier.is_empty()
                 && !text[name.start_byte()..name.end_byte()].contains("::");
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
+            let qualifier = match (qualifier.as_slice(), receiver.as_deref()) {
+                ([word], Some((var, ty))) if spec.name == "go" && word == var => vec![ty.clone()],
+                _ => qualifier,
+            };
             let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
                 ("php", "self" | "static", Some(owner)) if qualifier.is_empty() => {
                     let mut parts: Vec<String> =
@@ -139,6 +144,15 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             }
             None => scope,
         };
+        // A Go method's body calls through the name its receiver is given: `s.save()`
+        // in `func (s *Store) load()` is a call of `Store`.
+        let receiver_below = match (
+            symbol::receiver_type(&node, text),
+            symbol::receiver_name(&node, text),
+        ) {
+            (Some(ty), Some(var)) => Some(Rc::new((var, ty))),
+            _ => receiver.clone(),
+        };
         let within_type = match inner.as_deref() {
             Some(declared)
                 if (declared.is_container() && declared.kind != "mod")
@@ -157,6 +171,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 Some(node),
                 running.clone().or_else(|| inner.clone()),
                 within_type.clone(),
+                receiver_below.clone(),
             ));
             if symbol::is_file_scoped_namespace(&child)
                 && let Some((kind, (start, end))) = symbol::raw_declaration(&child, text)
@@ -1866,6 +1881,19 @@ mod tests {
         let free = sites("a.js", "function run() {\n  this.load();\n}\n");
         assert_eq!(free, ["this::load 2:8 in fn run"]);
     }
+
+    #[test]
+    fn a_go_call_on_the_receiver_name_of_a_method_is_a_call_of_its_type() {
+        let src = "package p\n\nfunc (s *Store) load() {\n\ts.save()\n\ts.inner.save()\n}\n\nfunc free(s int) {\n\ts.save()\n}\n";
+        assert_eq!(
+            sites("a.go", src),
+            [
+                "Store::save 4:4 in fn Store::load",
+                "s::inner::save 5:10 in fn Store::load",
+                "s::save 9:4 in fn free",
+            ]
+        );
+    }
     #[test]
     fn python_cls_and_self_inside_a_method_are_qualified_by_its_class() {
         let src = "class Store:\n    @classmethod\n    def load(cls):\n        pass\n\n    @classmethod\n    def run(cls):\n        cls.load()\n        self.load()\n";
@@ -2186,7 +2214,10 @@ mod tests {
                 "a.go",
                 "package a\n\nfunc (s *Cache[K, V]) Put(k K) {\n\ts.put(k)\n}\n\nfunc (Store) Get() {\n\tload()\n}\n"
             ),
-            ["s::put 4:4 in fn Cache::Put", "load 8:2 in fn Store::Get"]
+            [
+                "Cache::put 4:4 in fn Cache::Put",
+                "load 8:2 in fn Store::Get"
+            ]
         );
     }
 

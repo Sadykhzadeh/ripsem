@@ -31,7 +31,7 @@
 - The server instructions, and the note `ripsem install` writes for a new project, now name `find_callers` and
   `find_callees` for the questions of who calls a function and what it calls; a note already written is left as it is.
 
-- `callers Index::load` now also finds `self.load()` inside a Python class and `this.load()` inside a class in
+- `callers Index::load` now also finds `self.load()` inside a Python class, `s.load()` inside a Go method whose receiver is `s`, and `this.load()` inside a class in
   JavaScript, TypeScript, Java, C#, Kotlin and Scala, as it finds `Self::load()` in Rust, since the receiver
   is the type the call sits in; before, they were listed only under the bare name `load`, and the qualifier
   of the call was `self` or `this`.
