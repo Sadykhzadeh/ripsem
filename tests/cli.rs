@@ -2489,6 +2489,26 @@ fn null_ends_each_listed_path_with_a_nul_byte() {
 }
 
 #[test]
+fn symbol_null_is_refused_without_files_with_matches_whatever_else_is_given() {
+    let dir = TempDir::new();
+    dir.write("src/login.rs", "fn login(user: &str) { verify password }");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for other in [None, Some("--json"), Some("--vimgrep"), Some("-q")] {
+        let mut args = vec!["symbol", "login", "-0"];
+        args.extend(other);
+        let out = ripsem(&dir.path, &args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+    let listed = ripsem(&dir.path, &["symbol", "login", "-l", "-0"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(listed.stdout, b"src/login.rs\0");
+}
+
+#[test]
 fn sort_path_is_refused_with_count_by_file_but_not_with_files_with_matches() {
     let dir = TempDir::new();
     dir.write("src/login.rs", "fn login(user: &str) { verify password }");

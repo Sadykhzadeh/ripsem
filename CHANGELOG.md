@@ -476,6 +476,8 @@
 - `callers` no longer aborts with a stack overflow on a C prototype whose name is
   wrapped in thousands of parentheses, such as `int (((f)))(void);` nested 20,000
   deep.
+- `symbol -0` is refused with `--json`, `--vimgrep` or `-q`, as `search -0` is; it was accepted
+  and ignored there, so `ripsem symbol name -0 --json` printed JSON where the flag asked for NUL-ended paths.
 
 ## 0.4.0 (2026-12-14)
 
