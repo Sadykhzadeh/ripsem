@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 92;
+const REVISION: u32 = 93;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (92, expected),
+            (93, expected),
             "{seen}"
         );
     }
@@ -861,6 +861,15 @@ mod cutting {
         assert_eq!(
             declared_labels("a.kt", kt),
             ["fn Application.main", "class C", "val C::v", "fn other"]
+        );
+    }
+
+    #[test]
+    fn a_csharp_method_with_a_signature_for_each_branch_of_an_if_is_declared() {
+        let cs = "public class C {\n#if FAST\n    public int F(ReadOnlySpan<object?> a)\n#else\n    public int F(object?[] a)\n#endif\n    {\n        return G(1);\n    }\n\n    public int H() { return 2; }\n}\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            ["class C", "fn C::F", "fn C::H"]
         );
     }
 

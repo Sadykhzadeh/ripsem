@@ -94,6 +94,14 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         return Some(again);
     }
     if tree.root_node().has_error()
+        && spec.name == "csharp"
+        && let Some(first) = keep_first_conditional_branches(text)
+        && let Some(again) = parser.parse(first.as_bytes(), None)
+        && !again.root_node().has_error()
+    {
+        return Some(again);
+    }
+    if tree.root_node().has_error()
         && spec.name == "kotlin"
         && let Some(closed) = close_one_line_bodies(text)
         && let Some(again) = parser.parse(closed.as_bytes(), None)
@@ -147,6 +155,48 @@ fn rename_import_types(text: &str) -> Option<String> {
     changed.then_some(out)
 }
 
+/// A method written with a signature for each branch of an `#if`, `public int F(Span<int> a)` and
+/// then `public int F(int[] a)` before one body, leaves the whole class an error. `text` with the
+/// `#if`, `#elif`, `#else` and `#endif` lines and everything in an `#elif` or `#else` branch
+/// replaced by spaces, so each `#if` keeps its first branch, which keeps every byte offset, or
+/// `None` when it has no such line.
+fn keep_first_conditional_branches(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut later: Vec<bool> = Vec::new();
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let word = body.trim_start().strip_prefix('#').map(|r| {
+            r.trim_start()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+        });
+        let directive = word
+            .flatten()
+            .filter(|w| matches!(*w, "if" | "elif" | "else" | "endif"));
+        match directive {
+            Some("if") => later.push(false),
+            Some("elif" | "else") => {
+                if let Some(top) = later.last_mut() {
+                    *top = true;
+                }
+            }
+            Some(_) => {
+                later.pop();
+            }
+            None => {}
+        }
+        if directive.is_some() || later.contains(&true) {
+            out.extend(body.chars().map(|c| " ".repeat(c.len_utf8())));
+            out.push_str(&line[body.len()..]);
+            changed |= !body.is_empty();
+        } else {
+            out.push_str(line);
+        }
+    }
+    changed.then_some(out)
+}
+
 /// The grammar loses the class around two nested classes written on a line each, such as
 /// `class B { fun build() = Repo(1) }`, because it wants a separator before the closing brace of a
 /// member it cannot end by a line break. `text` with the space before each such brace written as a
@@ -188,9 +238,11 @@ fn rename_modifier_calls(text: &str) -> Option<String> {
         let accessor = body
             .strip_prefix("get(")
             .is_some_and(|rest| !rest.starts_with(')'))
-            || body
-                .strip_prefix("set(")
-                .is_some_and(|rest| rest.split(')').next().is_some_and(|a| a.contains([',', '"'])));
+            || body.strip_prefix("set(").is_some_and(|rest| {
+                rest.split(')')
+                    .next()
+                    .is_some_and(|a| a.contains([',', '"']))
+            });
         if word.is_some() || accessor {
             let at = line.len() - body.len();
             out.push_str(&line[..at]);
@@ -278,9 +330,7 @@ fn top_level_starts(text: &str) -> Vec<usize> {
         let before = from.checked_sub(1).map(|b| lines[b]);
         // A declaration written on one line, `class A { fun f() = g(1) }`, closes there.
         let after_close = before.is_none_or(|b| {
-            b.trim().is_empty()
-                || b.starts_with(['}', ')', ']'])
-                || b.trim_end().ends_with('}')
+            b.trim().is_empty() || b.starts_with(['}', ')', ']']) || b.trim_end().ends_with('}')
         });
         if after_close && from > *starts.last().unwrap_or(&0) {
             starts.push(from);
