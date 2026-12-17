@@ -451,8 +451,14 @@ pub struct SymbolOpts {
     #[arg(short = 'l', long, conflicts_with_all = ["json", "quiet", "vimgrep"])]
     files_with_matches: bool,
     /// With `-l`, end each path with a NUL byte instead of a line break, for
-    /// `xargs -0`, as `search -0` does. Requires `-l`.
-    #[arg(short = '0', long = "null", requires = "files_with_matches")]
+    /// `xargs -0`, as `search -0` does. Requires `-l`, so it cannot be
+    /// combined with `--json`, `--vimgrep` or `-q` either.
+    #[arg(
+        short = '0',
+        long = "null",
+        requires = "files_with_matches",
+        conflicts_with_all = ["json", "quiet", "vimgrep"]
+    )]
     null: bool,
 }
 
