@@ -238,8 +238,14 @@ impl Scope {
 
     /// The report for a scope no indexed file satisfies.
     pub fn nothing_matches(&self) -> String {
+        self.nothing_matches_under(&self.prefixes)
+    }
+
+    /// [`Self::nothing_matches`] for a scope whose directories are held apart
+    /// from it, as `callers` does with its paths.
+    pub fn nothing_matches_under(&self, prefixes: &[String]) -> String {
         match (
-            &self.prefixes[..],
+            prefixes,
             &self.langs,
             &self.not_langs,
             &self.globs,
@@ -250,8 +256,8 @@ impl Scope {
             }
             _ => {
                 let mut parts = Vec::new();
-                if !self.prefixes.is_empty() {
-                    parts.push(format!("path {}", quoted(&self.prefixes)));
+                if !prefixes.is_empty() {
+                    parts.push(format!("path {}", quoted(prefixes)));
                 }
                 if let Some((_, langs)) = &self.langs {
                     parts.push(format!("lang {}", langs.join(",")));

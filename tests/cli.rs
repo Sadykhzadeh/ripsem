@@ -4295,6 +4295,31 @@ fn a_first_symbol_lookup_in_a_repository_builds_its_index() {
     );
 }
 
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_with_a_path_and_a_filter_that_leave_nothing_name_both() {
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn refresh() {}\nfn run() { refresh(); }\n");
+    dir.write("lib/auth.py", "def refresh(): pass\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["callers", "refresh", "src", "--lang", "py"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("no indexed file matches path 'src' and lang py"),
+        "{}",
+        stderr(&out)
+    );
+    let gone = ripsem(&dir.path, &["callers", "refresh", "nowhere"]);
+    assert!(
+        stderr(&gone).contains("nothing is indexed under 'nowhere'"),
+        "{}",
+        stderr(&gone)
+    );
+}
+
 #[test]
 fn a_first_symbol_lookup_outside_a_repository_names_the_index_command() {
     let dir = TempDir::new();

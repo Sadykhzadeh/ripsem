@@ -482,6 +482,9 @@
   sort changed nothing.
 - `ripsem similar src/a.rs:1:2:3` says a place is `PATH:LINE:COLUMN` at most, with nothing after the column;
   it only said `src/a.rs:1` is not in the index.
+- `callers` (and the `find_callers` tool) with a path and a `--lang`, `--glob` or `--since` filter that leave no
+  file says `no indexed file matches path 'src' and lang py`, as `search` does; it said `nothing is indexed
+  under 'src'` although `src` is indexed.
 
 ## 0.4.0 (2026-12-14)
 

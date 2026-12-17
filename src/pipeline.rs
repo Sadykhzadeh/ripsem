@@ -1503,10 +1503,11 @@ impl Searcher {
             .filter(|path| scope.is_none_or(|s| s.admits(path)))
             .filter(|path| prefixes.is_empty() || prefixes.iter().any(|p| path_in_scope(path, p)))
             .collect();
-        if files.is_empty()
-            && let Some(first) = prefixes.first()
-        {
-            anyhow::bail!(Scope::under(first).nothing_matches());
+        if files.is_empty() && !prefixes.is_empty() {
+            anyhow::bail!(match scope {
+                Some(scope) => scope.nothing_matches_under(prefixes),
+                None => Scope::under(&prefixes[0]).nothing_matches(),
+            });
         }
         let names: Vec<&str> = files.into_iter().collect();
         let found = crate::callers::find(&self.root, &names, query);
