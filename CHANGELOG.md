@@ -24,6 +24,9 @@
 - Reading the calls of a Kotlin file with thousands of nested parentheses takes time in proportion to their depth, where it grew with its square (38 seconds for 20,000 levels in a debug build, a fraction of a second now).
 
 - `callers` no longer overflows the stack, and so no longer crashes the indexer, on a receiver that ends in thousands of Rust `?`, TypeScript `!` or Kotlin `!!` marks; it is read as the receiver it follows, as before.
+- The server instructions, and the note `ripsem install` writes for a new project, now name `find_callers` and
+  `find_callees` for the questions of who calls a function and what it calls; a note already written is left as it is.
+
 - `callers Index::load` now also finds `self.load()` inside a Python class and `this.load()` inside a class in
   JavaScript, TypeScript, Java, C#, Kotlin and Scala, as it finds `Self::load()` in Rust, since the receiver
   is the type the call sits in; before, they were listed only under the bare name `load`, and the qualifier

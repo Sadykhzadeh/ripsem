@@ -38,7 +38,9 @@ pub(crate) const INSTRUCTIONS: &str =
 implemented, call the `search` tool of the `ripsem` MCP server first, with an
 identifier, an error message or a plain description of the behaviour. Each hit
 names a file and a line range; read those lines rather than the whole file. Use
-grep when every occurrence of a string is needed.";
+grep when every occurrence of a string is needed. To see who calls a function, or
+what a function calls, use the `find_callers` and `find_callees` tools rather than
+grepping for its name.";
 
 /// A directory with a `.ripsem` data directory has opted in, through `ripsem
 /// init`, `index` or `install`, and its index is kept current while the server
@@ -2100,6 +2102,7 @@ mod tests {
         let resp = handle(&cfg, None, &req("initialize", json!({}))).unwrap();
         let text = resp["result"]["instructions"].as_str().unwrap();
         assert!(text.contains("call the `search` tool"), "got: {text}");
+        assert!(text.contains("`find_callers` and `find_callees`"), "got: {text}");
         assert!(!text.contains('\n'), "got: {text}");
     }
 
