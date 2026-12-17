@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 93;
+const REVISION: u32 = 94;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (93, expected),
+            (94, expected),
             "{seen}"
         );
     }
@@ -870,6 +870,15 @@ mod cutting {
         assert_eq!(
             declared_labels("a.cs", cs),
             ["class C", "fn C::F", "fn C::H"]
+        );
+    }
+
+    #[test]
+    fn a_cpp_namespace_opened_by_a_macro_on_a_line_of_its_own_is_declared() {
+        let cpp = "#include <atomic>\n\nFOO_NAMESPACE_BEGIN\nnamespace details {\nstruct M {\n    void lock() const {}\n};\n}  // namespace details\nFOO_NAMESPACE_END\n";
+        assert_eq!(
+            declared_labels("a.h", cpp),
+            ["mod details", "struct details::M", "fn details::M::lock"]
         );
     }
 

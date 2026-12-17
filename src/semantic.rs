@@ -84,6 +84,13 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         {
             return Some(again);
         }
+        let bare = blank_bare_macros(&blanked);
+        if bare != blanked
+            && let Some(again) = parser.parse(bare.as_bytes(), None)
+            && !again.root_node().has_error()
+        {
+            return Some(again);
+        }
     }
     if tree.root_node().has_error()
         && spec.name == "kotlin"
@@ -254,6 +261,29 @@ fn rename_modifier_calls(text: &str) -> Option<String> {
         }
     }
     changed.then_some(out)
+}
+
+/// `text` with each line that holds nothing but an upper-case name, such as `SPDLOG_NAMESPACE_BEGIN`
+/// or `FMT_END_NAMESPACE`, replaced by spaces: a macro that opens or closes a namespace is written
+/// with no semicolon, and the grammar reads the next declaration as part of it.
+fn blank_bare_macros(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let name = body.trim();
+        let macro_name = name.len() > 2
+            && name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if macro_name {
+            out.extend(body.chars().map(|_| ' '));
+            out.push_str(&line[body.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// `text` with those preprocessor lines replaced by spaces, byte for byte.
