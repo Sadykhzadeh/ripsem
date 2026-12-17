@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 94;
+const REVISION: u32 = 95;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (94, expected),
+            (95, expected),
             "{seen}"
         );
     }
@@ -879,6 +879,35 @@ mod cutting {
         assert_eq!(
             declared_labels("a.h", cpp),
             ["mod details", "struct details::M", "fn details::M::lock"]
+        );
+    }
+
+    #[test]
+    fn a_last_enum_member_alone_on_a_line_is_not_taken_for_a_macro() {
+        let cpp = "FOO_NAMESPACE_BEGIN\nnamespace d {\nenum E {\n    A,\n\n    B_LAST\n};\n}\nFOO_NAMESPACE_END\n";
+        assert_eq!(
+            declared_labels("a.hpp", cpp),
+            ["mod d", "enum d::E", "enum d::E::A", "enum d::E::B_LAST"]
+        );
+    }
+
+    #[test]
+    fn a_cpp_header_with_export_and_attribute_macros_is_declared() {
+        let spdlog = "#include <mutex>\nFOO_NAMESPACE_BEGIN\nnamespace details {\nclass FOO_API tracer {\npublic:\n    tracer() = default;\n    tracer(tracer &&o) FOO_NOEXCEPT;\n    void run() const FOO_NOEXCEPT { go(1); }\n};\n}\nFOO_NAMESPACE_END\n";
+        assert_eq!(
+            declared_labels("a.hpp", spdlog),
+            [
+                "mod details",
+                "class details::tracer",
+                "fn details::tracer::tracer",
+                "fn details::tracer::tracer",
+                "fn details::tracer::run"
+            ]
+        );
+        let libcxx = "_LIB_BEGIN_NAMESPACE\n\ntemplate <class T>\nstruct _LIB_VIS add_const {\n  typedef _LIB_NODEBUG const T type;\n};\n\ntemplate <class I, class F>\n_LIB_HIDE_FROM_ABI _LIB_CONSTEXPR F\nfor_each(I a, I b, F f) {\n  return step(f);\n}\n\n_LIB_END_NAMESPACE\n";
+        assert_eq!(
+            declared_labels("b.hpp", libcxx),
+            ["struct add_const", "type add_const::type", "fn for_each"]
         );
     }
 

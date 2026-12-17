@@ -91,6 +91,13 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         {
             return Some(again);
         }
+        let words = blank_word_macros(&bare);
+        if words != bare
+            && let Some(again) = parser.parse(words.as_bytes(), None)
+            && !again.root_node().has_error()
+        {
+            return Some(again);
+        }
     }
     if tree.root_node().has_error()
         && spec.name == "kotlin"
@@ -268,20 +275,111 @@ fn rename_modifier_calls(text: &str) -> Option<String> {
 /// with no semicolon, and the grammar reads the next declaration as part of it.
 fn blank_bare_macros(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut last = "";
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let name = body.trim();
         let macro_name = name.len() > 2
-            && name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+            && name.chars().any(|c| c.is_ascii_uppercase())
             && name
                 .chars()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        // After a comma the name is the last member of an enum, not a macro.
+        let macro_name = macro_name && !last.ends_with(',');
+        if !name.is_empty() {
+            last = name;
+        }
         if macro_name {
             out.extend(body.chars().map(|_| ' '));
             out.push_str(&line[body.len()..]);
         } else {
             out.push_str(line);
         }
+    }
+    out
+}
+
+/// Whether `word` reads as a macro: upper case with an underscore, such as `SPDLOG_API` or
+/// `_LIBCPP_HIDE_FROM_ABI`.
+fn is_macro_word(word: &str) -> bool {
+    word.len() >= 3
+        && word.contains('_')
+        && word.chars().any(|c| c.is_ascii_uppercase())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// `text` with the macro words that sit where a declaration has no word, replaced by spaces: one
+/// between `class` or `struct` and the name (`class SPDLOG_API backtracer {`), one after the
+/// parameters (`backtracer(backtracer &&o) SPDLOG_NOEXCEPT;`), and those in front of a declaration
+/// at the start of a line (`_LIBCPP_HIDE_FROM_ABI int f()`). Preprocessor lines are left alone.
+fn blank_word_macros(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('#') || !line.is_ascii() {
+            out.push_str(line);
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' {
+                let from = at;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                words.push((from, at));
+            } else {
+                at += 1;
+            }
+        }
+        let mut blank = vec![false; words.len()];
+        for (i, &(from, to)) in words.iter().enumerate() {
+            if !is_macro_word(&line[from..to]) {
+                continue;
+            }
+            let before = line[..from].trim_end();
+            let after = line[to..].trim_start();
+            let after_word = words.get(i + 1).filter(|w| line[to..w.0].trim().is_empty());
+            let leading = before.is_empty()
+                || (i > 0 && blank[i - 1] && line[words[i - 1].1..from].trim().is_empty());
+            let after_keyword = i > 0
+                && matches!(
+                    &line[words[i - 1].0..words[i - 1].1],
+                    "class" | "struct" | "union"
+                )
+                && line[words[i - 1].1..from].trim().is_empty();
+            let named = after_word.is_some_and(|&(_, name_end)| {
+                let rest = line[name_end..].trim_start();
+                rest.is_empty() || rest.starts_with(['{', ':', '<']) || rest.starts_with("final")
+            });
+            let ends_params = before.ends_with(')')
+                || (before.ends_with("const")
+                    && before[..before.len() - 5].trim_end().ends_with(')'));
+            let closes = after.is_empty() || after.starts_with([';', '{', ':', '=']);
+            let after_specifier = i > 0
+                && matches!(
+                    &line[words[i - 1].0..words[i - 1].1],
+                    "typedef" | "static" | "inline" | "extern" | "virtual" | "friend"
+                )
+                && line[words[i - 1].1..from].trim().is_empty();
+            if (after_keyword && named)
+                || (ends_params && closes)
+                || ((leading || after_specifier) && after_word.is_some())
+            {
+                blank[i] = true;
+            }
+        }
+        let mut bytes = bytes.to_vec();
+        for (i, &(from, to)) in words.iter().enumerate() {
+            if blank[i] {
+                bytes[from..to].fill(b' ');
+            }
+        }
+        out.push_str(&String::from_utf8(bytes).unwrap_or_default());
     }
     out
 }
