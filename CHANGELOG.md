@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A file the grammar reads as an error is cut into the parts it is read in again also after a declaration written on one line, so a Kotlin file of lines such as `class A { fun f() = g(1) }` and `class B { fun h() = i(2) }`, which gave `outline` and `callers` one function and no class, now lists both classes and their methods. The chunking revision moves from 89 to 90, so an index built before this change reads such files again.
 - A C# call written through the `global::` alias, such as `global::System.Console.WriteLine(x)` or `new global::Ns.Box().Open()`, keeps its namespace as `System::Console::WriteLine` and `Ns::Box::Open`, so `callers Console::WriteLine` finds it; the alias used to drop the whole qualifier of a call and was kept as a part of the name of a `new`.
 - A TypeScript file that the grammar reads as an error because of `import("x").T` types in a nested object type, such as `{ a: { b: { c: (import("s").L & import("t").C)[] }; d: string } }` as the return type of a declaration file's function, is read again with those types written as plain names, so its declarations are listed in `outline`, `symbol` and `callers` instead of none; on 20,000 `.ts` and `.d.ts` files of installed packages 227 fewer files were read as errors and no file lost a declaration (`grammy`'s `core/api.d.ts` went from 24 declarations to 401). The chunking revision moves from 88 to 89, so an index built before this change reads such files again.
 

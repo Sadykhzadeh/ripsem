@@ -241,8 +241,12 @@ fn top_level_starts(text: &str) -> Vec<usize> {
         }
         let from = open_lead.take().unwrap_or(at);
         let before = from.checked_sub(1).map(|b| lines[b]);
-        let after_close =
-            before.is_none_or(|b| b.trim().is_empty() || b.starts_with(['}', ')', ']']));
+        // A declaration written on one line, `class A { fun f() = g(1) }`, closes there.
+        let after_close = before.is_none_or(|b| {
+            b.trim().is_empty()
+                || b.starts_with(['}', ')', ']'])
+                || b.trim_end().ends_with('}')
+        });
         if after_close && from > *starts.last().unwrap_or(&0) {
             starts.push(from);
         }
