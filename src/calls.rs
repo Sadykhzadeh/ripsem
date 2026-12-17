@@ -387,6 +387,14 @@ fn call_of<'t>(
         // parenthesis, and `make<Int>(2)` in some places as a name and type arguments before
         // one: both are calls of the word.
         ("kotlin", "parenthesized_expression") => {
+            // The word ends where the parenthesis starts; most parentheses follow no word, and
+            // asking them for a sibling walks the tree from its root.
+            let at = node.start_byte();
+            let after_word = at > 0
+                && matches!(text.as_bytes()[at - 1], b'>' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | 0x80..=0xff);
+            if !after_word {
+                return None;
+            }
             let before = node.prev_sibling().filter(|p| {
                 p.kind() == "ERROR"
                     && p.end_byte() == node.start_byte()
@@ -2575,6 +2583,23 @@ mod tests {
         chain("<?php\n$r = $", "->", ";", "a.php");
         chain("val r = ", ".", "", "a.kt");
         chain("object C { val r = ", ".", " }", "a.scala");
+    }
+
+    /// Nested parentheses in Kotlin are read in time linear in their depth: asking a node for
+    /// its previous sibling walks from the root, so asking it for each of them made the work grow
+    /// with the square of the depth.
+    #[test]
+    fn deeply_nested_kotlin_parentheses_are_read_in_linear_time() {
+        let depth = 20_000;
+        let src = format!(
+            "fun f() {{ val x = {}1{} }}\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
+        let started = std::time::Instant::now();
+        assert!(sites("a.kt", &src).is_empty());
+        let took = started.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
     }
 
     /// A call is no path to narrow a later call by: `$a->b()->c()` names no
