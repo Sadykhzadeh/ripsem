@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 97;
+const REVISION: u32 = 98;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (97, expected),
+            (98, expected),
             "{seen}"
         );
     }
@@ -931,6 +931,24 @@ mod cutting {
                 "class N::C",
                 "type N::C::Pick",
                 "fn N::C::F"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cpp_function_with_a_macro_that_takes_arguments_after_its_parameters_is_declared() {
+        let cpp = "class Foo {\n public:\n  int b() const noexcept(COND) { return c(); }\n  int e() LOCKS_EXCLUDED(mu_) { return h(); }\n  void i() GUARDED_BY(mu_);\n  void a() ATTR_NOINLINE;\n  int z() { return 1; }\n};\nvoid Foo::j() NO_THREAD_SAFETY { k(); }\nint f() {\n  MY_TRY {\n    return g();\n  }\n  return 0;\n}\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "class Foo",
+                "fn Foo::b",
+                "fn Foo::e",
+                "fn Foo::i",
+                "fn Foo::a",
+                "fn Foo::z",
+                "fn Foo::j",
+                "fn f"
             ]
         );
     }

@@ -383,6 +383,7 @@ fn blank_word_macros(text: &str) -> String {
             }
         }
         let mut blank = vec![false; words.len()];
+        let mut extra: Vec<(usize, usize)> = Vec::new();
         for (i, &(from, to)) in words.iter().enumerate() {
             if !is_macro_word(&line[from..to]) {
                 continue;
@@ -412,9 +413,27 @@ fn blank_word_macros(text: &str) -> String {
                     "typedef" | "static" | "inline" | "extern" | "virtual" | "friend"
                 )
                 && line[words[i - 1].1..from].trim().is_empty();
+            if ends_params && after.starts_with('(') {
+                let open = line.len() - after.len();
+                let mut depth = 0usize;
+                let close = line[open..].bytes().position(|b| {
+                    depth += usize::from(b == b'(');
+                    depth -= usize::from(b == b')');
+                    depth == 0
+                });
+                if let Some(close) = close.map(|c| open + c + 1)
+                    && {
+                        let rest = line[close..].trim_start();
+                        rest.is_empty() || rest.starts_with([';', '{', ':', '='])
+                    }
+                {
+                    extra.push((from, close));
+                }
+            }
             if (after_keyword && named)
                 || (ends_params && closes)
                 || ((leading || after_specifier) && after_word.is_some())
+                || (leading && after.starts_with('{'))
             {
                 blank[i] = true;
             }
@@ -424,6 +443,9 @@ fn blank_word_macros(text: &str) -> String {
             if blank[i] {
                 bytes[from..to].fill(b' ');
             }
+        }
+        for (from, to) in extra {
+            bytes[from..to].fill(b' ');
         }
         out.push_str(&String::from_utf8(bytes).unwrap_or_default());
     }
