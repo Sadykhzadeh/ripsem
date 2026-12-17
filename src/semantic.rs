@@ -94,6 +94,14 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         return Some(again);
     }
     if tree.root_node().has_error()
+        && spec.name == "kotlin"
+        && let Some(closed) = close_one_line_bodies(text)
+        && let Some(again) = parser.parse(closed.as_bytes(), None)
+        && !again.root_node().has_error()
+    {
+        return Some(again);
+    }
+    if tree.root_node().has_error()
         && matches!(spec.name, "typescript" | "tsx")
         && let Some(renamed) = rename_import_types(text)
         && let Some(again) = parser.parse(renamed.as_bytes(), None)
@@ -136,6 +144,26 @@ fn rename_import_types(text: &str) -> Option<String> {
         }
     }
     out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// The grammar loses the class around two nested classes written on a line each, such as
+/// `class B { fun build() = Repo(1) }`, because it wants a separator before the closing brace of a
+/// member it cannot end by a line break. `text` with the space before each such brace written as a
+/// `;`, which keeps every byte offset, or `None` when no line has one.
+fn close_one_line_bodies(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let mut bytes = line.as_bytes().to_vec();
+        for at in line.match_indices(" }").map(|(at, _)| at) {
+            if !line[..at].trim().is_empty() {
+                bytes[at] = b';';
+                changed = true;
+            }
+        }
+        out.push_str(&String::from_utf8(bytes).ok()?);
+    }
     changed.then_some(out)
 }
 
