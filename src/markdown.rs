@@ -289,6 +289,7 @@ fn plain(text: &str) -> String {
         at.and_then(|i| chars.get(i))
             .is_some_and(|c| c.is_alphanumeric())
     };
+    let ends = Ends::of(&chars);
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
@@ -299,8 +300,8 @@ fn plain(text: &str) -> String {
                     out.push('_');
                 }
             }
-            '!' if chars.get(i + 1) == Some(&'[') && link_end(&chars, i + 1).is_some() => {}
-            '[' => match link_end(&chars, i) {
+            '!' if chars.get(i + 1) == Some(&'[') && ends.link(&chars, i + 1).is_some() => {}
+            '[' => match ends.link(&chars, i) {
                 Some((close, after)) => {
                     out.push_str(&plain(&chars[i + 1..close].iter().collect::<String>()));
                     i = after;
@@ -315,17 +316,41 @@ fn plain(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// For a `[` at `open` that starts `[text](target)` or `[text][label]`: where
-/// the text ends and where the whole link does.
-fn link_end(chars: &[char], open: usize) -> Option<(usize, usize)> {
-    let close = open + chars[open..].iter().position(|&c| c == ']')?;
-    let closer = match chars.get(close + 1)? {
-        '(' => ')',
-        '[' => ']',
-        _ => return None,
-    };
-    let last = close + 1 + chars[close + 1..].iter().position(|&c| c == closer)?;
-    Some((close, last + 1))
+/// Where the next `]` and the next `)` are from each position of a line, so a `[` finds its link
+/// without scanning the line again.
+struct Ends {
+    bracket: Vec<usize>,
+    paren: Vec<usize>,
+}
+
+impl Ends {
+    fn of(chars: &[char]) -> Self {
+        let none = chars.len();
+        let mut bracket = vec![none; chars.len() + 1];
+        let mut paren = vec![none; chars.len() + 1];
+        for at in (0..chars.len()).rev() {
+            bracket[at] = if chars[at] == ']' {
+                at
+            } else {
+                bracket[at + 1]
+            };
+            paren[at] = if chars[at] == ')' { at } else { paren[at + 1] };
+        }
+        Self { bracket, paren }
+    }
+
+    /// For a `[` at `open` that starts `[text](target)` or `[text][label]`: where
+    /// the text ends and where the whole link does.
+    fn link(&self, chars: &[char], open: usize) -> Option<(usize, usize)> {
+        let close = self.bracket[open];
+        let next = match chars.get(close + 1)? {
+            '(' => &self.paren,
+            '[' => &self.bracket,
+            _ => return None,
+        };
+        let last = next[close + 1];
+        (last < chars.len()).then_some((close, last + 1))
+    }
 }
 
 /// Sections shorter than [`TINY`] non-blank lines join the one after them, so a
@@ -407,6 +432,22 @@ fn split(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A heading made of thousands of `[`, `![` or unfinished links is read in time linear in
+    /// its length: each `[` used to look ahead for its `]` and `)` on its own.
+    #[test]
+    fn a_heading_of_thousands_of_brackets_is_read_in_linear_time() {
+        for unit in ["[", "![", "[a](b", "![a][b"] {
+            let started = std::time::Instant::now();
+            let name = atx_name(&format!("# {}", unit.repeat(60_000)));
+            assert!(!name.is_empty());
+            assert!(
+                started.elapsed().as_secs() < 3,
+                "{unit}: {:?}",
+                started.elapsed()
+            );
+        }
+    }
 
     #[test]
     fn headings_outline_each_section_over_its_lines_and_its_level() {
