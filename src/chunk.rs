@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 95;
+const REVISION: u32 = 96;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (95, expected),
+            (96, expected),
             "{seen}"
         );
     }
@@ -908,6 +908,15 @@ mod cutting {
         assert_eq!(
             declared_labels("b.hpp", libcxx),
             ["struct add_const", "type add_const::type", "fn for_each"]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_nested_class_with_its_constructor_on_the_next_line_is_declared() {
+        let kt = "abstract class R {\n  public class Options\n  private constructor(\n    internal val s: String,\n  ) {\n    fun a() = b(1)\n  }\n\n  fun z() = 1\n}\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["class R", "class R::Options", "fn R::Options::a", "fn R::z"]
         );
     }
 

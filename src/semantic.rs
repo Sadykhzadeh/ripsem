@@ -117,6 +117,14 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
     }
     if tree.root_node().has_error()
         && spec.name == "kotlin"
+        && let Some(joined) = join_constructor_lines(text)
+        && let Some(again) = parser.parse(joined.as_bytes(), None)
+        && !again.root_node().has_error()
+    {
+        return Some(again);
+    }
+    if tree.root_node().has_error()
+        && spec.name == "kotlin"
         && let Some(closed) = close_one_line_bodies(text)
         && let Some(again) = parser.parse(closed.as_bytes(), None)
         && !again.root_node().has_error()
@@ -209,6 +217,44 @@ fn keep_first_conditional_branches(text: &str) -> Option<String> {
         }
     }
     changed.then_some(out)
+}
+
+/// A Kotlin class whose primary constructor starts on the line after its name, as
+/// `public class Options` then `  private constructor(`, is an error inside another class. `text`
+/// with that line joined to the class line, by a space for the line break and a line break for the
+/// first indent of the line after it so the rows stay as they were, which keeps every byte offset,
+/// or `None` when no line starts like that.
+fn join_constructor_lines(text: &str) -> Option<String> {
+    let mut bytes = text.as_bytes().to_vec();
+    let mut changed = false;
+    let mut start = 0;
+    let mut breaks: Vec<(usize, usize)> = Vec::new();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    for (at, line) in lines.iter().enumerate() {
+        let body = line.trim();
+        let opens = body.ends_with("constructor(")
+            && body.split_whitespace().rev().skip(1).all(|w| {
+                w.starts_with('@') || matches!(w, "public" | "private" | "protected" | "internal")
+            });
+        let prev = at.checked_sub(1).map(|p| lines[p].trim_end());
+        if opens
+            && prev.is_some_and(|p| p.contains("class ") && !p.ends_with(['{', '}', ';']))
+            && lines
+                .get(at + 1)
+                .is_some_and(|next| next.starts_with([' ', '\t']))
+        {
+            let prev_start = start - lines[at - 1].len();
+            breaks.push((prev_start + prev.map_or(0, str::len), start + line.len()));
+        }
+        start += line.len();
+    }
+    for (join, next) in breaks {
+        let newline = text[join..].find('\n').map(|n| join + n)?;
+        bytes[newline] = b' ';
+        bytes[next] = b'\n';
+        changed = true;
+    }
+    changed.then(|| String::from_utf8(bytes).ok()).flatten()
 }
 
 /// The grammar loses the class around two nested classes written on a line each, such as
