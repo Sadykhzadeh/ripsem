@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 91;
+const REVISION: u32 = 92;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (91, expected),
+            (92, expected),
             "{seen}"
         );
     }
@@ -852,6 +852,15 @@ mod cutting {
                 "fn Repo::Builder::build",
                 "fn Repo::a"
             ]
+        );
+    }
+
+    #[test]
+    fn kotlin_get_and_set_calls_with_arguments_leave_the_function_declared() {
+        let kt = "fun Application.main() {\n    routing {\n        val s = all()\n        get(\"/all\") {\n            call.respondText(all())\n        }\n        get(\"/one\") {\n            call.respondText(one())\n        }\n        set(\"k\", 1)\n    }\n}\n\nclass C {\n    val v: Int\n        get() = 1\n}\n\nfun other() = 1\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["fn Application.main", "class C", "val C::v", "fn other"]
         );
     }
 

@@ -184,7 +184,14 @@ fn rename_modifier_calls(text: &str) -> Option<String> {
             body.strip_prefix(**w)
                 .is_some_and(|rest| rest.starts_with('('))
         });
-        if word.is_some() {
+        // After a property, `get("/path") { ... }` reads as its getter; a getter has no arguments.
+        let accessor = body
+            .strip_prefix("get(")
+            .is_some_and(|rest| !rest.starts_with(')'))
+            || body
+                .strip_prefix("set(")
+                .is_some_and(|rest| rest.split(')').next().is_some_and(|a| a.contains([',', '"'])));
+        if word.is_some() || accessor {
             let at = line.len() - body.len();
             out.push_str(&line[..at]);
             out.push('X');
