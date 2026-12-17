@@ -158,12 +158,16 @@ fn rename_import_types(text: &str) -> Option<String> {
         let (head, tail) = rest.split_at(at);
         out.push_str(head);
         let named = !head.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
-        let call = tail.find(')').filter(|&c| {
-            let name = &tail[7..c];
-            name.starts_with(['"', '\''])
-                && !name.contains(['\n', '('])
-                && tail[c + 1..].starts_with('.')
-        });
+        // The name holds no line break or parenthesis, so the first of those after `import(`
+        // has to be the `)`; looking further on would read the rest of the file for each one.
+        let call = tail[7..]
+            .find([')', '(', '\n'])
+            .map(|c| c + 7)
+            .filter(|&c| {
+                tail[c..].starts_with(')')
+                    && tail[7..c].starts_with(['"', '\''])
+                    && tail[c + 1..].starts_with('.')
+            });
         match call.filter(|_| named) {
             Some(c) => {
                 out.push('I');
@@ -1432,6 +1436,20 @@ fn as_prose(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Thousands of `import(` with no `)` after them are read in time linear in the text: each
+    /// one used to look for a `)` to the end of the file.
+    #[test]
+    fn unfinished_import_calls_are_renamed_in_linear_time() {
+        let started = std::time::Instant::now();
+        assert_eq!(rename_import_types(&"import(".repeat(400_000)), None);
+        assert_eq!(rename_import_types(&"import(\n".repeat(400_000)), None);
+        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+        assert_eq!(
+            rename_import_types("a: import(\"x\").T; import(f(1)).g; b: import('y').U").as_deref(),
+            Some("a: I__________.T; import(f(1)).g; b: I__________.U")
+        );
+    }
     use std::path::Path;
 
     fn chunk_source(file: &str, src: &str, max: usize) -> Vec<Chunk> {
