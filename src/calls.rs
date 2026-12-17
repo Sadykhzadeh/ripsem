@@ -841,31 +841,31 @@ fn unwrap(node: Node) -> Node {
         "dependent_name",
         "template_type",
     ];
-    // `a!.b()` in TypeScript, `a?.b()` after a Rust `?` and `a!!.b()` in Kotlin read the
-    // value they follow, as parentheses do.
-    let asserts = match node.kind() {
-        "non_null_expression" | "try_expression" => true,
-        "unary_expression" => node
-            .child(node.child_count().saturating_sub(1))
-            .is_some_and(|c| c.kind() == "!!"),
-        _ => false,
-    };
-    if asserts {
-        return match node.named_child(0) {
-            Some(inner) => unwrap(inner),
-            None => node,
+    // A loop and not a recursion: thousands of assertions in a row would overflow the stack.
+    let mut node = node;
+    loop {
+        // `a!.b()` in TypeScript, `a?.b()` after a Rust `?` and `a!!.b()` in Kotlin read the
+        // value they follow, as parentheses do.
+        let asserts = match node.kind() {
+            "non_null_expression" | "try_expression" => true,
+            "unary_expression" => node
+                .child(node.child_count().saturating_sub(1))
+                .is_some_and(|c| c.kind() == "!!"),
+            _ => false,
         };
-    }
-    if !WRAPPERS.contains(&node.kind()) {
-        return node;
-    }
-    let inner = node
-        .child_by_field_name("function")
-        .or_else(|| node.child_by_field_name("name"))
-        .or_else(|| node.named_child(0));
-    match inner {
-        Some(inner) => unwrap(inner),
-        None => node,
+        let inner = if asserts {
+            node.named_child(0)
+        } else if WRAPPERS.contains(&node.kind()) {
+            node.child_by_field_name("function")
+                .or_else(|| node.child_by_field_name("name"))
+                .or_else(|| node.named_child(0))
+        } else {
+            None
+        };
+        match inner {
+            Some(inner) => node = inner,
+            None => return node,
+        }
     }
 }
 
@@ -1004,6 +1004,24 @@ mod tests {
             sites("chain.rs", &src),
             [format!("b {}:2 in fn f", links + 3)]
         );
+    }
+
+    /// A receiver that ends in thousands of `?`, `!` or `!!` used to overflow the stack
+    /// while the assertions were peeled off it.
+    #[test]
+    fn a_receiver_with_thousands_of_assertions_does_not_overflow() {
+        let depth = 20_000;
+        for (file, head, mark, tail, line) in [
+            ("a.rs", "fn f() {\n", "?", ".b();\n}\n", 2),
+            ("a.ts", "function f() {\n", "!", ".b();\n}\n", 2),
+            ("a.kt", "fun f() {\n", "!!", ".b()\n}\n", 2),
+        ] {
+            let src = format!("{head}a{}{tail}", mark.repeat(depth));
+            let found = sites(file, &src);
+            assert_eq!(found.len(), 1, "{file}: {found:?}");
+            assert!(found[0].starts_with("a::b "), "{file}: {}", found[0]);
+            assert!(found[0].contains(&format!(" {line}:")), "{file}");
+        }
     }
 
     /// A prototype whose name is wrapped in thousands of parentheses used to
