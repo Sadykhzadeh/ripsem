@@ -460,6 +460,16 @@ name the index does not declare says so, a declaration with no call says where
 it is, and `-q` exits 1 for both. The lines of the declaration come from the
 index, which is brought up to date first.
 
+`--depth N` (1 to 8, default 1) goes further down: after each call that leads to
+one declaration, the calls inside that declaration are listed too, indented two
+spaces for each level, and the JSON of each call carries its `depth`. A
+declaration is opened the first time a call leads to it, so a function that
+calls itself, or two that call each other, end where the tree returns to one it
+has shown, and a tree stops at 10000 calls. `-k` and `--offset` page the whole
+tree in the order it is printed, and `-l` lists every file it reaches. The
+lines of the declarations below the first come from the index as it stood
+when the command started.
+
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
 of `search`. Its results come back as structured `calls`.
@@ -472,7 +482,7 @@ looked for in. It returns the declaration it read and its calls as text and as
 `declaration` it leads to, and `next_offset` for the next page. A name declared
 more than once is a tool error that lists the places. Use it to see what a
 function depends on before reading its body, and `find_callers` for the other
-direction.
+direction. Its `depth` argument, 1 to 8, is the command's `--depth`: the calls of each level come in the same list, each with its `depth`.
 
 ## Exit codes
 
@@ -585,6 +595,7 @@ of paths. The first six fields are those of `callers`:
 | `qualifier` | array of strings | The receiver or path the call was written with, outermost first; empty for a bare call. |
 | `snippet` | string | The line of the call, trimmed. |
 | `candidates` | number | How many declarations in the index answer the call: 0 when it is external, 1 when `declaration` is set. |
+| `depth` | number | 1 for a call inside the declaration asked about; with `--depth`, 2 for a call inside a declaration that one leads to, and so on. |
 | `declaration` | object or null | The one declaration the call leads to; `null` when there is none or more than one. |
 | `declaration.path` | string | The file of that declaration. |
 | `declaration.kind` | string | Its kind, such as `fn`. |

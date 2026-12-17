@@ -4630,6 +4630,90 @@ fn callees_says_how_many_declarations_answer_a_call_and_prefers_the_file_it_is_i
 
 #[test]
 #[cfg(feature = "treesitter")]
+fn callees_depth_lists_the_calls_inside_what_each_call_leads_to_once() {
+    let dir = repository_with_callees();
+    let out = ripsem(&dir.path, &["callees", "Store::load", "--depth", "2"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    let heads: Vec<&str> = text.lines().filter(|l| l.contains("  ->  ")).collect();
+    assert_eq!(
+        heads,
+        [
+            "src/store.rs:5:29  std::fs::read_to_string  ->  external",
+            "src/store.rs:5:50  unwrap_or_default  ->  external",
+            "src/store.rs:6:22  parse  ->  src/store.rs:16  fn parse",
+            "  src/store.rs:17:10  text::trim  ->  external",
+            "  src/store.rs:17:17  to_string  ->  external",
+            "src/store.rs:7:15  Store::validate  ->  src/store.rs:11  fn Store::validate",
+            "  src/store.rs:12:9  check  ->  src/store.rs:24  fn check",
+            "src/store.rs:8:9  helper  ->  src/store.rs:20  fn helper",
+        ],
+        "{text}"
+    );
+    let one = stdout(&ripsem(
+        &dir.path,
+        &["callees", "Store::load", "--depth", "1"],
+    ));
+    assert_eq!(one.matches("  ->  ").count(), 5, "{one}");
+
+    let json: serde_json::Value = serde_json::from_str(&stdout(&ripsem(
+        &dir.path,
+        &["callees", "Store::load", "--depth", "3", "--json"],
+    )))
+    .unwrap();
+    let depths: Vec<u64> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["depth"].as_u64().unwrap())
+        .collect();
+    assert_eq!(depths, [1, 1, 1, 2, 2, 1, 2, 1]);
+
+    let page = stdout(&ripsem(
+        &dir.path,
+        &[
+            "callees",
+            "Store::load",
+            "--depth",
+            "2",
+            "-k",
+            "2",
+            "--offset",
+            "3",
+            "--vimgrep",
+        ],
+    ));
+    assert_eq!(page.lines().count(), 2, "{page}");
+
+    for bad in ["0", "9", "x"] {
+        let refused = ripsem(&dir.path, &["callees", "go", "--depth", bad]);
+        assert_eq!(refused.status.code(), Some(2), "{bad}");
+    }
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_depth_ends_a_cycle_where_it_returns() {
+    let dir = TempDir::new();
+    dir.write(
+        "a.rs",
+        "fn ping() {\n    pong();\n}\nfn pong() {\n    ping();\n    pong();\n}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let out = stdout(&ripsem(
+        &dir.path,
+        &["callees", "ping", "--depth", "8", "--vimgrep"],
+    ));
+    assert_eq!(
+        out,
+        "a.rs:2:5:pong();\na.rs:5:5:ping();\na.rs:6:5:pong();\n"
+    );
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
 fn callees_refuses_a_name_declared_twice_and_a_path_or_qualifier_picks_one() {
     let dir = repository_with_callees();
     let twice = ripsem(&dir.path, &["callees", "idle"]);
@@ -4891,6 +4975,8 @@ fn find_callees_returns_the_calls_over_stdio_and_not_structure_to_an_old_client(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"Store::load"}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"idle"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"load","min_score":0.5}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"Store::load","depth":2,"limit":20}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"Store::load","depth":9}}}"#,
         ],
     );
     let tool = &responses[0]["result"]["tools"][6];
@@ -4936,6 +5022,27 @@ fn find_callees_returns_the_calls_over_stdio_and_not_structure_to_an_old_client(
             .as_str()
             .unwrap()
             .contains("unknown argument 'min_score'")
+    );
+
+    let depths: Vec<u64> = responses[4]["result"]["structuredContent"]["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["depth"].as_u64().unwrap())
+        .collect();
+    assert_eq!(depths, [1, 1, 1, 2, 2, 1, 2, 1]);
+    assert!(
+        responses[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\n  src/store.rs:12:9  check  ->  src/store.rs:24  fn check")
+    );
+    assert_eq!(responses[5]["result"]["isError"], true);
+    assert!(
+        responses[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("'depth' must be an integer from 1 to 8")
     );
 
     let old = mcp_over_stdio(

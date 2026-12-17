@@ -41,6 +41,9 @@ impl Resolved {
 pub struct Callee {
     pub found: Found,
     pub resolved: Resolved,
+    /// 1 for a call in the declaration asked about, 2 for one in a declaration
+    /// that call leads to, and so on.
+    pub depth: usize,
 }
 
 impl Callee {
@@ -172,6 +175,53 @@ impl<'a> Known<'a> {
     }
 }
 
+/// The most calls a call tree lists, so a deep tree of a large repository
+/// stays an answer that can be read.
+pub const TREE_CAP: usize = 10_000;
+
+/// The calls inside `start`, each followed by the calls inside the one
+/// declaration it leads to, down to `depth` levels. A declaration is opened
+/// once, the first time a call leads to it, so a cycle ends where it comes
+/// back, and the list stops at [`TREE_CAP`] calls.
+pub fn tree(root: &Path, known: &Known, start: &Declared, depth: usize) -> Vec<Callee> {
+    let mut seen = std::collections::HashSet::new();
+    seen.insert((start.0.clone(), start.1.start_line));
+    let mut out = Vec::new();
+    open(root, known, start, 1, depth, &mut seen, &mut out);
+    out
+}
+
+fn open(
+    root: &Path,
+    known: &Known,
+    from: &Declared,
+    level: usize,
+    depth: usize,
+    seen: &mut std::collections::HashSet<(String, usize)>,
+    out: &mut Vec<Callee>,
+) {
+    for found in calls_in(root, &from.0, &from.1) {
+        if out.len() >= TREE_CAP {
+            return;
+        }
+        let resolved = known.resolve(&found.site.callee, &found.site.qualifier, &found.path);
+        let next = match &resolved {
+            Resolved::One(target) if level < depth => Some(target.clone()),
+            _ => None,
+        };
+        out.push(Callee {
+            found,
+            resolved,
+            depth: level,
+        });
+        if let Some(target) = next
+            && seen.insert((target.0.clone(), target.1.start_line))
+        {
+            open(root, known, &target, level + 1, depth, seen, out);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +290,43 @@ mod tests {
             panic!("a call in a.rs reads the load in a.rs");
         };
         assert_eq!(path, "a.rs");
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_tree_opens_each_declaration_once_and_stops_at_its_depth() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "a.rs",
+            "fn a() {\n    b();\n    b();\n}\nfn b() {\n    c();\n}\nfn c() {\n    a();\n    d();\n}\n",
+        );
+        let all = [
+            ("a.rs", declaration("fn", "a", 1, 4)),
+            ("a.rs", declaration("fn", "b", 5, 7)),
+            ("a.rs", declaration("fn", "c", 8, 11)),
+        ];
+        let known = Known::new(all.iter().map(|(p, d)| (*p, d)));
+        let start = ("a.rs".to_string(), all[0].1.clone());
+        let shown = |depth: usize| -> Vec<(usize, String)> {
+            tree(dir.path(), &known, &start, depth)
+                .iter()
+                .map(|c| (c.depth, c.written()))
+                .collect()
+        };
+        let one = |n: usize, name: &str| (n, name.to_string());
+        assert_eq!(shown(1), [one(1, "b"), one(1, "b")]);
+        assert_eq!(shown(2), [one(1, "b"), one(2, "c"), one(1, "b")]);
+        // `a` leads back to the declaration the tree began in and is not opened again.
+        assert_eq!(
+            shown(9),
+            [
+                one(1, "b"),
+                one(2, "c"),
+                one(3, "a"),
+                one(3, "d"),
+                one(1, "b")
+            ]
+        );
     }
 
     #[cfg(feature = "treesitter")]

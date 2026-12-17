@@ -1051,6 +1051,13 @@ fn callees_schema() -> Value {
     for key in ["lang", "glob", "limit", "offset", "since"] {
         properties[key] = search["inputSchema"]["properties"][key].clone();
     }
+    properties["depth"] = json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 1,
+        "description": "How many levels of calls to list: 2 adds the calls inside each declaration a call leads to, 3 those inside theirs. Each call has its depth; a declaration is opened once, so a cycle ends where it returns."
+    });
     let declaration = json!({
         "type": ["object", "null"],
         "properties": {
@@ -1082,9 +1089,10 @@ fn callees_schema() -> Value {
                             "qualifier": { "type": "array", "items": { "type": "string" } },
                             "snippet": { "type": "string" },
                             "candidates": { "type": "integer", "minimum": 0 },
+                            "depth": { "type": "integer", "minimum": 1 },
                             "declaration": declaration
                         },
-                        "required": ["path", "line", "column", "callee", "qualifier", "snippet", "candidates", "declaration"]
+                        "required": ["path", "line", "column", "callee", "qualifier", "snippet", "candidates", "depth", "declaration"]
                     }
                 },
                 "next_offset": { "type": ["integer", "null"], "minimum": 0 }
@@ -1110,18 +1118,23 @@ fn find_callees(
     id: Value,
     args: &Value,
 ) -> Value {
-    let (name, filters, prefixes, scope) = match parse_callers(args, &config.root) {
+    let (depth, args) = match callees_depth(args) {
+        Ok(split) => split,
+        Err(e) => return tool_error(id, &e),
+    };
+    let (name, filters, prefixes, scope) = match parse_callers(&args, &config.root) {
         Ok(parsed) => parsed,
         Err(e) => return tool_error(id, &e),
     };
     let (limit, offset) = (filters.limit, filters.offset);
     let found = match session {
-        Some(s) => s.callees_page(&name.raw, limit, offset, scope.as_ref(), &prefixes),
+        Some(s) => s.callees_page(&name.raw, depth, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
             "the index is being built in the background; search again shortly"
         )),
-        None => pipeline::open(config)
-            .and_then(|s| s.callees_page(&name.raw, limit, offset, scope.as_ref(), &prefixes)),
+        None => pipeline::open(config).and_then(|s| {
+            s.callees_page(&name.raw, depth, limit, offset, scope.as_ref(), &prefixes)
+        }),
     };
     match found {
         Ok(page) => match page.stale.first() {
@@ -1143,6 +1156,25 @@ fn find_callees(_: &Config, _: Option<&pipeline::Searcher>, id: Value, _: &Value
             "this build has no call-site grammars, so find_callees is unavailable; build with the default features"
         ),
     )
+}
+
+/// The `depth` of a `find_callees` call and the rest of its arguments, which
+/// are those of `find_callers`.
+#[cfg(feature = "treesitter")]
+fn callees_depth(args: &Value) -> Result<(usize, Value)> {
+    let Some(object) = args.as_object() else {
+        return Ok((1, args.clone()));
+    };
+    let mut rest = object.clone();
+    let depth = match rest.remove("depth").filter(|v| !v.is_null()) {
+        None => 1,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=8).contains(n))
+            .ok_or_else(|| anyhow!("'depth' must be an integer from 1 to 8, not {value}"))?
+            as usize,
+    };
+    Ok((depth, Value::Object(rest)))
 }
 
 /// What a `find_callees` answer with no call says: no declaration of the name,
@@ -1211,7 +1243,8 @@ fn callees_result(
                     crate::callees::Resolved::Many(n) => format!("{n} declarations"),
                 };
                 lines.push(format!(
-                    "{}:{}:{}  {}  ->  {leads}\n    {}",
+                    "{}{}:{}:{}  {}  ->  {leads}\n    {}",
+                    "  ".repeat(h.depth - 1),
                     h.found.path,
                     h.found.site.line,
                     h.found.site.column,
@@ -1244,6 +1277,7 @@ fn callees_result(
                 "qualifier": h.found.site.qualifier,
                 "snippet": h.found.text,
                 "candidates": h.resolved.candidates(),
+                "depth": h.depth,
                 "declaration": declaration,
             })
         })

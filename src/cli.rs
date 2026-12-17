@@ -50,6 +50,13 @@ fn limit(text: &str) -> Result<usize, String> {
     }
 }
 
+fn tree_depth(text: &str) -> Result<usize, String> {
+    match text.parse::<usize>() {
+        Ok(n) if (1..=8).contains(&n) => Ok(n),
+        _ => Err("must be a whole number from 1 to 8".to_string()),
+    }
+}
+
 fn offset(text: &str) -> Result<usize, String> {
     text.parse::<usize>()
         .map_err(|_| "must be a whole number, 0 or more".to_string())
@@ -215,6 +222,11 @@ pub enum Command {
         /// Only declarations in files under these paths, as `--in` reads them.
         /// With none, every indexed file is searched for the name.
         paths: Vec<String>,
+        /// How many levels of calls to list: 2 adds the calls inside each
+        /// declaration a call leads to, 3 those inside theirs, and so on. A
+        /// declaration is opened once, so a cycle ends where it returns.
+        #[arg(long, default_value_t = 1, value_name = "N", value_parser = tree_depth)]
+        depth: usize,
         #[command(flatten)]
         opts: SearchOpts,
     },
@@ -617,7 +629,12 @@ pub fn run(cli: Cli) -> Result<()> {
         } => cmd_outline(&root, &file, json, quiet, vimgrep),
         Command::Symbol { name, opts } => cmd_symbol(&root, &name, &opts),
         Command::Callers { name, paths, opts } => cmd_callers(&root, &name, &paths, &opts),
-        Command::Callees { name, paths, opts } => cmd_callees(&root, &name, &paths, &opts),
+        Command::Callees {
+            name,
+            paths,
+            depth,
+            opts,
+        } => cmd_callees(&root, &name, &paths, depth, &opts),
         Command::Watch => watch::run(load_config(&root)?),
         Command::Status { json, verify } => cmd_status(&root, json, verify),
         Command::Mcp => mcp::serve(load_config(&root)?, cli.path.is_some()),
@@ -1336,7 +1353,11 @@ impl Place for crate::callees::Callee {
             ),
             crate::callees::Resolved::Many(n) => format!("{n} declarations"),
         };
-        format!("{at}  {}  ->  {leads}", printable(&self.written()))
+        format!(
+            "{}{at}  {}  ->  {leads}",
+            "  ".repeat(self.depth - 1),
+            printable(&self.written())
+        )
     }
 
     fn snippet(&self) -> &str {
@@ -1365,6 +1386,7 @@ impl Place for crate::callees::Callee {
             "qualifier": site.qualifier,
             "snippet": self.found.text,
             "candidates": self.resolved.candidates(),
+            "depth": self.depth,
             "declaration": declaration,
         })
     }
@@ -1773,7 +1795,13 @@ pub(crate) fn no_calls_message(query: &crate::callers::Query, declared: usize) -
 }
 
 #[cfg(feature = "treesitter")]
-fn cmd_callees(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> Result<()> {
+fn cmd_callees(
+    root: &Path,
+    name: &str,
+    paths: &[String],
+    depth: usize,
+    opts: &SearchOpts,
+) -> Result<()> {
     anyhow::ensure!(
         opts.min_score.is_none() && opts.regex.is_none(),
         "callees does not rank by score, so --min-score and -e do not apply"
@@ -1793,6 +1821,7 @@ fn cmd_callees(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> 
     let page = pipeline::callees_page(
         &config,
         &query.raw,
+        depth,
         opts.limit,
         opts.offset,
         scope.as_ref(),
@@ -1834,7 +1863,7 @@ pub(crate) fn no_callees_message(
 }
 
 #[cfg(not(feature = "treesitter"))]
-fn cmd_callees(_: &Path, _: &str, _: &[String], _: &SearchOpts) -> Result<()> {
+fn cmd_callees(_: &Path, _: &str, _: &[String], _: usize, _: &SearchOpts) -> Result<()> {
     anyhow::bail!(
         "this build has no call-site grammars, so `ripsem callees` is unavailable; \
          build with the default features"
