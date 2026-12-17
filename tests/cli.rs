@@ -2587,6 +2587,10 @@ fn similar_names_its_errors() {
             "src/auth0.rs:1-2-3",
             "a line range is PATH:LINE or PATH:LINE-LINE",
         ),
+        (
+            "src/auth0.rs:1:2:3",
+            "a place is PATH:LINE:COLUMN at most, with nothing after the column",
+        ),
         ("src", "is a directory; `similar` takes a file"),
         ("", "the target is empty"),
     ] {

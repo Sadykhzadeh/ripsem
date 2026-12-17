@@ -1391,6 +1391,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
         "the target is empty; say which file to compare, such as src/auth.rs:40-72"
     );
     let config = load_config(root)?;
+    let given = target;
     let (raw, lines) = parse_target(target)?;
     let text = opts
         .regex
@@ -1426,7 +1427,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
         scope.as_ref(),
         text.as_ref(),
     )
-    .map_err(|e| similar_line_hint(raw, e))?;
+    .map_err(|e| similar_line_hint(given, e))?;
     show(page, opts, shown(opts), &[])?;
     warn_about_backend(&config);
     Ok(())
@@ -1617,7 +1618,15 @@ fn similar_line_hint(raw: &str, err: anyhow::Error) -> anyhow::Error {
     let asks_for_lines = raw
         .rsplit_once(':')
         .is_some_and(|(_, spec)| !spec.is_empty() && !is_line_spec(spec));
-    if asks_for_lines && err.to_string().contains("is not in the index") {
+    let past_column = without_column(raw)
+        .rsplit_once(':')
+        .and_then(|(path, _)| path.rsplit_once(':'))
+        .is_some_and(|(_, spec)| is_line_spec(spec));
+    if !err.to_string().contains("is not in the index") {
+        err
+    } else if past_column {
+        anyhow::anyhow!("{err}; a place is PATH:LINE:COLUMN at most, with nothing after the column")
+    } else if asks_for_lines {
         anyhow::anyhow!(
             "{err}; a line range is PATH:LINE or PATH:LINE-LINE, such as src/auth.rs:40-72"
         )

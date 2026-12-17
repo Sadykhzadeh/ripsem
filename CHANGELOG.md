@@ -480,6 +480,8 @@
   and ignored there, so `ripsem symbol name -0 --json` printed JSON where the flag asked for NUL-ended paths.
 - `callers --count-by-file --sort path` is refused, as it is for `search` and `similar`; it ran and the
   sort changed nothing.
+- `ripsem similar src/a.rs:1:2:3` says a place is `PATH:LINE:COLUMN` at most, with nothing after the column;
+  it only said `src/a.rs:1` is not in the index.
 
 ## 0.4.0 (2026-12-14)
 
