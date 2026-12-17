@@ -123,13 +123,17 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
     {
         return Some(again);
     }
-    if tree.root_node().has_error()
-        && spec.name == "kotlin"
-        && let Some(closed) = close_one_line_bodies(text)
-        && let Some(again) = parser.parse(closed.as_bytes(), None)
-        && !again.root_node().has_error()
-    {
-        return Some(again);
+    if tree.root_node().has_error() && spec.name == "kotlin" {
+        // A file can need both: one-line classes, and `open(file)` calls in them.
+        let renamed = rename_modifier_calls(text);
+        for source in std::iter::once(text).chain(renamed.as_deref()) {
+            if let Some(closed) = close_one_line_bodies(source)
+                && let Some(again) = parser.parse(closed.as_bytes(), None)
+                && !again.root_node().has_error()
+            {
+                return Some(again);
+            }
+        }
     }
     if tree.root_node().has_error()
         && matches!(spec.name, "typescript" | "tsx")

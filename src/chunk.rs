@@ -831,6 +831,15 @@ mod cutting {
     }
 
     #[test]
+    fn a_kotlin_file_with_open_calls_and_one_line_classes_has_both_read() {
+        let kt = "class A { fun f() = g(1) }\nclass B { fun m() {\n open(x)\n open(y) } }\nfun top() = 1\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["class A", "fn A::f", "class B", "fn B::m", "fn top"]
+        );
+    }
+
+    #[test]
     fn a_macro_line_with_a_no_break_space_after_it_does_not_shift_the_names_below() {
         let cpp = "SPDLOG_NAMESPACE_BEGIN\u{a0}\nnamespace details {\nint first_fn(void) { return 1; }\n}\nSPDLOG_NAMESPACE_END\n";
         assert_eq!(
