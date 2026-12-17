@@ -408,7 +408,7 @@ fn handle(config: &Config, session: Option<&pipeline::Searcher>, request: &Value
         )),
         "tools/list" => Some(ok(
             id?,
-            json!({ "tools": [tool_schema(), similar_schema(), outline_schema(), symbol_schema(), status_schema(), callers_schema()] }),
+            json!({ "tools": [tool_schema(), similar_schema(), outline_schema(), symbol_schema(), status_schema(), callers_schema(), callees_schema()] }),
         )),
         "tools/call" => Some(handle_call(config, session, id?, request)),
         "ping" => Some(ok(id?, json!({}))),
@@ -652,12 +652,15 @@ fn handle_call(
         "outline" => return outline(config, session, id, &call_arguments(request)),
         "symbol" => return symbol(config, session, id, &call_arguments(request)),
         "index_status" => return index_status(config, id, &call_arguments(request)),
+        "find_callees" => {
+            return find_callees(config, session, id, &call_arguments(request));
+        }
         "find_callers" => {
             return find_callers(config, session, id, &call_arguments(request));
         }
         other => {
             let message = format!(
-                "unknown tool '{other}'; the tools are 'search', 'find_similar', 'outline', 'symbol', 'index_status' and 'find_callers'"
+                "unknown tool '{other}'; the tools are 'search', 'find_similar', 'outline', 'symbol', 'index_status', 'find_callers' and 'find_callees'"
             );
             return error(id, -32602, &message);
         }
@@ -1027,6 +1030,232 @@ fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::caller
         object.insert(
             "structuredContent".into(),
             json!({ "calls": calls, "next_offset": next_offset }),
+        );
+    }
+    result
+}
+
+fn callees_schema() -> Value {
+    let search = tool_schema();
+    let mut properties = json!({
+        "name": {
+            "type": "string",
+            "description": "The function or method to list the calls of, such as 'load'. Qualify it as the symbol tool does: 'Index::load' or 'Index.load'. A name declared more than once is refused with the places listed."
+        },
+        "path": {
+            "type": ["string", "array"],
+            "items": { "type": "string" },
+            "description": "Optional subdirectories or files (relative to the repo) the declaration is looked for in, e.g. 'src/embed' or ['src/embed', 'src/index']. They pick one of several declarations of a name; they do not limit where the calls lead."
+        }
+    });
+    for key in ["lang", "glob", "limit", "offset", "since"] {
+        properties[key] = search["inputSchema"]["properties"][key].clone();
+    }
+    let declaration = json!({
+        "type": ["object", "null"],
+        "properties": {
+            "path": { "type": "string" },
+            "kind": { "type": "string" },
+            "symbol": { "type": "string" },
+            "start_line": { "type": "integer", "minimum": 1 },
+            "end_line": { "type": "integer", "minimum": 1 }
+        },
+        "required": ["path", "kind", "symbol", "start_line", "end_line"]
+    });
+    json!({
+        "name": "find_callees",
+        "title": "Find callees",
+        "annotations": read_only("Find callees"),
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "declaration": declaration.clone(),
+                "calls": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "line": { "type": "integer", "minimum": 1 },
+                            "column": { "type": "integer", "minimum": 1 },
+                            "callee": { "type": "string" },
+                            "qualifier": { "type": "array", "items": { "type": "string" } },
+                            "snippet": { "type": "string" },
+                            "candidates": { "type": "integer", "minimum": 0 },
+                            "declaration": declaration
+                        },
+                        "required": ["path", "line", "column", "callee", "qualifier", "snippet", "candidates", "declaration"]
+                    }
+                },
+                "next_offset": { "type": ["integer", "null"], "minimum": 0 }
+            },
+            "required": ["declaration", "calls", "next_offset"]
+        },
+        "description": "List what a function or method calls: each call inside its body with its file, line and column, and where it leads in this repository (the one declaration of that name with its place, how many declarations answer it, or none for a library). The reverse of find_callers. Use it to learn what a function depends on and where to read next, rather than reading its whole body and grepping each name. Matching is by name, not by type.",
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": ["name"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// `find_callees`: the calls inside the declaration a name asks about,
+/// answered by the function the CLI's `callees` uses.
+#[cfg(feature = "treesitter")]
+fn find_callees(
+    config: &Config,
+    session: Option<&pipeline::Searcher>,
+    id: Value,
+    args: &Value,
+) -> Value {
+    let (name, filters, prefixes, scope) = match parse_callers(args, &config.root) {
+        Ok(parsed) => parsed,
+        Err(e) => return tool_error(id, &e),
+    };
+    let (limit, offset) = (filters.limit, filters.offset);
+    let found = match session {
+        Some(s) => s.callees_page(&name.raw, limit, offset, scope.as_ref(), &prefixes),
+        None if crate::watch::indexing() => Err(anyhow!(
+            "the index is being built in the background; search again shortly"
+        )),
+        None => pipeline::open(config)
+            .and_then(|s| s.callees_page(&name.raw, limit, offset, scope.as_ref(), &prefixes)),
+    };
+    match found {
+        Ok(page) => match page.stale.first() {
+            Some(path) => tool_error(
+                id,
+                &anyhow!("{path} changed since it was indexed; ask again shortly"),
+            ),
+            None => ok(id, callees_result(page, offset, &name)),
+        },
+        Err(e) => tool_error(id, &e),
+    }
+}
+
+#[cfg(not(feature = "treesitter"))]
+fn find_callees(_: &Config, _: Option<&pipeline::Searcher>, id: Value, _: &Value) -> Value {
+    tool_error(
+        id,
+        &anyhow!(
+            "this build has no call-site grammars, so find_callees is unavailable; build with the default features"
+        ),
+    )
+}
+
+/// What a `find_callees` answer with no call says: no declaration of the name,
+/// or a declaration with nothing called inside it.
+#[cfg(feature = "treesitter")]
+fn no_callees_text(
+    query: &crate::callers::Query,
+    declaration: Option<&crate::callees::Declared>,
+) -> String {
+    let name = crate::cli::printable(&query.raw);
+    match declaration {
+        None => format!("No declaration named {name} in the index."),
+        Some((path, d)) => format!(
+            "No calls found inside {} at {}:{}-{}.",
+            crate::cli::printable(&d.symbol.label()),
+            crate::cli::printable(path),
+            d.start_line,
+            d.end_line
+        ),
+    }
+}
+
+/// The JSON of a declaration as the structured results give it.
+#[cfg(feature = "treesitter")]
+fn declaration_json(path: &str, d: &crate::symbol::Declaration) -> Value {
+    json!({
+        "path": path,
+        "kind": d.symbol.kind,
+        "symbol": d.symbol.name,
+        "start_line": d.start_line,
+        "end_line": d.end_line,
+    })
+}
+
+/// What one page of callees answers: the declaration and a line per call, where
+/// the next page starts, and the calls as data.
+#[cfg(feature = "treesitter")]
+fn callees_result(
+    page: pipeline::CalleePage,
+    offset: usize,
+    query: &crate::callers::Query,
+) -> Value {
+    let next_offset = page.more.then_some(offset + page.hits.len());
+    let mut result = match page.hits.is_empty() {
+        true if offset > 0 => no_further_matches(offset),
+        true => json!({
+            "content": [{ "type": "text", "text": no_callees_text(query, page.declaration.as_ref()) }],
+            "isError": false
+        }),
+        false => {
+            let mut lines: Vec<String> = Vec::new();
+            if let Some((path, d)) = &page.declaration {
+                lines.push(format!(
+                    "Calls inside {} at {path}:{}-{}:",
+                    d.symbol.label(),
+                    d.start_line,
+                    d.end_line
+                ));
+            }
+            for h in &page.hits {
+                let leads = match &h.resolved {
+                    crate::callees::Resolved::External => "external".to_string(),
+                    crate::callees::Resolved::One((path, d)) => {
+                        format!("{path}:{}  {}", d.start_line, d.symbol.label())
+                    }
+                    crate::callees::Resolved::Many(n) => format!("{n} declarations"),
+                };
+                lines.push(format!(
+                    "{}:{}:{}  {}  ->  {leads}\n    {}",
+                    h.found.path,
+                    h.found.site.line,
+                    h.found.site.column,
+                    h.written(),
+                    h.found.text
+                ));
+            }
+            json!({
+                "content": [{ "type": "text", "text": lines.join("\n") }],
+                "isError": false
+            })
+        }
+    };
+    if let Some(next) = next_offset {
+        say_more(&mut result, next);
+    }
+    let calls: Vec<Value> = page
+        .hits
+        .iter()
+        .map(|h| {
+            let declaration = match &h.resolved {
+                crate::callees::Resolved::One((path, d)) => Some(declaration_json(path, d)),
+                _ => None,
+            };
+            json!({
+                "path": h.found.path,
+                "line": h.found.site.line,
+                "column": h.found.site.column,
+                "callee": h.found.site.callee,
+                "qualifier": h.found.site.qualifier,
+                "snippet": h.found.text,
+                "candidates": h.resolved.candidates(),
+                "declaration": declaration,
+            })
+        })
+        .collect();
+    let declaration = page
+        .declaration
+        .as_ref()
+        .map(|(path, d)| declaration_json(path, d));
+    if let Some(object) = result.as_object_mut() {
+        object.insert(
+            "structuredContent".into(),
+            json!({ "declaration": declaration, "calls": calls, "next_offset": next_offset }),
         );
     }
     result
@@ -1868,7 +2097,8 @@ mod tests {
                 "outline",
                 "symbol",
                 "index_status",
-                "find_callers"
+                "find_callers",
+                "find_callees"
             ]
         );
         let status = &tools[4]["inputSchema"];
@@ -3992,6 +4222,160 @@ mod tests {
         assert_eq!(resp["result"]["isError"], true, "{resp}");
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("'end_line' needs 'line'"), "{text}");
+    }
+
+    /// `find_callees` lists the calls of one declaration with where each leads,
+    /// pages them, and every answer holds to the outputSchema of the tool.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_callees_lists_the_calls_of_a_declaration_and_holds_to_its_schema() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "auth.rs",
+            "pub fn run() {\n    load();\n    Index::open();\n    std::fs::read(\"x\");\n}\n\npub fn load() {}\n\nfn idle() {}\n",
+        );
+        dir.write(
+            "cache.rs",
+            "fn idle() {}\nfn open() {}\nfn warm() {\n    open();\n}\n",
+        );
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let listed = handle(&config, None, &req("tools/list", json!({}))).unwrap();
+        let tool = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "find_callees")
+            .unwrap()
+            .clone();
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("find_callers"),
+            "the description points to the reverse tool"
+        );
+        let schema = tool["outputSchema"].clone();
+
+        for arguments in [
+            json!({ "name": "run" }),
+            json!({ "name": "run", "limit": 1 }),
+            json!({ "name": "run", "limit": 1, "offset": 2 }),
+            json!({ "name": "run", "offset": 99 }),
+            json!({ "name": "load" }),
+            json!({ "name": "absent" }),
+            json!({ "name": "warm", "path": "cache.rs" }),
+        ] {
+            let resp = call_tool(&config, "find_callees", arguments.clone());
+            assert_eq!(resp["result"]["isError"], false, "{arguments}: {resp}");
+            let structured = &resp["result"]["structuredContent"];
+            assert!(structured.is_object(), "{arguments}: {resp}");
+            conforms(structured, &schema, "find_callees")
+                .unwrap_or_else(|e| panic!("{arguments}: {e}"));
+        }
+
+        let all = call_tool(&config, "find_callees", json!({ "name": "run" }));
+        let structured = &all["result"]["structuredContent"];
+        assert_eq!(structured["declaration"]["symbol"], "run");
+        assert_eq!(structured["declaration"]["start_line"], 1);
+        let calls = structured["calls"].as_array().unwrap();
+        let seen: Vec<(&str, u64, Option<&str>)> = calls
+            .iter()
+            .map(|c| {
+                (
+                    c["callee"].as_str().unwrap(),
+                    c["candidates"].as_u64().unwrap(),
+                    c["declaration"]["path"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("load", 1, Some("auth.rs")),
+                ("open", 1, Some("cache.rs")),
+                ("read", 0, None)
+            ]
+        );
+        let text = all["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(
+                "Calls inside fn run at auth.rs:1-5:\nauth.rs:2:5  load  ->  auth.rs:7  fn load"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("std::fs::read  ->  external"), "{text}");
+
+        let first = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "run", "limit": 2 }),
+        );
+        assert_eq!(first["result"]["structuredContent"]["next_offset"], 2);
+        let last = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "run", "limit": 2, "offset": 2 }),
+        );
+        assert!(last["result"]["structuredContent"]["next_offset"].is_null());
+        assert_eq!(
+            last["result"]["structuredContent"]["calls"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let past = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "run", "offset": 99 }),
+        );
+        assert!(
+            past["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("No further matches"),
+            "{past}"
+        );
+
+        let idle = call_tool(&config, "find_callees", json!({ "name": "load" }));
+        assert_eq!(
+            idle["result"]["content"][0]["text"],
+            "No calls found inside fn load at auth.rs:7-7."
+        );
+        let absent = call_tool(&config, "find_callees", json!({ "name": "absent" }));
+        assert_eq!(
+            absent["result"]["content"][0]["text"],
+            "No declaration named absent in the index."
+        );
+        assert!(absent["result"]["structuredContent"]["declaration"].is_null());
+
+        let twice = call_tool(&config, "find_callees", json!({ "name": "idle" }));
+        assert_eq!(twice["result"]["isError"], true, "{twice}");
+        let text = twice["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("'idle' is declared 2 times"), "{text}");
+        let picked = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "idle", "path": ["cache.rs"] }),
+        );
+        assert_eq!(picked["result"]["isError"], false, "{picked}");
+
+        for bad in [
+            json!({}),
+            json!({ "name": 3 }),
+            json!({ "name": "run", "min_score": 0.5 }),
+            json!({ "name": "Index::" }),
+        ] {
+            let resp = call_tool(&config, "find_callees", bad.clone());
+            assert_eq!(resp["result"]["isError"], true, "{bad}: {resp}");
+        }
     }
 
     /// `find_callers` pages its calls and says where each page ends. Every

@@ -464,6 +464,16 @@ The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
 of `search`. Its results come back as structured `calls`.
 
+The `find_callees` tool is `ripsem callees` for MCP clients, and takes the same
+arguments as `find_callers`, with `path` naming the files the declaration is
+looked for in. It returns the declaration it read and its calls as text and as
+`declaration` and `calls` in the structured content, each call with `path`,
+`line`, `column`, `callee`, `qualifier`, `snippet`, `candidates` and the
+`declaration` it leads to, and `next_offset` for the next page. A name declared
+more than once is a tool error that lists the places. Use it to see what a
+function depends on before reading its body, and `find_callers` for the other
+direction.
+
 ## Exit codes
 
 - `0`: the command ran. A search with no hits also exits 0, unless `-q` is

@@ -4877,6 +4877,82 @@ fn find_callers_returns_the_calls_over_stdio() {
     }
 }
 
+/// `find_callees` answers over stdio with the declaration and its calls as
+/// structured content, and a client of a revision before structured output is
+/// given the text alone.
+#[test]
+#[cfg(feature = "treesitter")]
+fn find_callees_returns_the_calls_over_stdio_and_not_structure_to_an_old_client() {
+    let dir = repository_with_callees();
+    let responses = mcp_over_stdio(
+        &dir.path,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"Store::load"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"idle"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"load","min_score":0.5}}}"#,
+        ],
+    );
+    let tool = &responses[0]["result"]["tools"][6];
+    assert_eq!(tool["name"], "find_callees");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert!(tool["outputSchema"].is_object());
+
+    let result = &responses[1]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["declaration"]["symbol"], "Store::load");
+    let leads: Vec<(&str, u64)> = structured["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["callee"].as_str().unwrap(),
+                c["candidates"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        leads,
+        [
+            ("read_to_string", 0),
+            ("unwrap_or_default", 0),
+            ("parse", 1),
+            ("validate", 1),
+            ("helper", 1)
+        ]
+    );
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Calls inside fn Store::load at src/store.rs:4-9:\n"),
+    );
+    assert_eq!(responses[2]["result"]["isError"], true);
+    assert_eq!(responses[3]["result"]["isError"], true);
+    assert!(
+        responses[3]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown argument 'min_score'")
+    );
+
+    let old = mcp_over_stdio(
+        &dir.path,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_callees","arguments":{"name":"Store::load"}}}"#,
+        ],
+    );
+    let listed = old[1]["result"]["tools"].as_array().unwrap();
+    let callees = listed.iter().find(|t| t["name"] == "find_callees").unwrap();
+    assert!(callees.get("outputSchema").is_none(), "{callees}");
+    assert!(old[2]["result"].get("structuredContent").is_none());
+    assert_eq!(old[2]["result"]["isError"], false);
+}
+
 /// `callers load app web` takes several paths, and so does the MCP `path`
 /// argument of `find_callers`, as a list; a lone string works as before, and a
 /// list that holds the whole repository restricts nothing, as on the command line.
