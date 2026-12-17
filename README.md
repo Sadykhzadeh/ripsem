@@ -421,6 +421,18 @@ not narrowed to any type, and neither is a receiver chain of more than 256 links
 A call that the grammar reads as a plain name is not found: Ruby `save` written with no
 receiver, arguments or parentheses, and Scala `save` or `a.size` without parentheses.
 
+`--depth N` (1 to 8, default 1) goes up the call tree: after the calls of the
+name, the calls of each function those calls sit in are listed too, indented two
+spaces for each level, and so on up to N levels. Above the first level a
+function is asked for by its bare name, as its receiver's type is not known, so
+a common name such as `new` or `load` brings in the calls of every function of
+that name, and each name is asked for once, so a cycle ends where a name comes
+back. Each level reads the files once, however many functions it asks for, and
+the list stops at 10000 calls. `-k` and `--offset` page the whole list, and
+the JSON of each call carries its `depth` and, from the second level, `from`,
+the place of the call at the level below whose enclosing function this call is
+of. A lookup with no call at all is told as without `--depth`.
+
 `ripsem callees <NAME> [PATH...]` is the reverse of `callers`: it lists the calls
 inside one function or method, each as `path:line:column`, the callee as it was
 written in the source (`s.load`, `Self::validate`, `std::fs::read`) and its line,
@@ -591,6 +603,25 @@ table of `search --count-by-file`, or with `-l` an array of paths:
 | `kind` | string or null | The kind of the declaration the call sits in; `null` outside any. |
 | `symbol` | string or null | The name of that declaration, such as `Session::refresh`; `null` outside any. |
 | `snippet` | string | The line of the call, trimmed. |
+
+### `callers --depth`
+
+With `--depth` above 1, `callers` prints an array in the order of the levels,
+the calls of the name first, then those of each function they sit in. Each
+element has the fields of `callers`, and two more:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | The file, relative to the root. |
+| `line` | number | The line of the called name, 1-based. |
+| `column` | number | The column of the called name, 1-based, counted in bytes. |
+| `callee` | string | The name called. |
+| `qualifier` | array of strings | The receiver or path the call was written with, outermost first; empty for a bare call. |
+| `kind` | string or null | The kind of the declaration the call sits in; `null` outside any. |
+| `symbol` | string or null | The name of that declaration; `null` outside any. |
+| `snippet` | string | The line of the call, trimmed. |
+| `depth` | number | 1 for a call of the name asked about, 2 for a call of the function that one sits in, and so on. |
+| `from` | string or null | The place `path:line:column` of the call at the level below, whose enclosing function this call is of; `null` at depth 1. |
 
 ### `callees`
 

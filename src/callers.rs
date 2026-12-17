@@ -143,6 +143,111 @@ fn in_file(root: &Path, rel: &str, query: &Query) -> Vec<Found> {
         .collect()
 }
 
+/// A call in an upward call tree: who calls the function, then who calls
+/// those functions, and so on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Up {
+    pub found: Found,
+    /// 1 for a call of the name asked about, 2 for a call of the function that
+    /// one sits in, and so on.
+    pub depth: usize,
+    /// The place, `path:line:column`, of the call at the level below whose
+    /// enclosing function this call is of; None at depth 1.
+    pub from: Option<String>,
+}
+
+/// The most calls an upward tree lists.
+pub const UP_CAP: usize = 10_000;
+
+/// The calls of every query in `files` in one pass, each query's own in the
+/// order of the files and the source. A file is parsed once however many of
+/// the queries it holds, and not at all when it holds none of them as a word.
+fn find_each(root: &Path, files: &[&str], queries: &[Query]) -> Vec<Vec<Found>> {
+    let all: Vec<(usize, Found)> = files
+        .par_iter()
+        .flat_map_iter(|rel| in_file_each(root, rel, queries))
+        .collect();
+    let mut by_query = vec![Vec::new(); queries.len()];
+    for (at, found) in all {
+        by_query[at].push(found);
+    }
+    by_query
+}
+
+fn in_file_each(root: &Path, rel: &str, queries: &[Query]) -> Vec<(usize, Found)> {
+    let Ok(bytes) = std::fs::read(root.join(rel)) else {
+        return Vec::new();
+    };
+    let text = walk::decode_text(&bytes);
+    let Some(spec) = crate::lang::detect_text(Path::new(rel), &text) else {
+        return Vec::new();
+    };
+    let present: Vec<usize> = (0..queries.len())
+        .filter(|&at| has_word(&text, queries[at].callee.as_str()))
+        .collect();
+    if present.is_empty() {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let sites = calls::call_sites(&text, &spec);
+    let mut found = Vec::new();
+    for at in present {
+        for site in sites.iter().filter(|site| queries[at].matches(site)) {
+            let line = lines.get(site.line - 1).map_or("", |l| l.trim());
+            found.push((
+                at,
+                Found {
+                    path: rel.to_string(),
+                    text: line.to_string(),
+                    site: site.clone(),
+                },
+            ));
+        }
+    }
+    found
+}
+
+/// The calls of `query`, then of each function those calls sit in, down to
+/// `depth` levels, one pass over the files for each level. Above the first
+/// level a function is asked for by its bare name, as its receiver's type is
+/// not known, and each name is asked once, so a cycle ends where it returns.
+/// The list stops at [`UP_CAP`] calls.
+pub fn find_up(root: &Path, files: &[&str], query: &Query, depth: usize) -> Vec<Up> {
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(query.callee.clone());
+    let mut asked: Vec<(Query, Option<String>)> = vec![(query.clone(), None)];
+    let mut out: Vec<Up> = Vec::new();
+    for level in 1..=depth {
+        let queries: Vec<Query> = asked.iter().map(|(q, _)| q.clone()).collect();
+        let found = find_each(root, files, &queries);
+        let mut next: Vec<(Query, Option<String>)> = Vec::new();
+        for ((_, from), calls) in asked.iter().zip(found) {
+            for call in calls {
+                if out.len() >= UP_CAP {
+                    return out;
+                }
+                if let Some(within) = &call.site.enclosing
+                    && seen.insert(within.leaf().to_string())
+                    && let Ok(upper) = Query::parse(within.leaf())
+                {
+                    let place = format!("{}:{}:{}", call.path, call.site.line, call.site.column);
+                    next.push((upper, Some(place)));
+                }
+                out.push(Up {
+                    found: call,
+                    depth: level,
+                    from: from.clone(),
+                });
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        asked = next;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

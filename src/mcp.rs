@@ -2102,7 +2102,10 @@ mod tests {
         let resp = handle(&cfg, None, &req("initialize", json!({}))).unwrap();
         let text = resp["result"]["instructions"].as_str().unwrap();
         assert!(text.contains("call the `search` tool"), "got: {text}");
-        assert!(text.contains("`find_callers` and `find_callees`"), "got: {text}");
+        assert!(
+            text.contains("`find_callers` and `find_callees`"),
+            "got: {text}"
+        );
         assert!(!text.contains('\n'), "got: {text}");
     }
 

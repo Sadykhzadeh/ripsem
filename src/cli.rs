@@ -203,6 +203,12 @@ pub enum Command {
         /// Only files under these paths, as `--in` reads them. With none,
         /// every indexed file is searched.
         paths: Vec<String>,
+        /// How many levels of callers to list: 2 adds the calls of each function
+        /// a call sits in, 3 those of theirs, and so on. Above the first level a
+        /// function is asked for by its bare name, and each name once, so a
+        /// cycle ends where it returns. The list stops at 10000 calls.
+        #[arg(long, default_value_t = 1, value_name = "N", value_parser = tree_depth)]
+        depth: usize,
         #[command(flatten)]
         opts: SearchOpts,
     },
@@ -636,7 +642,12 @@ pub fn run(cli: Cli) -> Result<()> {
             vimgrep,
         } => cmd_outline(&root, &file, json, quiet, vimgrep),
         Command::Symbol { name, opts } => cmd_symbol(&root, &name, &opts),
-        Command::Callers { name, paths, opts } => cmd_callers(&root, &name, &paths, &opts),
+        Command::Callers {
+            name,
+            paths,
+            depth,
+            opts,
+        } => cmd_callers(&root, &name, &paths, depth, &opts),
         Command::Callees {
             name,
             paths,
@@ -1337,6 +1348,40 @@ impl Place for crate::callers::Found {
 }
 
 #[cfg(feature = "treesitter")]
+impl Place for crate::callers::Up {
+    fn path(&self) -> &str {
+        self.found.path()
+    }
+
+    fn start_line(&self) -> usize {
+        self.found.start_line()
+    }
+
+    fn header(&self, color: bool) -> String {
+        format!(
+            "{}{}",
+            "  ".repeat(self.depth - 1),
+            self.found.header(color)
+        )
+    }
+
+    fn snippet(&self) -> &str {
+        self.found.snippet()
+    }
+
+    fn vimgrep(&self) -> (usize, usize, &str) {
+        self.found.vimgrep()
+    }
+
+    fn json(&self) -> Value {
+        let mut row = self.found.json();
+        row["depth"] = json!(self.depth);
+        row["from"] = json!(self.from);
+        row
+    }
+}
+
+#[cfg(feature = "treesitter")]
 impl Place for crate::callees::Callee {
     fn path(&self) -> &str {
         &self.found.path
@@ -1751,7 +1796,13 @@ fn similar_line_hint(raw: &str, err: anyhow::Error) -> anyhow::Error {
 }
 
 #[cfg(feature = "treesitter")]
-fn cmd_callers(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> Result<()> {
+fn cmd_callers(
+    root: &Path,
+    name: &str,
+    paths: &[String],
+    depth: usize,
+    opts: &SearchOpts,
+) -> Result<()> {
     anyhow::ensure!(
         opts.min_score.is_none() && opts.regex.is_none(),
         "callers does not rank by score, so --min-score and -e do not apply"
@@ -1768,6 +1819,21 @@ fn cmd_callers(root: &Path, name: &str, paths: &[String], opts: &SearchOpts) -> 
         true => prefixes.into_iter().flatten().collect(),
         false => Vec::new(),
     };
+    if depth > 1 {
+        let up = pipeline::callers_up_page(
+            &config,
+            &query,
+            depth,
+            opts.limit,
+            opts.offset,
+            scope.as_ref(),
+            &prefixes,
+        )?;
+        // A tree with no call is told the way a lookup with no call is, below.
+        if !up.hits.is_empty() || opts.offset > 0 {
+            return show_places(up.hits, up.more, opts, shown(opts), &[]);
+        }
+    }
     let page = pipeline::callers_page(
         &config,
         &query,
@@ -1908,7 +1974,7 @@ fn cmd_callees(
 }
 
 #[cfg(not(feature = "treesitter"))]
-fn cmd_callers(_: &Path, _: &str, _: &[String], _: &SearchOpts) -> Result<()> {
+fn cmd_callers(_: &Path, _: &str, _: &[String], _: usize, _: &SearchOpts) -> Result<()> {
     anyhow::bail!(
         "this build has no call-site grammars, so `ripsem callers` is unavailable; \
          build with the default features"

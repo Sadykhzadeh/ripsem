@@ -1403,6 +1403,10 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
         cases.push(("### `symbol`", &["symbol", "retry_on_failure", "--json"]));
         cases.push(("### `callers`", &["callers", "is_empty", "--json"]));
         cases.push(("### `callees`", &["callees", "parse_header", "--json"]));
+        cases.push((
+            "### `callers --depth`",
+            &["callers", "retry_on_failure", "--depth", "2", "--json"],
+        ));
     }
     for (heading, args) in cases {
         let out = ripsem(&dir.path, args);
@@ -4765,6 +4769,87 @@ fn callees_declared_and_external_keep_one_kind_of_call_and_the_tree_links_its_le
             ("check", Some("src/store.rs:7:15")),
             ("helper", None),
         ]
+    );
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callers_depth_lists_who_calls_the_callers_once_per_name() {
+    let dir = TempDir::new();
+    dir.write(
+        "a.rs",
+        "fn top() {\n    mid();\n}\nfn mid() {\n    leaf();\n}\nfn leaf() {}\nfn side() {\n    leaf();\n}\n",
+    );
+    dir.write(
+        "b.rs",
+        "fn ping() {\n    pong();\n}\nfn pong() {\n    ping();\n    pong();\n}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let up = ripsem(&dir.path, &["callers", "leaf", "--depth", "3", "--vimgrep"]);
+    assert!(up.status.success(), "{}", stderr(&up));
+    assert_eq!(
+        stdout(&up),
+        "a.rs:5:5:leaf();\na.rs:9:5:leaf();\na.rs:2:5:mid();\n"
+    );
+    let one = stdout(&ripsem(&dir.path, &["callers", "leaf", "--vimgrep"]));
+    assert_eq!(one, "a.rs:5:5:leaf();\na.rs:9:5:leaf();\n");
+
+    let json: serde_json::Value = serde_json::from_str(&stdout(&ripsem(
+        &dir.path,
+        &["callers", "leaf", "--depth", "2", "--json"],
+    )))
+    .unwrap();
+    let rows: Vec<(u64, Option<&str>, &str)> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["depth"].as_u64().unwrap(),
+                c["from"].as_str(),
+                c["callee"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, None, "leaf"),
+            (1, None, "leaf"),
+            (2, Some("a.rs:5:5"), "mid")
+        ]
+    );
+
+    let text = stdout(&ripsem(&dir.path, &["callers", "leaf", "--depth", "2"]));
+    assert!(text.contains("\n  a.rs:2:5  fn top"), "{text}");
+
+    // A cycle ends where a name comes back.
+    let cycle = stdout(&ripsem(
+        &dir.path,
+        &["callers", "ping", "--depth", "8", "--vimgrep"],
+    ));
+    assert_eq!(
+        cycle,
+        "b.rs:5:5:ping();\nb.rs:2:5:pong();\nb.rs:6:5:pong();\n"
+    );
+
+    let none = ripsem(&dir.path, &["callers", "top", "--depth", "3"]);
+    assert!(none.status.success());
+    assert!(
+        stdout(&none).starts_with("no calls of top found, but top is declared"),
+        "{}",
+        stdout(&none)
+    );
+    let quiet = ripsem(&dir.path, &["callers", "top", "--depth", "3", "-q"]);
+    assert_eq!(quiet.status.code(), Some(1));
+    assert_eq!(
+        ripsem(&dir.path, &["callers", "top", "--depth", "9"])
+            .status
+            .code(),
+        Some(2)
     );
 }
 

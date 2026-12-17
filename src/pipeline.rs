@@ -1476,20 +1476,10 @@ impl Searcher {
         Ok(with_stale(self.places(hits, &[], &[], offset, end), stale))
     }
 
-    /// The page of call sites of `query` in the indexed files that `scope`
-    /// admits and that lie under one of `prefixes`, or in every indexed file
-    /// when there are none. Files are read in path order and the calls in
-    /// each in source order; the page is the window `offset` to `offset +
-    /// limit` of them.
+    /// The indexed files `scope` admits that lie under one of `prefixes`, or
+    /// all of them when there are none, in path order.
     #[cfg(feature = "treesitter")]
-    pub(crate) fn callers_page(
-        &self,
-        query: &crate::callers::Query,
-        limit: usize,
-        offset: usize,
-        scope: Option<&Scope>,
-        prefixes: &[String],
-    ) -> Result<CallPage> {
+    fn files_to_read(&self, scope: Option<&Scope>, prefixes: &[String]) -> Result<Vec<&str>> {
         if let Some(scope) = scope
             && !self.index.covers(scope)
         {
@@ -1509,7 +1499,46 @@ impl Searcher {
                 None => Scope::under(&prefixes[0]).nothing_matches(),
             });
         }
-        let names: Vec<&str> = files.into_iter().collect();
+        Ok(files.into_iter().collect())
+    }
+
+    /// The page of an upward call tree of `query`: `depth` levels of calls, read
+    /// from the files as [`Searcher::callers_page`] reads them, the window
+    /// `offset` to `offset + limit` of them.
+    #[cfg(feature = "treesitter")]
+    pub(crate) fn callers_up_page(
+        &self,
+        query: &crate::callers::Query,
+        depth: usize,
+        limit: usize,
+        offset: usize,
+        scope: Option<&Scope>,
+        prefixes: &[String],
+    ) -> Result<UpPage> {
+        let names = self.files_to_read(scope, prefixes)?;
+        let found = crate::callers::find_up(&self.root, &names, query, depth);
+        let end = offset.saturating_add(limit);
+        Ok(UpPage {
+            more: found.len() > end,
+            hits: found.into_iter().skip(offset).take(limit).collect(),
+        })
+    }
+
+    /// The page of call sites of `query` in the indexed files that `scope`
+    /// admits and that lie under one of `prefixes`, or in every indexed file
+    /// when there are none. Files are read in path order and the calls in
+    /// each in source order; the page is the window `offset` to `offset +
+    /// limit` of them.
+    #[cfg(feature = "treesitter")]
+    pub(crate) fn callers_page(
+        &self,
+        query: &crate::callers::Query,
+        limit: usize,
+        offset: usize,
+        scope: Option<&Scope>,
+        prefixes: &[String],
+    ) -> Result<CallPage> {
+        let names = self.files_to_read(scope, prefixes)?;
         let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
         let (declared, stale) = match found.is_empty() && offset == 0 {
@@ -2100,6 +2129,40 @@ pub fn callers_page(
         found = fresh.callers_page(query, limit, offset, scope, prefixes);
         leave_to_exit(fresh.index);
     }
+    leave_to_exit(searcher.index);
+    found
+}
+
+/// The calls a page of an upward call tree of `ripsem callers --depth` shows.
+#[cfg(feature = "treesitter")]
+pub struct UpPage {
+    pub hits: Vec<crate::callers::Up>,
+    pub more: bool,
+}
+
+/// The upward call tree of `query`, read the way [`callers_page`] reads the
+/// index. See [`Searcher::callers_up_page`] for the arguments.
+#[cfg(feature = "treesitter")]
+pub fn callers_up_page(
+    config: &Config,
+    query: &crate::callers::Query,
+    depth: usize,
+    limit: usize,
+    offset: usize,
+    scope: Option<&Scope>,
+    prefixes: &[String],
+) -> Result<UpPage> {
+    build_first_index(config)?;
+    if !config.index_path().exists() {
+        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+    }
+    let embedder = Arc::new(LazyEmbedder::new(config));
+    let (refreshed, _) = refresh(config, &[]);
+    let searcher = match refreshed {
+        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
+        None => open_with(config, embedder),
+    }?;
+    let found = searcher.callers_up_page(query, depth, limit, offset, scope, prefixes);
     leave_to_exit(searcher.index);
     found
 }
