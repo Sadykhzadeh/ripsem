@@ -2520,6 +2520,7 @@ fn sort_path_is_refused_with_count_by_file_but_not_with_files_with_matches() {
     for args in [
         vec!["search", "verify password", "-c", "--sort", "path"],
         vec!["similar", "src/login.rs", "-c", "--sort", "path"],
+        vec!["callers", "login", "-c", "--sort", "path"],
     ] {
         let out = ripsem(&dir.path, &args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");

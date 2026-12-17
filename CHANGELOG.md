@@ -478,6 +478,8 @@
   deep.
 - `symbol -0` is refused with `--json`, `--vimgrep` or `-q`, as `search -0` is; it was accepted
   and ignored there, so `ripsem symbol name -0 --json` printed JSON where the flag asked for NUL-ended paths.
+- `callers --count-by-file --sort path` is refused, as it is for `search` and `similar`; it ran and the
+  sort changed nothing.
 
 ## 0.4.0 (2026-12-14)
 
