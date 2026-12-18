@@ -81,6 +81,17 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     );
     let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None, None)];
     while let Some((node, parent, scope, owner, receiver)) = pending.pop() {
+        // The body of a `#define` is one piece of text to the grammar, so it is read for calls here.
+        if matches!(spec.name, "c" | "cpp")
+            && node.kind() == "preproc_arg"
+            && parent.is_some_and(|p| matches!(p.kind(), "preproc_def" | "preproc_function_def"))
+        {
+            for mut site in macro_body_calls(&node, text) {
+                site.enclosing = scope.as_deref().cloned();
+                sites.push(site);
+            }
+            continue;
+        }
         // The grammar leaves the substitutions of a heredoc body out when a line starts with a
         // blank, so the body is read for them here, and only when its delimiter is unquoted.
         if spec.name == "bash" && node.kind() == "heredoc_body" {
@@ -215,6 +226,114 @@ fn page_script_calls(text: &str) -> Vec<CallSite> {
     }
     sites.sort_by_key(|site| (site.line, site.column));
     sites
+}
+
+/// The calls in the body of a C `#define`, which the grammar keeps as one piece of text: each name
+/// followed by `(`, outside strings, character constants and comments, and no keyword.
+fn macro_body_calls(body: &Node, text: &str) -> Vec<CallSite> {
+    let source = &text.as_bytes()[body.start_byte()..body.end_byte()];
+    let mut found = Vec::new();
+    let (mut row, mut line_start) = (body.start_position().row, None::<usize>);
+    let mut at = 0;
+    while at < source.len() {
+        match source[at] {
+            b'\n' => {
+                row += 1;
+                line_start = Some(at + 1);
+                at += 1;
+            }
+            quote @ (b'"' | b'\'') => {
+                at += 1;
+                while at < source.len() && source[at] != quote && source[at] != b'\n' {
+                    at += if source[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            b'/' if source.get(at + 1) == Some(&b'*') => {
+                at += 2;
+                while at < source.len() && !source[at..].starts_with(b"*/") {
+                    if source[at] == b'\n' {
+                        row += 1;
+                        line_start = Some(at + 1);
+                    }
+                    at += 1;
+                }
+                at += 2;
+            }
+            b'/' if source.get(at + 1) == Some(&b'/') => {
+                while at < source.len() && source[at] != b'\n' {
+                    at += 1;
+                }
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = at;
+                while at < source.len()
+                    && (source[at].is_ascii_alphanumeric() || source[at] == b'_')
+                {
+                    at += 1;
+                }
+                let word = &text[body.start_byte() + start..body.start_byte() + at];
+                if matches!(
+                    word,
+                    "__attribute__" | "__declspec" | "__asm__" | "__asm" | "asm" | "_Pragma"
+                ) {
+                    let mut depth = 0usize;
+                    while at < source.len() {
+                        match source[at] {
+                            b'(' => depth += 1,
+                            b')' => depth = depth.saturating_sub(1),
+                            b'\n' => {
+                                row += 1;
+                                line_start = Some(at + 1);
+                            }
+                            _ => {}
+                        }
+                        at += 1;
+                        if depth == 0 && source[at - 1] == b')' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                let mut next = at;
+                while source.get(next).is_some_and(|b| *b == b' ' || *b == b'\t') {
+                    next += 1;
+                }
+                let keyword = matches!(
+                    word,
+                    "if" | "while"
+                        | "for"
+                        | "switch"
+                        | "return"
+                        | "sizeof"
+                        | "defined"
+                        | "do"
+                        | "else"
+                        | "case"
+                        | "typeof"
+                        | "__typeof__"
+                        | "alignof"
+                        | "_Alignof"
+                );
+                if source.get(next) == Some(&b'(') && !keyword {
+                    let column = match line_start {
+                        Some(begin) => start - begin,
+                        None => body.start_position().column + start,
+                    };
+                    found.push(CallSite {
+                        callee: word.to_string(),
+                        qualifier: Vec::new(),
+                        line: row + 1,
+                        column: column + 1,
+                        file_name: false,
+                        enclosing: None,
+                    });
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    found
 }
 
 /// Whether the heredoc whose body is read under `redirect` expands `$( )` and backticks: its
@@ -2268,6 +2387,22 @@ mod tests {
         assert_eq!(
             sites("a.c", c),
             ["one 5:5 in fn fold", "two 9:5 in fn fold"]
+        );
+    }
+
+    #[test]
+    fn c_calls_in_the_body_of_a_define_are_calls_in_the_macro() {
+        let c = "#define TWICE(x) helper(x) + helper(x)\n#define MSG \"x (\" AS_TEXT(N) \" y\" /* skip(1) */\n#define LONG(a) \\\n  do { if (a) first(a); \\\n  return second(a, sizeof(a)); } while (0)\n#define PLAIN 1\n#pragma warning(disable : 4996)\n#define FMT __attribute__((format(printf, 1, 2)))\nint f(void) { return real(); }\n";
+        assert_eq!(
+            sites("a.c", c),
+            [
+                "helper 1:18 in macro TWICE",
+                "helper 1:30 in macro TWICE",
+                "AS_TEXT 2:19 in macro MSG",
+                "first 4:15 in macro LONG",
+                "second 5:10 in macro LONG",
+                "real 9:22 in fn f"
+            ]
         );
     }
 

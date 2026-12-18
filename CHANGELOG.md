@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callers` and `callees` find the calls in the body of a C or C++ `#define`: `#define TWICE(x) helper(x) + helper(x)` is now two calls of `helper` made in the macro `TWICE`, also in a body that runs over several lines with a backslash. A name in a string, a character constant or a comment, a keyword such as `sizeof`, and what follows `__attribute__`, `__declspec` or `asm` are no calls, nor is the text of a `#pragma`.
 - A Bash assignment with a variable after a colon, `OPTS=$OPTS:$Port,crlf,fork`, no longer lists `Port,crlf,fork` as a command it runs: the grammar reads the second expansion as a command name, and `callees` showed a call of a name that is a piece of a word.
 
 - A C or C++ function that opens the same brace in each branch of an `#if`, `for (;!ready;) {` then `#else` then `for (;;) {`, with one `}` for both, is declared again: the file failed to parse and the function, such as `uv__async_io` in libuv, was left out of `outline`, `symbol` and `callers`. The `#else` branch is read as blank on the retry for such a conditional, which has only one `#else` and no other directive inside it. The chunking revision moves from 109 to 110, so an index built before this change reads such files again.
