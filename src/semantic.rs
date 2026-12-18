@@ -461,7 +461,8 @@ fn rename_modifier_calls(text: &str) -> Option<String> {
 fn blank_bare_macros(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = "";
-    for line in text.split_inclusive('\n') {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    for (at, line) in lines.iter().copied().enumerate() {
         let body = line.trim_end_matches(['\n', '\r']);
         let name = body.trim();
         let macro_name = name.len() > 2
@@ -472,6 +473,24 @@ fn blank_bare_macros(text: &str) -> String {
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
         // After a comma the name is the last member of an enum, not a macro.
         let macro_name = macro_name && !last.ends_with(',');
+        // A macro called alone on a line, `DEFINE_GETTER(a)`, with no semicolon and no body after it.
+        let call = body.find('(').is_some_and(|open| {
+            let head = &body[..open];
+            head.len() > 2
+                && head.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                && head.chars().any(|c| c.is_ascii_uppercase())
+                && head
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && body.ends_with(')')
+                && body.matches('(').count() == body.matches(')').count()
+                && !last.ends_with([',', '(', '\\'])
+                && !lines[at + 1..]
+                    .iter()
+                    .find(|l| !l.trim().is_empty())
+                    .is_some_and(|l| l.trim_start().starts_with('{'))
+        });
+        let macro_name = macro_name || call;
         if !name.is_empty() {
             last = name;
         }

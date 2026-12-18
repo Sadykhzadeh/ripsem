@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 105;
+const REVISION: u32 = 106;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (105, expected),
+            (106, expected),
             "{seen}"
         );
     }
@@ -1987,6 +1987,18 @@ mod cutting {
         assert_eq!(
             declared_labels("a.php", class),
             ["mod A", "fn A::r", "class A::C", "fn A::C::m"]
+        );
+    }
+
+    #[test]
+    fn a_c_macro_call_on_a_line_of_its_own_does_not_hide_the_typedef_after_it() {
+        let c = "DEFINE_GETTER(a)\ntypedef struct node { int v; } node_t;\nstatic int g(void) { return 2; }\n";
+        let labels = declared_labels("a.c", c);
+        assert!(labels.contains(&"type node_t".to_string()), "{labels:?}");
+        assert!(labels.contains(&"fn g".to_string()), "{labels:?}");
+        assert!(
+            !labels.contains(&"fn DEFINE_GETTER".to_string()),
+            "{labels:?}"
         );
     }
 
