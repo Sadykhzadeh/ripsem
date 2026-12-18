@@ -452,7 +452,10 @@ fn utf8_or_windows_1252(bytes: &[u8]) -> Cow<'_, str> {
         Err(_) => {
             let lossy = String::from_utf8_lossy(bytes);
             let stray = lossy.matches('\u{FFFD}').count();
-            if stray * 100 <= bytes.len() {
+            // Accents in a mostly ASCII file are rare, so a few stray bytes alone do
+            // not say the file is UTF-8: it must hold some valid UTF-8 beyond ASCII.
+            let has_utf8 = lossy.chars().any(|c| !c.is_ascii() && c != '\u{FFFD}');
+            if stray * 100 <= bytes.len() && has_utf8 {
                 return Cow::Owned(lossy.into_owned());
             }
             Cow::Owned(
@@ -1311,6 +1314,33 @@ mod tests {
         let mut bytes = head.as_bytes().to_vec();
         bytes.extend_from_slice(b"\xE9ok\n");
         assert_eq!(decode_text(&bytes), format!("{head}\u{FFFD}ok\n"));
+    }
+
+    #[test]
+    fn a_windows_1252_file_with_few_accents_keeps_them() {
+        let mut bytes = "plain ascii words in a long line of text ".repeat(8).into_bytes();
+        bytes.extend_from_slice(b"caf\xE9 \x93quoted\x94\n");
+        assert!(bytes.len() > 300);
+        let text = decode_text(&bytes).into_owned();
+        assert!(text.ends_with("caf\u{e9} \u{201c}quoted\u{201d}\n"), "{text:?}");
+    }
+
+    #[test]
+    fn utf_16_without_a_mark_reads_in_either_order_and_a_short_one_is_binary() {
+        let text = "fn main() { println!(\"hi\"); }\n";
+        let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(decode_text(&le), text);
+        assert_eq!(decode_text(&be), text);
+        assert!(!reads_as_text(&le[..10]));
+        let dir = TempDir::new();
+        std::fs::write(dir.path().join("a.rs"), &le).unwrap();
+        let found = collect(&config_at(dir.path())).unwrap();
+        assert_eq!(names(&found), ["a.rs"]);
+        // The same file saved in another encoding is another file to the index.
+        let before = content_hash(&le);
+        assert_ne!(before, content_hash(text.as_bytes()));
+        assert_eq!(decode_text(&le), decode_text(text.as_bytes()));
     }
 
     #[test]
