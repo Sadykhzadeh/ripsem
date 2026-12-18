@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Rust `impl Tr for u8` or `impl Tr for fn(u8) -> u8`, a type with no name in it, is declared as an impl of that type and its methods as `u8::name`, where the impl was left out and its methods were listed bare. The chunking revision moves from 107 to 108, so an index built before this change reads such files again.
+
 - A Rust `impl Trait for &'a Type` is declared as an impl of `Type`, and its methods as `Type::name`, where the lifetime was taken for the type (`impl a`, `fn a::next`); `impl Trait for &'static str` is an impl of `str`. The chunking revision moves from 106 to 107, so an index built before this change reads such files again.
 
 - Indexing source files takes 14% fewer instructions (4.41 G to 3.79 G for 190 files, mostly Rust, the same index byte for byte): the passes that look for declarations skip a subtree in which nothing declares anything, which they walked again for every record. Cold index of a 2,877-file tree: 2.31 s to 1.80 s, best of 7.

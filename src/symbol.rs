@@ -883,6 +883,12 @@ fn declared_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
     // A PHP constant, `const A = 1, B = 2;`, names each of its elements by its first child.
     named.or_else(|| match node.kind() {
         "const_element" => node.named_child(0).and_then(|n| identifier_span(&n)),
+        // `impl Tr for u8` and `impl Tr for fn(u8) -> u8` have no identifier in the type, so the
+        // whole type names the impl.
+        "impl_item" => {
+            let ty = node.child_by_field_name("type")?;
+            Some((ty.start_byte(), ty.end_byte()))
+        }
         // An anonymous Scala given has no name: `given Show[Int] with` is named from its type
         // by `named`, so its name is the source from `given` to the end of the type.
         "given_definition" => Some((
