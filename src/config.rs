@@ -365,6 +365,9 @@ fn check_config_file(path: &Path) -> Result<()> {
             "{} is not a regular file; ripsem keeps its configuration in a file of the project itself",
             show_path(path)
         ),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(e).with_context(|| format!("reading {}", show_path(path)))
+        }
         _ => Ok(()),
     }
 }
@@ -546,6 +549,26 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    /// A data directory the process may not enter is an error that says so,
+    /// not a project with no configuration and no index.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_data_directory_is_an_error_not_a_missing_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        dir.write(".ripsem/config.toml", "backend = \"hash\"\n");
+        let data = dir.path().join(".ripsem");
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let can_enter = std::fs::read_dir(&data).is_ok();
+        let loaded = Config::load(dir.path());
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if can_enter {
+            return;
+        }
+        let err = format!("{:#}", loaded.unwrap_err());
+        assert!(err.contains("Permission denied"), "{err}");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A project directory whose `.ripsem` the process may not enter is an error that says "Permission denied", for `status`, `watch` and the rest, where it was read as a project with no configuration and an index that is missing.
 - `ripsem completions` no longer offers `-e`, `--min-score`, `-A`, `-B` and `-C` for `callers` and `callees`, whose help leaves them out.
 - The help of `--context`, `-A`, `-B` and `-C` says they are ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`, and the help of `-q` says it still prints nothing with `--json`, `-l` or `-c`; the options behave as before.
 - A `!` at the start of an `exclude` pattern in `config.toml` is refused when the file is read, so `ripsem status` and every other command report it at once, where only a command that walked the tree did.
