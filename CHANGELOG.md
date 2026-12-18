@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C or C++ prototype that ends in an attribute macro on the next line, `CURL_EXTERN int curl_mprintf(const char *format, ...)` then `  CURL_PRINTF(1, 2);` or `  WARN_UNUSED_RESULT;`, is declared: the file failed to parse and every such prototype in it was left out of `outline` and `symbol`. The macro line is read as blank on the retry. On curl and libuv (607 C files) 16 declarations are gained in two headers and none lost. The chunking revision moves from 110 to 111, so an index built before this change reads such files again.
 - A C or C++ `#define` that calls its own parameter, `#define CALL(f) f(1)`, no longer lists a call of `f` for the macro: the parameter names are no functions.
 - A closing parenthesis in a quoted string inside a `$( )` of an unquoted Bash heredoc, `$(first ")" ; second)`, no longer ends the substitution, so the calls after it are found; a substitution nested inside a double-quoted string of that `$( )` is still read as plain text.
 - `callers` and `callees` find the calls in the body of a C or C++ `#define`: `#define TWICE(x) helper(x) + helper(x)` is now two calls of `helper` made in the macro `TWICE`, also in a body that runs over several lines with a backslash. A name in a string, a character constant or a comment, a keyword such as `sizeof`, and what follows `__attribute__`, `__declspec` or `asm` are no calls, nor is the text of a `#pragma`.

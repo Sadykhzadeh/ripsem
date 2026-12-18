@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 110;
+const REVISION: u32 = 111;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (110, expected),
+            (111, expected),
             "{seen}"
         );
     }
@@ -2036,6 +2036,15 @@ mod cutting {
     fn a_c_function_with_two_openings_for_each_branch_of_an_if_is_declared() {
         let c = "void io(int fd) {\n  int r;\n#if HAVE_USER\n  for (;!ready;) {\n#else\n  for (;;) {\n#endif\n    r = read(fd);\n    if (r == 1)\n      break;\n  }\n}\n\nstatic int after(void) { return 1; }\n";
         assert_eq!(declared_labels("a.c", c), ["fn io", "fn after"]);
+    }
+
+    #[test]
+    fn c_prototypes_ending_in_an_attribute_macro_on_the_next_line_are_declared() {
+        let c = "CURL_EXTERN int curl_mprintf(const char *format, ...)\n  CURL_TEMP_PRINTF(1, 2);\nCURLcode dyn_add(struct dynbuf *s, const char *str)\n  WARN_UNUSED_RESULT;\nCURLcode dyn_addf(struct dynbuf *s, const char *fmt, ...)\n  WARN_UNUSED_RESULT CURL_PRINTF(2, 3);\n\nstatic int after(void) { return 1; }\n";
+        assert_eq!(
+            declared_labels("a.h", c),
+            ["fn curl_mprintf", "fn dyn_add", "fn dyn_addf", "fn after"]
+        );
     }
 
     #[test]

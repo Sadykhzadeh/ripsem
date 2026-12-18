@@ -100,6 +100,14 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
                 return Some(again);
             }
         }
+        let trailed = blank_trailing_macros(&blanked);
+        if trailed != blanked
+            && let Some(again) = parser.parse(trailed.as_bytes(), None)
+            && !again.root_node().has_error()
+        {
+            return Some(again);
+        }
+        let blanked = trailed;
         let bare = blank_bare_macros(&blanked);
         if bare != blanked
             && let Some(again) = parser.parse(bare.as_bytes(), None)
@@ -644,6 +652,50 @@ fn blank_conditionals(text: &str) -> String {
             out.push_str(&line[body.len()..]);
         } else {
             out.push_str(line);
+        }
+    }
+    out
+}
+
+/// `text` with a trailing macro line replaced by spaces up to its `;`: a line of upper-case names,
+/// each with arguments or not, that follows a line ending in `)` and ends in `;`, as in
+/// `int f(int a)` then `  WARN_UNUSED_RESULT CURL_PRINTF(1, 2);`.
+fn blank_trailing_macros(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut previous = "";
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let trimmed = body.trim();
+        let mut macro_line = false;
+        if previous.ends_with(')')
+            && body.starts_with([' ', '\t'])
+            && let Some(list) = trimmed.strip_suffix(';')
+        {
+            let mut rest = list.trim();
+            macro_line = !rest.is_empty();
+            while macro_line && !rest.is_empty() {
+                let word = rest
+                    .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                    .unwrap_or(rest.len());
+                macro_line = word >= 3 && rest[..word].chars().any(|c| c.is_ascii_uppercase());
+                rest = rest[word..].trim_start();
+                if macro_line && rest.starts_with('(') {
+                    match rest.find(')') {
+                        Some(close) => rest = rest[close + 1..].trim_start(),
+                        None => macro_line = false,
+                    }
+                }
+            }
+        }
+        if macro_line {
+            let keep = body.rfind(';').unwrap_or(body.len());
+            out.extend(body[..keep].chars().map(|c| " ".repeat(c.len_utf8())));
+            out.push_str(&line[keep..]);
+        } else {
+            out.push_str(line);
+        }
+        if !trimmed.is_empty() {
+            previous = trimmed;
         }
     }
     out
