@@ -923,4 +923,83 @@ mod tests {
         }
         assert_eq!(example, default);
     }
+
+    #[test]
+    fn a_bad_setting_is_refused_with_the_file_and_the_key() {
+        let cases = [
+            ("chunk_lines = \"forty\"\n", "chunk_lines"),
+            ("chunk_lines = -1\n", "chunk_lines"),
+            ("chunk_lines = 99999999999999999999\n", "chunk_lines"),
+            ("chunk_lines = 4.5\n", "chunk_lines"),
+            ("max_file_kb = true\n", "max_file_kb"),
+            ("exclude = \"vendor\"\n", "exclude"),
+            ("exclude = [1, 2]\n", "exclude"),
+            ("skip_generated = \"no\"\n", "skip_generated"),
+            ("backend = \"gpu\"\n", "gpu"),
+            ("model = 3\n", "model"),
+            ("chunk_lines = 10\nchunk_lines = 20\n", "chunk_lines"),
+            ("[chunk_lines]\nx = 1\n", "chunk_lines"),
+            ("unknown_key = 1\n", "unknown_key"),
+            ("chunk_lines = 10\r\nchunk_lines = x\r\n", "chunk_lines"),
+        ];
+        for (text, key) in cases {
+            for prefix in ["", "\u{feff}"] {
+                let dir = TempDir::new();
+                dir.write(".ripsem/config.toml", &format!("{prefix}{text}"));
+                let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+                assert!(err.contains("config.toml"), "{text:?}: {err}");
+                assert!(err.contains(key), "{text:?}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn mutated_config_files_never_panic() {
+        let base = "# search settings\nbackend = \"hash\"\nmodel = \"bge-small-en-v1.5\"\nchunk_lines = 40\n\nexclude = [\"vendor/\", \"*.min.js\"]  # skipped\nskip_generated = true\n";
+        let pieces = [
+            "\"", "'", "[", "]", "=", "#", "\n", "\r\n", "\\", "\u{feff}", "\0", "é", "😀", "-1",
+            "1e999", "\"\"\"", "[[x]]", ".", "\t",
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut step = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state as usize) % bound
+        };
+        for _ in 0..2_000 {
+            let mut text = base.to_string();
+            for _ in 0..1 + step(4) {
+                let at = (0..=step(text.len() + 1))
+                    .rev()
+                    .find(|&i| text.is_char_boundary(i))
+                    .unwrap();
+                match step(3) {
+                    0 => text.insert_str(at, pieces[step(pieces.len())]),
+                    1 => {
+                        if let Some(c) = text[at..].chars().next() {
+                            text.replace_range(at..at + c.len_utf8(), "");
+                        }
+                    }
+                    _ => text.truncate(at),
+                }
+            }
+            let dir = TempDir::new();
+            dir.write(".ripsem/config.toml", &text);
+            let loaded = Config::load(dir.path());
+            if let Ok(config) = &loaded {
+                let _ = config.save_setting("model");
+                let _ = config.save_setting("backend");
+            }
+            let _ = set_setting(&text, "model", "\"x\"");
+            if let Ok(rewritten) = std::fs::read_to_string(dir.path().join(".ripsem/config.toml"))
+                && loaded.is_ok()
+            {
+                assert!(
+                    toml_from_file::<Config>(&rewritten).is_ok(),
+                    "{text:?} became {rewritten:?}"
+                );
+            }
+        }
+    }
 }
