@@ -586,4 +586,82 @@ mod tests {
         }
         assert!(found.iter().all(|(s, e)| e - s < 50), "{found:?}");
     }
+
+    #[test]
+    fn random_lines_are_cut_without_losing_a_line_or_a_boundary() {
+        let pieces = [
+            "key: value",
+            "  child: 1",
+            "    deep: 2",
+            "\tTabbed: 3",
+            "- item",
+            "  - nested",
+            "-",
+            "---",
+            "--- !tag",
+            "...",
+            "# comment",
+            "",
+            "  ",
+            "run: |",
+            "  echo hi",
+            "    more",
+            "x: &a [1, 2]",
+            "y: *a",
+            "[table]",
+            "[[bin]]",
+            "name = \"x\"",
+            "}",
+            "]",
+            "\"quoted: key\": 1",
+            "? complex",
+            ": value",
+            "key:    ",
+            "\r",
+            "é: 1",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut step = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state as usize) % bound
+        };
+        for round in 0..3_000 {
+            let count = 1 + step(40);
+            let lines: Vec<&str> = (0..count).map(|_| pieces[step(pieces.len())]).collect();
+            let text = lines.join(if round % 2 == 0 { "\n" } else { "\r\n" });
+            let max = 1 + step(8);
+            for toml in [false, true] {
+                let chunks = match toml {
+                    true => chunk_toml(&text, max, 4, 1),
+                    false => chunk(&text, max, 4, 1),
+                };
+                let Some(chunks) = chunks else {
+                    assert!(text.lines().next().is_none(), "{text:?}");
+                    continue;
+                };
+                let source: Vec<&str> = text.lines().collect();
+                let mut covered = vec![false; source.len()];
+                for c in &chunks {
+                    assert!(1 <= c.start_line && c.start_line <= c.end_line, "{text:?}");
+                    assert!(c.end_line <= source.len(), "{text:?}");
+                    let range = c.start_line - 1..c.end_line;
+                    covered[range.clone()].fill(true);
+                    assert!(!c.text.trim().is_empty(), "{text:?}");
+                }
+                for (i, line) in source.iter().enumerate() {
+                    assert!(
+                        covered[i] || line.trim().is_empty(),
+                        "line {} lost in {text:?} (toml {toml}, max {max}): {chunks:?}",
+                        i + 1,
+                        chunks = chunks
+                            .iter()
+                            .map(|c| (c.start_line, c.end_line))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
 }
