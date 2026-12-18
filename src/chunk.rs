@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 109;
+const REVISION: u32 = 110;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (109, expected),
+            (110, expected),
             "{seen}"
         );
     }
@@ -2030,6 +2030,12 @@ mod cutting {
             !labels.contains(&"fn DEFINE_GETTER".to_string()),
             "{labels:?}"
         );
+    }
+
+    #[test]
+    fn a_c_function_with_two_openings_for_each_branch_of_an_if_is_declared() {
+        let c = "void io(int fd) {\n  int r;\n#if HAVE_USER\n  for (;!ready;) {\n#else\n  for (;;) {\n#endif\n    r = read(fd);\n    if (r == 1)\n      break;\n  }\n}\n\nstatic int after(void) { return 1; }\n";
+        assert_eq!(declared_labels("a.c", c), ["fn io", "fn after"]);
     }
 
     #[test]

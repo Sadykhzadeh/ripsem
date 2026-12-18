@@ -92,6 +92,14 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         {
             return Some(again);
         }
+        if let Some(twin) = blank_twin_openings(text) {
+            let twin = blank_conditionals(&twin);
+            if let Some(again) = parser.parse(twin.as_bytes(), None)
+                && !again.root_node().has_error()
+            {
+                return Some(again);
+            }
+        }
         let bare = blank_bare_macros(&blanked);
         if bare != blanked
             && let Some(again) = parser.parse(bare.as_bytes(), None)
@@ -639,6 +647,66 @@ fn blank_conditionals(text: &str) -> String {
         }
     }
     out
+}
+
+/// `text` with the `#else` branch of an `#if` replaced by spaces when both branches open the same
+/// number of braces and close none, as in `#if A`, `for (;a;) {`, `#else`, `for (;;) {`, `#endif`,
+/// where one `}` closes whichever branch is read. Only a conditional with one `#else` and no other
+/// directive inside it is read. `None` when no branch is changed. Keeps every byte offset.
+fn blank_twin_openings(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let word = |line: &str| -> Option<String> {
+        let rest = line.trim_start().strip_prefix('#')?.trim_start();
+        let w: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+        Some(w)
+    };
+    let net = |lines: &[&str]| -> i64 {
+        lines
+            .iter()
+            .map(|l| l.matches('{').count() as i64 - l.matches('}').count() as i64)
+            .sum()
+    };
+    let mut blank = vec![false; lines.len()];
+    let mut at = 0;
+    while at < lines.len() {
+        if matches!(word(lines[at]).as_deref(), Some("if" | "ifdef" | "ifndef")) {
+            let mut other = None;
+            let mut end = None;
+            for (i, line) in lines.iter().enumerate().skip(at + 1) {
+                match word(line).as_deref() {
+                    Some("else") if other.is_none() => other = Some(i),
+                    Some("endif") => {
+                        end = Some(i);
+                        break;
+                    }
+                    Some("if" | "ifdef" | "ifndef" | "elif" | "else") => break,
+                    _ => {}
+                }
+            }
+            if let (Some(other), Some(end)) = (other, end) {
+                let first = net(&lines[at + 1..other]);
+                if first > 0 && first == net(&lines[other + 1..end]) {
+                    blank[other + 1..end].fill(true);
+                }
+                at = end;
+            }
+        }
+        at += 1;
+    }
+    blank.iter().any(|b| *b).then(|| {
+        let mut out = String::with_capacity(text.len());
+        for (line, blanked) in lines.iter().zip(&blank) {
+            let body = line.trim_end_matches(['\n', '\r']);
+            match blanked {
+                true => {
+                    out.extend(body.chars().map(|c| " ".repeat(c.len_utf8())));
+                    out.push_str(&line[body.len()..]);
+                }
+                false => out.push_str(line),
+            }
+        }
+        out
+    })
 }
 
 /// Whether the file's root holds an error node of its own, as opposed to an error inside a
