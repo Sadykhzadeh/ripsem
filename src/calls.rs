@@ -409,6 +409,10 @@ fn call_of<'t>(
         // variable, a quoted string or a substitution names nothing here.
         ("bash", "command") => {
             let name = node.child_by_field_name("name")?;
+            // `A=$B:$C,d` reads `C,d` as a command: a name just after a `$` is part of an expansion.
+            if name.start_byte() > 0 && text.as_bytes()[name.start_byte() - 1] == b'$' {
+                return None;
+            }
             let word = name.named_child(0).filter(|w| w.kind() == "word")?;
             (name.named_child_count() == 1).then_some((word, Vec::new()))
         }
@@ -2689,6 +2693,12 @@ mod tests {
                 "after_blank 12:17 in fn main",
             ]
         );
+    }
+
+    #[test]
+    fn bash_an_assignment_with_a_variable_after_a_colon_is_not_a_call_of_the_rest() {
+        let src = "run() {\n  OPTS=$OPTS:$Port,crlf,fork\n  start\n}\n";
+        assert_eq!(sites("a.sh", src), ["start 3:3 in fn run"]);
     }
 
     #[test]

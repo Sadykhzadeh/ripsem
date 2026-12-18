@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Bash assignment with a variable after a colon, `OPTS=$OPTS:$Port,crlf,fork`, no longer lists `Port,crlf,fork` as a command it runs: the grammar reads the second expansion as a command name, and `callees` showed a call of a name that is a piece of a word.
 
 - A C or C++ function that opens the same brace in each branch of an `#if`, `for (;!ready;) {` then `#else` then `for (;;) {`, with one `}` for both, is declared again: the file failed to parse and the function, such as `uv__async_io` in libuv, was left out of `outline`, `symbol` and `callers`. The `#else` branch is read as blank on the retry for such a conditional, which has only one `#else` and no other directive inside it. The chunking revision moves from 109 to 110, so an index built before this change reads such files again.
 
