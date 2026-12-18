@@ -480,7 +480,7 @@ one declaration, the calls inside that declaration are listed too, indented two
 spaces for each level, and the JSON of each call carries its `depth`. A
 declaration is opened the first time a call leads to it, so a function that
 calls itself, or two that call each other, end where the tree returns to one it
-has shown, and a tree stops at 10000 calls. `-k` and `--offset` page the whole
+has shown, and a tree stops at 10000 calls and says so, on stderr, at the end of its last page. `-k` and `--offset` page the whole
 tree in the order it is printed, and `-l` lists every file it reaches. The
 lines of the declarations below the first come from the index as it stood
 when the command started.

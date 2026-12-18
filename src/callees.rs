@@ -84,6 +84,8 @@ pub struct Walk {
 pub struct Tree {
     pub calls: Vec<Callee>,
     pub opened: Vec<String>,
+    /// The list was cut at [`TREE_CAP`], so calls past the last one are not in it.
+    pub capped: bool,
 }
 
 /// What a call can lead to: a function, or a type built by calling it.
@@ -240,6 +242,9 @@ impl<'a> Known<'a> {
 /// stays an answer that can be read.
 pub const TREE_CAP: usize = 10_000;
 
+/// What is said when a tree was cut at [`TREE_CAP`], by the command and the MCP tool alike.
+pub const TREE_CAP_NOTE: &str = "the call tree stops at 10000 calls; ask with fewer levels, or with only the declared or the external calls, to see the rest";
+
 /// The calls inside `start`, each followed by the calls inside the one
 /// declaration it leads to, down to `walk.depth` levels, and only those
 /// `walk.only` keeps. A declaration is opened once, the first time a call
@@ -251,6 +256,7 @@ pub fn tree(root: &Path, known: &Known, start: &Declared, walk: Walk) -> Tree {
     let mut all = Tree {
         calls: Vec::new(),
         opened: vec![start.0.clone()],
+        capped: false,
     };
     let mut kept = 0;
     open(
@@ -278,9 +284,6 @@ fn open(
     kept: &mut usize,
 ) {
     for (found, written) in calls_in(root, &from.0, &from.1) {
-        if *kept >= TREE_CAP {
-            return;
-        }
         let resolved = known.resolve(&found.site.callee, &found.site.qualifier, &found.path);
         let place = format!("{}:{}:{}", found.path, found.site.line, found.site.column);
         let next = match &resolved {
@@ -288,6 +291,10 @@ fn open(
             _ => None,
         };
         if walk.only.keeps(&resolved) {
+            if *kept >= TREE_CAP {
+                out.capped = true;
+                return;
+            }
             *kept += 1;
             out.calls.push(Callee {
                 found,

@@ -1429,6 +1429,12 @@ fn callees_result(
     if let Some(next) = next_offset {
         say_more(&mut result, next);
     }
+    if page.capped
+        && next_offset.is_none()
+        && let Some(Value::String(text)) = result.pointer_mut("/content/0/text")
+    {
+        text.push_str(&format!("\n\nNote: {}.", crate::callees::TREE_CAP_NOTE));
+    }
     let calls: Vec<Value> = page
         .hits
         .iter()
@@ -4808,6 +4814,38 @@ mod tests {
             "find_callers",
             json!({ "name": "load", "depth": 2 }),
         );
+        let text = first["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("Note:"), "{text}");
+    }
+
+    /// A callee tree cut at its call limit says so on its last page.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_callees_says_when_the_tree_stops_at_its_call_limit() {
+        let dir = crate::testutil::TempDir::new();
+        let mut source = String::from("fn many() {\n");
+        source.push_str(&"    helper();\n".repeat(10_001));
+        source.push_str("}\nfn helper() {}\n");
+        dir.write("a.rs", &source);
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let last = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "many", "offset": 9998 }),
+        );
+        let text = last["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.ends_with(&format!("Note: {}.", crate::callees::TREE_CAP_NOTE)),
+            "{text}"
+        );
+        let first = call_tool(&config, "find_callees", json!({ "name": "many" }));
         let text = first["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!text.contains("Note:"), "{text}");
     }

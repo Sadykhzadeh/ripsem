@@ -1955,7 +1955,12 @@ fn cmd_callees(
         );
         return Ok(());
     }
-    show_places(page.hits, page.more, opts, shown(opts), &[])
+    let note = page.capped && !page.more && !opts.quiet;
+    show_places(page.hits, page.more, opts, shown(opts), &[])?;
+    if note {
+        eprintln!("note: {}", crate::callees::TREE_CAP_NOTE);
+    }
+    Ok(())
 }
 
 /// What a `callees` lookup with no call says: a name the index does not

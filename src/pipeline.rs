@@ -1631,6 +1631,7 @@ impl Searcher {
         }
         Ok(CalleePage {
             more: tree.calls.len() > end,
+            capped: tree.capped,
             hits: tree.calls.into_iter().skip(offset).take(limit).collect(),
             declaration: Some(declaration),
             stale: Vec::new(),
@@ -2180,6 +2181,8 @@ pub struct CalleePage {
     pub declaration: Option<crate::callees::Declared>,
     pub hits: Vec<crate::callees::Callee>,
     pub more: bool,
+    /// The tree was cut at its call limit, so calls past the last one are not listed.
+    pub capped: bool,
     /// The file of the declaration when it changed since it was indexed, so
     /// its lines are not the ones the index holds.
     pub stale: Vec<String>,

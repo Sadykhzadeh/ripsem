@@ -5685,3 +5685,28 @@ fn callers_depth_says_when_the_tree_stops_at_its_call_limit() {
     let plain = ripsem(&dir.path, &["callers", "many", "--depth", "2", "-k", "5"]);
     assert!(!stderr(&plain).contains(note), "{}", stderr(&plain));
 }
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn callees_says_when_the_tree_stops_at_its_call_limit() {
+    let dir = TempDir::new();
+    let mut source = String::from("fn many() {\n");
+    source.push_str(&"    helper();\n".repeat(10_001));
+    source.push_str("}\nfn helper() {}\nfn few() {\n    helper();\n}\n");
+    dir.write("src/a.rs", &source);
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let note = "the call tree stops at 10000 calls";
+    let capped = ripsem(
+        &dir.path,
+        &["callees", "many", "--offset", "9998", "-k", "5"],
+    );
+    assert!(capped.status.success(), "{}", stderr(&capped));
+    assert!(stderr(&capped).contains(note), "{}", stderr(&capped));
+    let first = ripsem(&dir.path, &["callees", "many", "-k", "5"]);
+    assert!(!stderr(&first).contains(note), "{}", stderr(&first));
+    let small = ripsem(&dir.path, &["callees", "few"]);
+    assert!(!stderr(&small).contains(note), "{}", stderr(&small));
+}
