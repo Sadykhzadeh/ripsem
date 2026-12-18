@@ -159,6 +159,10 @@ pub struct Up {
 /// The most calls an upward tree lists.
 pub const UP_CAP: usize = 10_000;
 
+/// What is said when a tree was cut at [`UP_CAP`], by the command and the MCP tool alike.
+pub const UP_CAP_NOTE: &str =
+    "the call tree stops at 10000 calls; ask with fewer levels or a qualified name to see the rest";
+
 /// The calls of every query in `files` in one pass, each query's own in the
 /// order of the files and the source. A file is parsed once however many of
 /// the queries it holds, and not at all when it holds none of them as a word.
@@ -211,8 +215,8 @@ fn in_file_each(root: &Path, rel: &str, queries: &[Query]) -> Vec<(usize, Found)
 /// `depth` levels, one pass over the files for each level. Above the first
 /// level a function is asked for by its bare name, as its receiver's type is
 /// not known, and each name is asked once, so a cycle ends where it returns.
-/// The list stops at [`UP_CAP`] calls.
-pub fn find_up(root: &Path, files: &[&str], query: &Query, depth: usize) -> Vec<Up> {
+/// The list stops at [`UP_CAP`] calls, and the flag says it was cut there.
+pub fn find_up(root: &Path, files: &[&str], query: &Query, depth: usize) -> (Vec<Up>, bool) {
     let mut seen = std::collections::HashSet::new();
     seen.insert(query.callee.clone());
     let mut asked: Vec<(Query, Option<String>)> = vec![(query.clone(), None)];
@@ -224,7 +228,7 @@ pub fn find_up(root: &Path, files: &[&str], query: &Query, depth: usize) -> Vec<
         for ((_, from), calls) in asked.iter().zip(found) {
             for call in calls {
                 if out.len() >= UP_CAP {
-                    return out;
+                    return (out, true);
                 }
                 if let Some(within) = &call.site.enclosing
                     && seen.insert(within.leaf().to_string())
@@ -245,7 +249,7 @@ pub fn find_up(root: &Path, files: &[&str], query: &Query, depth: usize) -> Vec<
         }
         asked = next;
     }
-    out
+    (out, false)
 }
 
 #[cfg(test)]

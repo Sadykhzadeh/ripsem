@@ -428,7 +428,7 @@ function is asked for by its bare name, as its receiver's type is not known, so
 a common name such as `new` or `load` brings in the calls of every function of
 that name, and each name is asked for once, so a cycle ends where a name comes
 back. Each level reads the files once, however many functions it asks for, and
-the list stops at 10000 calls. `-k` and `--offset` page the whole list, and
+the list stops at 10000 calls and says so, on stderr, at the end of its last page. `-k` and `--offset` page the whole list, and
 the JSON of each call carries its `depth` and, from the second level, `from`,
 the place of the call at the level below whose enclosing function this call is
 of. A lookup with no call at all is told as without `--depth`.

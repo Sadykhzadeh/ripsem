@@ -1852,7 +1852,12 @@ fn cmd_callers(
         )?;
         // A tree with no call is told the way a lookup with no call is, below.
         if !up.hits.is_empty() || opts.offset > 0 {
-            return show_places(up.hits, up.more, opts, shown(opts), &[]);
+            let note = up.capped && !up.more && !opts.quiet;
+            show_places(up.hits, up.more, opts, shown(opts), &[])?;
+            if note {
+                eprintln!("note: {}", crate::callers::UP_CAP_NOTE);
+            }
+            return Ok(());
         }
     }
     let page = pipeline::callers_page(

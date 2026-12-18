@@ -1516,10 +1516,11 @@ impl Searcher {
         prefixes: &[String],
     ) -> Result<UpPage> {
         let names = self.files_to_read(scope, prefixes)?;
-        let found = crate::callers::find_up(&self.root, &names, query, depth);
+        let (found, capped) = crate::callers::find_up(&self.root, &names, query, depth);
         let end = offset.saturating_add(limit);
         Ok(UpPage {
             more: found.len() > end,
+            capped,
             hits: found.into_iter().skip(offset).take(limit).collect(),
         })
     }
@@ -2138,6 +2139,8 @@ pub fn callers_page(
 pub struct UpPage {
     pub hits: Vec<crate::callers::Up>,
     pub more: bool,
+    /// The tree was cut at its call limit, so calls past the last one are not listed.
+    pub capped: bool,
 }
 
 /// The upward call tree of `query`, read the way [`callers_page`] reads the

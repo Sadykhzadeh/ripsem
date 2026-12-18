@@ -5656,3 +5656,32 @@ fn callers_and_callees_help_lists_only_the_options_they_honour() {
         stderr(&refused)
     );
 }
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_depth_says_when_the_tree_stops_at_its_call_limit() {
+    let dir = TempDir::new();
+    let mut source = String::from("fn load() {}\nfn many() {\n");
+    source.push_str(&"    load();\n".repeat(10_001));
+    source.push_str("}\nfn top() {\n    many();\n}\n");
+    dir.write("src/a.rs", &source);
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let note = "the call tree stops at 10000 calls";
+    let capped = ripsem(
+        &dir.path,
+        &[
+            "callers", "load", "--depth", "2", "--offset", "9998", "-k", "5",
+        ],
+    );
+    assert!(capped.status.success(), "{}", stderr(&capped));
+    assert!(stderr(&capped).contains(note), "{}", stderr(&capped));
+    // A page that is not the last says where the next one starts instead.
+    let first = ripsem(&dir.path, &["callers", "load", "--depth", "2", "-k", "5"]);
+    assert!(!stderr(&first).contains(note), "{}", stderr(&first));
+    // Without the cap in play nothing is said.
+    let plain = ripsem(&dir.path, &["callers", "many", "--depth", "2", "-k", "5"]);
+    assert!(!stderr(&plain).contains(note), "{}", stderr(&plain));
+}
