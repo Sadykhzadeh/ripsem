@@ -53,6 +53,9 @@ fn could_be_missing_history(rev: &str) -> bool {
 }
 
 fn unknown_revision(dir: &str, rev: &str) -> anyhow::Error {
+    if git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return anyhow::anyhow!("unknown revision '{rev}': this repository has no commits yet");
+    }
     let shallow =
         git(dir, &["rev-parse", "--is-shallow-repository"]).is_ok_and(|out| out.trim() == "true");
     if shallow && could_be_missing_history(rev) {
@@ -100,5 +103,140 @@ mod tests {
         for rev in ["nosuchrev", "feature-x", "v1.2", "docs", "HEAD", "fab1z"] {
             assert!(!could_be_missing_history(rev), "{rev}");
         }
+    }
+
+    fn run(dir: &Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn have_git() -> bool {
+        cfg!(unix) && Command::new("git").arg("--version").output().is_ok()
+    }
+
+    fn sorted(set: HashSet<String>) -> Vec<String> {
+        let mut v: Vec<String> = set.into_iter().collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn since_reads_a_rename_a_delete_and_a_new_file_in_a_subdirectory_root() {
+        if !have_git() {
+            return;
+        }
+        let dir = crate::testutil::TempDir::new();
+        dir.write("sub/old.rs", "fn a() {}\n");
+        dir.write("sub/gone.rs", "fn b() {}\n");
+        dir.write("outside.rs", "fn c() {}\n");
+        assert!(run(dir.path(), &["init", "-q"]));
+        assert!(run(dir.path(), &["add", "-A"]));
+        assert!(run(dir.path(), &["commit", "-q", "-m", "one"]));
+        std::fs::rename(dir.path().join("sub/old.rs"), dir.path().join("sub/new.rs")).unwrap();
+        std::fs::remove_file(dir.path().join("sub/gone.rs")).unwrap();
+        dir.write("sub/fresh.rs", "fn d() {}\n");
+        dir.write("outside.rs", "fn e() {}\n");
+        let found = sorted(changed_since(&dir.path().join("sub"), "HEAD").unwrap());
+        assert!(found.contains(&"new.rs".to_string()), "{found:?}");
+        assert!(found.contains(&"fresh.rs".to_string()), "{found:?}");
+        assert!(found.contains(&"gone.rs".to_string()), "{found:?}");
+        assert!(!found.iter().any(|p| p.contains("outside")), "{found:?}");
+    }
+
+    #[test]
+    fn since_names_what_is_wrong_with_the_repository_or_the_revision() {
+        if !have_git() {
+            return;
+        }
+        let dir = crate::testutil::TempDir::new();
+        let err = changed_since(dir.path(), "HEAD").unwrap_err().to_string();
+        assert!(err.contains("not in a git repository"), "{err}");
+        assert!(run(dir.path(), &["init", "-q"]));
+        dir.write("a.rs", "fn a() {}\n");
+        let err = changed_since(dir.path(), "HEAD").unwrap_err().to_string();
+        assert!(err.contains("no commits yet"), "{err}");
+        assert!(run(dir.path(), &["add", "-A"]));
+        assert!(run(dir.path(), &["commit", "-q", "-m", "one"]));
+        dir.write("b.rs", "fn b() {}\n");
+        assert!(run(dir.path(), &["add", "-A"]));
+        assert!(run(dir.path(), &["commit", "-q", "-m", "two"]));
+        let err = changed_since(dir.path(), "nosuchrev")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown revision 'nosuchrev'"), "{err}");
+        for odd in ["HEAD:a.rs", "HEAD^{tree}", "a.rs", "..", "HEAD..HEAD", "\n"] {
+            assert!(changed_since(dir.path(), odd).is_err(), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn since_works_on_a_detached_head_and_with_unusual_ref_names() {
+        if !have_git() {
+            return;
+        }
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn a() {}\n");
+        assert!(run(dir.path(), &["init", "-q"]));
+        assert!(run(dir.path(), &["add", "-A"]));
+        assert!(run(dir.path(), &["commit", "-q", "-m", "one"]));
+        assert!(run(
+            dir.path(),
+            &["tag", "-a", "-m", "release", "v1.0\u{e9}"]
+        ));
+        assert!(run(dir.path(), &["branch", "feature/a.b/\u{4e2d}"]));
+        dir.write("b.rs", "fn b() {}\n");
+        assert!(run(dir.path(), &["add", "-A"]));
+        assert!(run(dir.path(), &["commit", "-q", "-m", "fix: one"]));
+        assert!(run(dir.path(), &["checkout", "-q", "--detach", "HEAD"]));
+        for rev in ["v1.0\u{e9}", "feature/a.b/\u{4e2d}", "HEAD~1", "HEAD^"] {
+            let found = changed_since(dir.path(), rev);
+            assert_eq!(
+                found.map(sorted).ok(),
+                Some(vec!["b.rs".to_string()]),
+                "{rev}"
+            );
+        }
+    }
+
+    #[test]
+    fn since_in_a_shallow_clone_explains_the_missing_history() {
+        if !have_git() {
+            return;
+        }
+        let origin = crate::testutil::TempDir::new();
+        origin.write("a.rs", "fn a() {}\n");
+        assert!(run(origin.path(), &["init", "-q"]));
+        assert!(run(origin.path(), &["add", "-A"]));
+        assert!(run(origin.path(), &["commit", "-q", "-m", "one"]));
+        origin.write("b.rs", "fn b() {}\n");
+        assert!(run(origin.path(), &["add", "-A"]));
+        assert!(run(origin.path(), &["commit", "-q", "-m", "two"]));
+        let clone = crate::testutil::TempDir::new();
+        let url = format!("file://{}", origin.path().display());
+        assert!(run(
+            clone.path(),
+            &["clone", "-q", "--depth", "1", &url, "."]
+        ));
+        let err = changed_since(clone.path(), "HEAD~1")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("shallow clone"), "{err}");
+        assert!(changed_since(clone.path(), "HEAD").unwrap().is_empty());
     }
 }
