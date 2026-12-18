@@ -65,6 +65,9 @@ impl Object {
 pub fn parse(text: &str) -> Option<Object> {
     let mut parser = Parser { text, pos: 0 };
     parser.skip()?;
+    if parser.byte()? != b'{' {
+        return None;
+    }
     let root = parser.object()?;
     parser.skip()?;
     (parser.pos == text.len()).then_some(root)
@@ -380,6 +383,12 @@ mod tests {
             "{\"a\":1} /* open",
             "[1]",
             "{\"a\":\"x\ny\"}",
+            "",
+            "  \n",
+            "// only a comment\n",
+            "/* c */",
+            "x}",
+            "[}",
             "{,}",
             "{\"a\":1,,}",
         ] {
@@ -484,5 +493,109 @@ mod tests {
     fn removing_a_missing_key_changes_nothing() {
         let text = "{\"a\": 1}";
         assert_eq!(remove(text, &parse(text).unwrap(), "b").unwrap(), None);
+    }
+
+    /// Checks `object` against what serde_json read from the same text: the same
+    /// keys in the same order, and every value's span holds that value.
+    fn agrees(text: &str, object: &Object, value: &serde_json::Map<String, Value>) {
+        let mut seen: Vec<&str> = Vec::new();
+        for member in &object.members {
+            if !seen.contains(&member.key.as_str()) {
+                seen.push(&member.key);
+            }
+            let (start, end) = member.value.span();
+            let slice = &text[start..end];
+            match &member.value {
+                Node::Object(inner) => {
+                    // A repeated key keeps its last value in serde_json.
+                    if object
+                        .members
+                        .iter()
+                        .filter(|m| m.key == member.key)
+                        .count()
+                        == 1
+                    {
+                        let expected = value[&member.key].as_object().expect("an object");
+                        agrees(text, inner, expected);
+                    }
+                }
+                Node::Other { .. } => {
+                    let parsed: Value = serde_json::from_str(slice).expect("a value");
+                    if object
+                        .members
+                        .iter()
+                        .filter(|m| m.key == member.key)
+                        .count()
+                        == 1
+                    {
+                        assert_eq!(parsed, value[&member.key], "{slice:?}");
+                    }
+                }
+            }
+        }
+        let mut keys: Vec<&str> = value.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        seen.sort_unstable();
+        assert_eq!(seen, keys);
+    }
+
+    #[test]
+    fn mutated_configs_never_panic_and_valid_ones_agree_with_serde_json() {
+        let bases = [
+            "{\"a\": 1, \"b\": {\"c\": [1, 2, {\"d\": null}], \"e\": \"x\\\"y\"}, \"f\": true}",
+            "{\n  \"mcpServers\": {\n    \"x\": { \"command\": \"y\", \"args\": [\"-a\", \"é€\\u00e9\"] }\n  },\n  \"n\": -1.5e+3\n}\n",
+            "{\"s\": \"// not a comment\", \"t\": \"/* nor this */\", \"u\": {}, \"v\": []}",
+        ];
+        let pieces = [
+            "/", "*", "//", "/*", "*/", ",", "\"", "\\", "{", "}", "[", "]", ":", "\n", "\r", "\t",
+            " ", "é", "€", "😀", "1", "-", "e", "tru", "null", "\u{feff}", "\0",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut parsed_after_mutation = 0;
+        for round in 0..20_000 {
+            let mut text = bases[round % bases.len()].to_string();
+            for _ in 0..1 + next_random(&mut state) % 4 {
+                let at = (next_random(&mut state) as usize) % (text.len() + 1);
+                let at = (0..=at).rev().find(|&i| text.is_char_boundary(i)).unwrap();
+                match next_random(&mut state) % 3 {
+                    0 => text.insert_str(
+                        at,
+                        pieces[(next_random(&mut state) as usize) % pieces.len()],
+                    ),
+                    1 => {
+                        if let Some(c) = text[at..].chars().next() {
+                            text.replace_range(at..at + c.len_utf8(), "");
+                        }
+                    }
+                    _ => text.truncate(at),
+                }
+            }
+            let ours = parse(&text);
+            let theirs = serde_json::from_str::<Value>(&text).ok();
+            match (&ours, theirs) {
+                (Some(root), Some(Value::Object(map))) => {
+                    parsed_after_mutation += 1;
+                    agrees(&text, root, &map);
+                }
+                (None, Some(Value::Object(_))) => panic!("valid JSON refused: {text:?}"),
+                (Some(root), _) => {
+                    // Whatever it accepted can be sliced at its spans.
+                    for member in &root.members {
+                        let (start, end) = member.value.span();
+                        let _ = &text[member.key_start..start];
+                        let _ = &text[start..end];
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(parsed_after_mutation > 100, "{parsed_after_mutation}");
+    }
+
+    fn next_random(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
     }
 }
