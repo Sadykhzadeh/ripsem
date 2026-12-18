@@ -2445,6 +2445,12 @@ mod tests {
     }
 
     #[test]
+    fn a_macro_call_under_an_if_is_kept_when_the_file_needs_a_blanked_namespace_macro() {
+        let cpp = "FOO_NAMESPACE_BEGIN\nnamespace d {\nint g(int x)\n{\n    if (x)\n        LOG_WARN(x);\n    return 0;\n}\n}\nFOO_NAMESPACE_END\n";
+        assert_eq!(sites("a.cpp", cpp), ["LOG_WARN 6:9 in fn d::g"]);
+    }
+
+    #[test]
     fn c_a_call_of_a_macro_parameter_is_no_call_of_a_function() {
         let c = "#define CALL(f, ...) f(1) + g(f(2))\nint h(void) { return 0; }\n";
         assert_eq!(sites("a.c", c), ["g 1:29 in macro CALL"]);

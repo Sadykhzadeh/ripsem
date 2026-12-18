@@ -667,7 +667,16 @@ fn blank_trailing_macros(text: &str) -> String {
         let body = line.trim_end_matches(['\n', '\r']);
         let trimmed = body.trim();
         let mut macro_line = false;
+        // The line under `if (x)`, `while (x)` and the like is a statement, not an attribute.
+        let head = previous.trim_start_matches('}').trim_start();
+        let control = ["if", "for", "while", "switch", "else", "catch"]
+            .iter()
+            .any(|word| {
+                head.strip_prefix(word)
+                    .is_some_and(|r| r.starts_with([' ', '(']))
+            });
         if previous.ends_with(')')
+            && !control
             && body.starts_with([' ', '\t'])
             && let Some(list) = trimmed.strip_suffix(';')
         {
