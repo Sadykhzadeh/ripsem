@@ -81,6 +81,17 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     );
     let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None, None)];
     while let Some((node, parent, scope, owner, receiver)) = pending.pop() {
+        // The grammar leaves the substitutions of a heredoc body out when a line starts with a
+        // blank, so the body is read for them here, and only when its delimiter is unquoted.
+        if spec.name == "bash" && node.kind() == "heredoc_body" {
+            if heredoc_expands(parent.as_ref(), text) {
+                for mut site in heredoc_calls(&node, text, spec) {
+                    site.enclosing = scope.as_deref().cloned();
+                    sites.push(site);
+                }
+            }
+            continue;
+        }
         if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref()) {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
@@ -204,6 +215,65 @@ fn page_script_calls(text: &str) -> Vec<CallSite> {
     }
     sites.sort_by_key(|site| (site.line, site.column));
     sites
+}
+
+/// Whether the heredoc whose body is read under `redirect` expands `$( )` and backticks: its
+/// delimiter has no quote or backslash in it.
+fn heredoc_expands(redirect: Option<&Node>, text: &str) -> bool {
+    let Some(redirect) = redirect else {
+        return false;
+    };
+    let mut cursor = redirect.walk();
+    let start = redirect
+        .children(&mut cursor)
+        .find(|c| c.kind() == "heredoc_start");
+    start.is_some_and(|s| !text[s.start_byte()..s.end_byte()].contains(['\'', '"', '\\']))
+}
+
+/// The calls in the `$( )` and backtick substitutions of a heredoc body, each at its place in the
+/// file. A substitution written `\$(` is no substitution.
+fn heredoc_calls(body: &Node, text: &str, spec: &LangSpec) -> Vec<CallSite> {
+    let source = &text[body.start_byte()..body.end_byte()];
+    let bytes = source.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = at > 0 && bytes[at - 1] == b'\\';
+        let (open, close) = match (bytes[at], bytes.get(at + 1)) {
+            (b'$', Some(b'(')) if !escaped => (at + 2, b')'),
+            (b'`', _) if !escaped => (at + 1, b'`'),
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        let mut depth = 0usize;
+        let mut end = open;
+        while end < bytes.len() {
+            match bytes[end] {
+                b'\\' => end += 1,
+                b'(' if close == b')' => depth += 1,
+                b')' if close == b')' && depth > 0 => depth -= 1,
+                b if b == close => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        let end = end.min(bytes.len());
+        let start = body.start_byte() + open;
+        let row = text[..start].matches('\n').count();
+        let column = start - text[..start].rfind('\n').map_or(0, |n| n + 1);
+        for mut site in call_sites(&source[open..end], spec) {
+            if site.line == 1 {
+                site.column += column;
+            }
+            site.line += row;
+            site.enclosing = None;
+            found.push(site);
+        }
+        at = end + 1;
+    }
+    found
 }
 
 /// Whether a declaration is a constructor: its name ends in its class's name, as `Store::Store` does.
@@ -2520,6 +2590,23 @@ mod tests {
                 "pwd 3:4 in fn main",
                 "command 4:4 in fn main",
                 "build 4:12 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_a_substitution_in_an_unquoted_heredoc_is_a_call_and_in_a_quoted_one_is_not() {
+        let src = "main() {\n  cat <<EOT\n  $(helper one)\nEOT\n  cat <<-EOT\n\t`tabbed`\n\tEOT\n  cat <<'EOT'\n  $(quoted)\nEOT\n  cat <<EOT\n  \\$(escaped) $(after_blank)\nEOT\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "cat 2:3 in fn main",
+                "helper 3:5 in fn main",
+                "cat 5:3 in fn main",
+                "tabbed 6:3 in fn main",
+                "cat 8:3 in fn main",
+                "cat 11:3 in fn main",
+                "after_blank 12:17 in fn main",
             ]
         );
     }
