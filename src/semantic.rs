@@ -190,32 +190,47 @@ fn blank_negated_groups(text: &str) -> Option<String> {
 /// single-quoted run of spaces and tabs written in double quotes, which keeps every byte offset, or
 /// `None` when it has none.
 fn double_quote_blank_strings(text: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
     let mut changed = false;
-    while let Some(at) = rest.find('\'') {
-        let (head, tail) = rest.split_at(at);
-        out.push_str(head);
-        // A string is read from its opening quote to its closing one, so the quote that ends one
-        // string and the quote that starts the next are never taken for a string of their own.
-        let Some(close) = tail[1..].find('\'').map(|c| c + 1) else {
-            rest = tail;
-            break;
-        };
-        let blank = close > 1 && tail[1..close].chars().all(|c| c == ' ' || c == '\t');
-        match blank {
-            true => {
-                out.push('"');
-                out.push_str(&tail[1..close]);
-                out.push('"');
-                changed = true;
+    let mut at = 0;
+    // The quotes are read in pairs from the start, skipping double-quoted strings and comments, so
+    // an apostrophe in `"an alias's name"` or a comment is not taken for the start of a string.
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
             }
-            false => out.push_str(&tail[..=close]),
+            b'#' if at == 0 || matches!(bytes[at - 1], b' ' | b'\t' | b'\n' | b';') => {
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
+                }
+            }
+            b'\'' => {
+                let Some(len) = bytes[at + 1..].iter().position(|&b| b == b'\'') else {
+                    break;
+                };
+                let close = at + 1 + len;
+                if len > 0
+                    && bytes[at + 1..close]
+                        .iter()
+                        .all(|&b| b == b' ' || b == b'\t')
+                {
+                    out[at] = b'"';
+                    out[close] = b'"';
+                    changed = true;
+                }
+                at = close + 1;
+            }
+            _ => at += 1,
         }
-        rest = &tail[close + 1..];
     }
-    out.push_str(rest);
-    changed.then_some(out)
+    changed.then(|| String::from_utf8(out).ok()).flatten()
 }
 
 /// The grammar loses a whole declaration file to an `import("x").T` type in some nested shapes, such
