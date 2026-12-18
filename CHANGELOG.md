@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A `!` at the start of an `exclude` pattern in `config.toml` is refused when the file is read, so `ripsem status` and every other command report it at once, where only a command that walked the tree did.
 - `callers --help` and `callees --help` say that `--sort path` takes a `--depth` tree out of its order, which it does by sorting the page shown.
 - `callees` and the `find_callees` tool say when the call tree was cut at its 10000 calls, at the end of the last page (on stderr for the command); the cut used to leave no sign.
 - `callers --depth` and the `find_callers` tool say when the tree was cut at its 10000 calls, at the end of the last page (on stderr for the command), where the list used to end with no sign that calls were left out.

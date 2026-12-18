@@ -207,6 +207,11 @@ impl Config {
             "model '{}' is not in the catalogue; see `ripsem model list`",
             self.model
         );
+        if let Some(pattern) = self.exclude.iter().find(|p| p.starts_with('!')) {
+            anyhow::bail!(
+                "exclude pattern '{pattern}' cannot start with '!'; put a negation in .ripsemignore"
+            );
+        }
         Ok(())
     }
 
@@ -525,6 +530,22 @@ mod tests {
             let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
             assert!(err.contains(&format!("{key} must be 1 or more")), "{err}");
         }
+    }
+
+    #[test]
+    fn an_exclude_that_starts_with_a_bang_is_refused_when_the_config_loads() {
+        let dir = TempDir::new();
+        dir.write(
+            ".ripsem/config.toml",
+            "exclude = [\"vendor\", \"!keep.rs\"]\n",
+        );
+        let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+        assert!(
+            err.contains(
+                "exclude pattern '!keep.rs' cannot start with '!'; put a negation in .ripsemignore"
+            ),
+            "{err}"
+        );
     }
 
     #[test]
