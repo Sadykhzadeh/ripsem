@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 100;
+const REVISION: u32 = 101;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (100, expected),
+            (101, expected),
             "{seen}"
         );
     }
@@ -1958,5 +1958,14 @@ mod cutting {
         let sh = "f() {\n  case \"$1\" in\n    --only=*' '*)\n      x=1\n    ;;\n  esac\n}\n\n\
                   g() {\n  :\n}\n";
         assert_eq!(declared_labels("a.sh", sh), ["fn f", "fn g"]);
+    }
+
+    #[test]
+    fn a_script_with_no_extension_is_cut_as_the_language_of_its_interpreter_line() {
+        let bash = "#!/usr/bin/env bash\n\nusage() {\n  echo hi\n}\n";
+        assert_eq!(declared_labels("bin/kubectx", bash), ["fn usage"]);
+        let ruby = "#!/usr/bin/env ruby\n\ndef build(x)\n  x + 1\nend\n";
+        assert_eq!(declared_labels("script/build", ruby), ["fn build"]);
+        assert!(declared_labels("script/notes", "usage() {\n  echo hi\n}\n").is_empty());
     }
 }

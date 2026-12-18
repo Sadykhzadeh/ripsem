@@ -234,7 +234,7 @@ pub fn detect(path: &Path) -> Option<LangSpec> {
 
 /// [`detect`] for a file whose text is at hand: a `.h` header that is written in
 /// C++ is read with the C++ grammar, as the C one gives a class or a namespace
-/// no meaning.
+/// no meaning, and a file with no extension is read by the interpreter on its first line.
 #[cfg(feature = "treesitter")]
 pub fn detect_text(path: &Path, text: &str) -> Option<LangSpec> {
     let is_header = path
@@ -244,7 +244,37 @@ pub fn detect_text(path: &Path, text: &str) -> Option<LangSpec> {
     if is_header && looks_like_cpp(text) {
         return detect(Path::new("x.hpp"));
     }
-    detect(path)
+    if let Some(spec) = detect(path) {
+        return Some(spec);
+    }
+    match path.extension() {
+        None => shebang_extension(text).and_then(|ext| detect(Path::new(&format!("x.{ext}")))),
+        Some(_) => None,
+    }
+}
+
+/// The extension of the language whose interpreter a script names on its first line, `#!/bin/bash`
+/// or `#!/usr/bin/env ruby`, for a file that has no extension of its own. Only the interpreters of
+/// a language ripsem reads count; a version after the name, `python3.11`, is left out.
+#[cfg(feature = "treesitter")]
+fn shebang_extension(text: &str) -> Option<&'static str> {
+    let line = text.lines().next()?.strip_prefix("#!")?;
+    let mut words = line.split_whitespace();
+    let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
+    let mut program = base(words.next()?);
+    if program == "env" {
+        let named = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+        program = base(named);
+    }
+    let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    match name {
+        "bash" | "sh" | "dash" | "ash" | "ksh" => Some("sh"),
+        "ruby" => Some("rb"),
+        "php" => Some("php"),
+        "python" => Some("py"),
+        "node" | "nodejs" => Some("js"),
+        _ => None,
+    }
 }
 
 /// Whether a header uses what only C++ has: a `class`, `namespace` or `template`
@@ -508,6 +538,36 @@ mod tests {
             );
         }
         assert!(detect(Path::new("Makefile")).is_none());
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_file_with_no_extension_is_read_by_the_interpreter_on_its_first_line() {
+        for (first, lang) in [
+            ("#!/bin/bash", Some("bash")),
+            ("#!/bin/sh -e", Some("bash")),
+            ("#!/usr/bin/env bash", Some("bash")),
+            ("#!/usr/bin/env -S bash -eu", Some("bash")),
+            ("#! /usr/bin/env FOO=1 ruby", Some("ruby")),
+            ("#!/usr/bin/ruby2.7", Some("ruby")),
+            ("#!/usr/bin/env python3", Some("python")),
+            ("#!/usr/bin/python", Some("python")),
+            ("#!/usr/bin/env php", Some("php")),
+            ("#!/usr/bin/env node", Some("javascript")),
+            ("#!/usr/bin/env perl", None),
+            ("#!/bin/zsh", None),
+            ("# not a shebang", None),
+        ] {
+            let text = format!("{first}\nx\n");
+            let got = detect_text(Path::new("bin/tool"), &text).map(|s| s.name);
+            assert_eq!(got, lang, "{first}");
+        }
+        let text = "#!/bin/bash\nx\n";
+        assert!(detect_text(Path::new("notes.txt"), text).is_none());
+        assert_eq!(
+            detect_text(Path::new("run.py"), text).map(|s| s.name),
+            Some("python")
+        );
     }
 
     #[cfg(feature = "treesitter")]
