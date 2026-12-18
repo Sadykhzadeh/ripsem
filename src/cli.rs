@@ -474,7 +474,8 @@ pub struct SymbolOpts {
     /// as `search --since` does.
     #[arg(long, value_name = "REV")]
     since: Option<String>,
-    /// Print the declarations as JSON. Cannot be combined with `-q`.
+    /// Print the declarations as JSON. Cannot be combined with `-q`,
+    /// `--vimgrep` or `-l`.
     #[arg(long)]
     json: bool,
     /// Print nothing. The exit status says whether a declaration is found: 0
@@ -1707,6 +1708,13 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         out!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(());
     }
+    if found.is_empty() && !opts.null {
+        let kept = match scope.is_some() {
+            true => "in the files the filters keep",
+            false => "in the index",
+        };
+        eprintln!("no declaration named {} {kept}", printable(name.trim()));
+    }
     if opts.vimgrep {
         print_vimgrep(&config, found.iter().map(|(path, d)| (path.as_str(), d)));
         return Ok(());
@@ -1732,13 +1740,6 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
             }
         }
         return Ok(());
-    }
-    if found.is_empty() {
-        let kept = match scope.is_some() {
-            true => "in the files the filters keep",
-            false => "in the index",
-        };
-        eprintln!("no declaration named {} {kept}", printable(name.trim()));
     }
     for (path, d) in &found {
         out!(

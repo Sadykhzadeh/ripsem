@@ -371,7 +371,7 @@ and the declaration, as a search prints a hit's header. The tree is read again
 first, as `search` does, and no model runs unless a changed file has to be
 embedded again. `--json` prints
 the array described under [JSON output](#json-output). A name that no file
-declares prints nothing and exits 0, with a line on stderr saying so; with `-q`
+declares prints nothing and exits 0, with a line on stderr saying so (also with `-l` and `--vimgrep`, but not with `-l -0`, as `search -l -0` prints nothing); with `-q`
 nothing is printed at all and the exit status is 0 when a declaration is found
 and 1 when none is. `--vimgrep` prints `path:line:column:text` for an editor's
 quickfix list, as `search --vimgrep` does, with the column of the declared name

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `symbol NAME -l` and `symbol NAME --vimgrep` say "no declaration named NAME" on stderr when nothing is found, as the plain form does and the README says, where they printed nothing at all; `-l -0` stays silent. The help of `symbol --json` names the three options it cannot be combined with: `-q`, `--vimgrep` and `-l`.
 - The MCP server reads a request line of exactly 4 MiB, where it refused it as larger than 4 MiB because the line break was counted; a line one byte longer is still refused.
 - The text of `find_callers` and `find_callees` writes out a control character in the line of code it quotes, in a path and in a name, as `search` does (`\u{1b}`), where an escape sequence in the repository reached the client as it was; the structured content is unchanged.
 - The help of `--lang` and the `lang` argument of the MCP tools say a file is matched by its name, so a script with no extension and a `#!` line is read as its language by `outline`, `symbol`, `callers` and `callees` but is not taken by `--lang bash`.

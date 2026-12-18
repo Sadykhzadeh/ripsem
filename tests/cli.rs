@@ -2029,6 +2029,20 @@ fn symbol_lists_the_files_that_declare_a_name() {
     let none = ripsem(&dir.path, &["symbol", "missing", "-l"]);
     assert!(none.status.success(), "{}", stderr(&none));
     assert_eq!(stdout(&none), "");
+    assert!(
+        stderr(&none).contains("no declaration named missing"),
+        "{}",
+        stderr(&none)
+    );
+    let vim = ripsem(&dir.path, &["symbol", "missing", "--vimgrep"]);
+    assert_eq!(stdout(&vim), "");
+    assert!(
+        stderr(&vim).contains("no declaration named missing"),
+        "{}",
+        stderr(&vim)
+    );
+    let nul = ripsem(&dir.path, &["symbol", "missing", "-l", "-0"]);
+    assert_eq!(stderr(&nul), "");
 
     let alone = ripsem(&dir.path, &["symbol", "refresh", "-0"]);
     assert_eq!(alone.status.code(), Some(2));
