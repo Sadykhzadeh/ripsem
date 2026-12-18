@@ -86,7 +86,18 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             && node.kind() == "preproc_arg"
             && parent.is_some_and(|p| matches!(p.kind(), "preproc_def" | "preproc_function_def"))
         {
-            for mut site in macro_body_calls(&node, text) {
+            // A parameter of the macro that is called, `f` in `#define CALL(f) f(1)`, is no function.
+            let params: Vec<&str> = parent
+                .and_then(|p| p.child_by_field_name("parameters"))
+                .map(|list| {
+                    let mut cursor = list.walk();
+                    list.named_children(&mut cursor)
+                        .filter(|n| n.kind() == "identifier")
+                        .map(|n| &text[n.start_byte()..n.end_byte()])
+                        .collect()
+                })
+                .unwrap_or_default();
+            for mut site in macro_body_calls(&node, text, &params) {
                 site.enclosing = scope.as_deref().cloned();
                 sites.push(site);
             }
@@ -230,7 +241,7 @@ fn page_script_calls(text: &str) -> Vec<CallSite> {
 
 /// The calls in the body of a C `#define`, which the grammar keeps as one piece of text: each name
 /// followed by `(`, outside strings, character constants and comments, and no keyword.
-fn macro_body_calls(body: &Node, text: &str) -> Vec<CallSite> {
+fn macro_body_calls(body: &Node, text: &str, parameters: &[&str]) -> Vec<CallSite> {
     let source = &text.as_bytes()[body.start_byte()..body.end_byte()];
     let mut found = Vec::new();
     let (mut row, mut line_start) = (body.start_position().row, None::<usize>);
@@ -315,7 +326,7 @@ fn macro_body_calls(body: &Node, text: &str) -> Vec<CallSite> {
                         | "alignof"
                         | "_Alignof"
                 );
-                if source.get(next) == Some(&b'(') && !keyword {
+                if source.get(next) == Some(&b'(') && !keyword && !parameters.contains(&word) {
                     let column = match line_start {
                         Some(begin) => start - begin,
                         None => body.start_position().column + start,
@@ -2418,6 +2429,12 @@ mod tests {
                 "real 9:22 in fn f"
             ]
         );
+    }
+
+    #[test]
+    fn c_a_call_of_a_macro_parameter_is_no_call_of_a_function() {
+        let c = "#define CALL(f, ...) f(1) + g(f(2))\nint h(void) { return 0; }\n";
+        assert_eq!(sites("a.c", c), ["g 1:29 in macro CALL"]);
     }
 
     #[test]
