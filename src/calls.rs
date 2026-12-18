@@ -704,9 +704,33 @@ fn token_call<'t>(
     if parent != Some("token_tree") {
         return None;
     }
-    let group = node.next_sibling()?;
-    let opens =
+    let mut group = node.next_sibling()?;
+    // `name::<T>(` keeps its generic arguments as tokens before the group, and
+    // `name!(` is a macro call of any delimiter, as outside a macro.
+    if group.kind() == "::" && group.next_sibling().is_some_and(|n| n.kind() == "<") {
+        let mut depth = 0i32;
+        let mut at = group.next_sibling();
+        while let Some(token) = at {
+            depth += match token.kind() {
+                "<" => 1,
+                ">" => -1,
+                ">>" => -2,
+                _ => 0,
+            };
+            at = token.next_sibling();
+            if depth <= 0 {
+                break;
+            }
+        }
+        group = at?;
+    }
+    let mut opens =
         group.kind() == "token_tree" && text.as_bytes().get(group.start_byte()) == Some(&b'(');
+    if group.kind() == "!" {
+        opens = group
+            .next_sibling()
+            .is_some_and(|g| g.kind() == "token_tree");
+    }
     if !opens || node.prev_sibling().is_some_and(|p| p.kind() == "fn") {
         return None;
     }
@@ -1201,6 +1225,29 @@ mod tests {
         assert_eq!(
             sites("a.rs", src),
             ["println 4:5 in fn main", "load 4:20 in fn main"]
+        );
+    }
+
+    #[test]
+    fn rust_turbofish_calls_and_nested_macros_in_macro_arguments_are_calls() {
+        let src = "fn main() {\n\
+                   \x20   assert_eq!(parse::<u8>(s), 1);\n\
+                   \x20   assert!(matches!(load(x), Some(_)));\n\
+                   \x20   assert!(db.read::<Vec<u8>>(k).is_some());\n\
+                   }\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "assert_eq 2:5 in fn main",
+                "parse 2:16 in fn main",
+                "assert 3:5 in fn main",
+                "matches 3:13 in fn main",
+                "load 3:22 in fn main",
+                "Some 3:31 in fn main",
+                "assert 4:5 in fn main",
+                "db::read 4:16 in fn main",
+                "is_some 4:35 in fn main",
+            ]
         );
     }
 

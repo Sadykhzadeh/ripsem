@@ -5,6 +5,8 @@
 - Indexing source files takes 14% fewer instructions (4.41 G to 3.79 G for 190 files, mostly Rust, the same index byte for byte): the passes that look for declarations skip a subtree in which nothing declares anything, which they walked again for every record. Cold index of a 2,877-file tree: 2.31 s to 1.80 s, best of 7.
 - A project directory whose `.ripsem` the process may not enter is an error that says "Permission denied", for `status`, `watch` and the rest, where it was read as a project with no configuration and an index that is missing.
 - `ripsem completions` no longer offers `-e`, `--min-score`, `-A`, `-B` and `-C` for `callers` and `callees`, whose help leaves them out.
+- `callers` and `callees` find a Rust call written with type arguments inside a macro, `assert_eq!(parse::<u8>(s), 1)` or `db.read::<Vec<u8>>(k)`, and a macro invoked inside another macro, `assert!(matches!(x, Some(_)))`; both were left out because the grammar keeps a macro's arguments as tokens.
+
 - The help of `--context`, `-A`, `-B` and `-C` says they are ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`, and the help of `-q` says it still prints nothing with `--json`, `-l` or `-c`; the options behave as before.
 - A `!` at the start of an `exclude` pattern in `config.toml` is refused when the file is read, so `ripsem status` and every other command report it at once, where only a command that walked the tree did.
 - `callers --help` and `callees --help` say that `--sort path` takes a `--depth` tree out of its order, which it does by sorting the page shown.
