@@ -139,6 +139,14 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         }
     }
     if tree.root_node().has_error()
+        && spec.name == "bash"
+        && let Some(quoted) = double_quote_blank_strings(text)
+        && let Some(again) = parser.parse(quoted.as_bytes(), None)
+        && !again.root_node().has_error()
+    {
+        return Some(again);
+    }
+    if tree.root_node().has_error()
         && matches!(spec.name, "typescript" | "tsx")
         && let Some(renamed) = rename_import_types(text)
         && let Some(again) = parser.parse(renamed.as_bytes(), None)
@@ -147,6 +155,39 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         return Some(again);
     }
     Some(tree)
+}
+
+/// The Bash grammar loses a whole function to a case pattern of a glob followed by a single-quoted
+/// blank, as `--only=*' '*)` in nvm, though the same blank in double quotes reads. `text` with each
+/// single-quoted run of spaces and tabs written in double quotes, which keeps every byte offset, or
+/// `None` when it has none.
+fn double_quote_blank_strings(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(at) = rest.find('\'') {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        // A string is read from its opening quote to its closing one, so the quote that ends one
+        // string and the quote that starts the next are never taken for a string of their own.
+        let Some(close) = tail[1..].find('\'').map(|c| c + 1) else {
+            rest = tail;
+            break;
+        };
+        let blank = close > 1 && tail[1..close].chars().all(|c| c == ' ' || c == '\t');
+        match blank {
+            true => {
+                out.push('"');
+                out.push_str(&tail[1..close]);
+                out.push('"');
+                changed = true;
+            }
+            false => out.push_str(&tail[..=close]),
+        }
+        rest = &tail[close + 1..];
+    }
+    out.push_str(rest);
+    changed.then_some(out)
 }
 
 /// The grammar loses a whole declaration file to an `import("x").T` type in some nested shapes, such

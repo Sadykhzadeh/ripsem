@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 99;
+const REVISION: u32 = 100;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (99, expected),
+            (100, expected),
             "{seen}"
         );
     }
@@ -1951,5 +1951,12 @@ mod cutting {
         let cpp = "template <typename T>\nT twice(T x) {\n  return x + x;\n}\n";
         assert!(has(&cut_code("util.ipp", cpp), 1, 4, "fn twice"));
         assert!(has(&cut_code("util.tpp", cpp), 1, 4, "fn twice"));
+    }
+
+    #[test]
+    fn a_bash_case_pattern_of_a_glob_and_a_quoted_space_does_not_lose_the_function() {
+        let sh = "f() {\n  case \"$1\" in\n    --only=*' '*)\n      x=1\n    ;;\n  esac\n}\n\n\
+                  g() {\n  :\n}\n";
+        assert_eq!(declared_labels("a.sh", sh), ["fn f", "fn g"]);
     }
 }
