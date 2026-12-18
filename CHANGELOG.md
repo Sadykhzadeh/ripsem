@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A closing parenthesis in a quoted string inside a `$( )` of an unquoted Bash heredoc, `$(first ")" ; second)`, no longer ends the substitution, so the calls after it are found; a substitution nested inside a double-quoted string of that `$( )` is still read as plain text.
 - `callers` and `callees` find the calls in the body of a C or C++ `#define`: `#define TWICE(x) helper(x) + helper(x)` is now two calls of `helper` made in the macro `TWICE`, also in a body that runs over several lines with a backslash. A name in a string, a character constant or a comment, a keyword such as `sizeof`, and what follows `__attribute__`, `__declspec` or `asm` are no calls, nor is the text of a `#pragma`.
 - A Bash assignment with a variable after a colon, `OPTS=$OPTS:$Port,crlf,fork`, no longer lists `Port,crlf,fork` as a command it runs: the grammar reads the second expansion as a command name, and `callees` showed a call of a name that is a piece of a word.
 

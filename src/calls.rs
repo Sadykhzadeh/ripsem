@@ -376,6 +376,20 @@ fn heredoc_calls(body: &Node, text: &str, spec: &LangSpec) -> Vec<CallSite> {
         while end < bytes.len() {
             match bytes[end] {
                 b'\\' => end += 1,
+                // A parenthesis in a string is no end: the quoted text is skipped. A substitution
+                // inside a double-quoted string is not read for quotes of its own.
+                b'\'' if close == b')' => {
+                    end += 1;
+                    while end < bytes.len() && bytes[end] != b'\'' {
+                        end += 1;
+                    }
+                }
+                b'"' if close == b')' => {
+                    end += 1;
+                    while end < bytes.len() && bytes[end] != b'"' {
+                        end += if bytes[end] == b'\\' { 2 } else { 1 };
+                    }
+                }
                 b'(' if close == b')' => depth += 1,
                 b')' if close == b')' && depth > 0 => depth -= 1,
                 b if b == close => break,
@@ -2834,6 +2848,21 @@ mod tests {
     fn bash_an_assignment_with_a_variable_after_a_colon_is_not_a_call_of_the_rest() {
         let src = "run() {\n  OPTS=$OPTS:$Port,crlf,fork\n  start\n}\n";
         assert_eq!(sites("a.sh", src), ["start 3:3 in fn run"]);
+    }
+
+    #[test]
+    fn bash_a_closing_parenthesis_in_a_string_in_a_heredoc_substitution_does_not_end_it() {
+        let src = "main() {\n  cat <<EOT\n  $(first \")\" ; second ')' ; third \"\\\"\" ; fourth)\nEOT\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "cat 2:3 in fn main",
+                "first 3:5 in fn main",
+                "second 3:17 in fn main",
+                "third 3:30 in fn main",
+                "fourth 3:43 in fn main"
+            ]
+        );
     }
 
     #[test]
