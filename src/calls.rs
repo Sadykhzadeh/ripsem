@@ -342,6 +342,7 @@ fn call_of<'t>(
             let runner = command.child_by_field_name("name")?;
             let runner = &text[runner.start_byte()..runner.end_byte()];
             let runner = runner.rsplit('/').next().unwrap_or(runner);
+            let runner = runner.strip_prefix('\\').unwrap_or(runner);
             // `sudo teardown` runs `teardown`: after a command that only starts
             // another, the first argument is the call, if it is no option.
             let starts_another = matches!(
@@ -551,13 +552,21 @@ fn qualified_name<'t>(node: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<Stri
 /// one the file name starts at. A word with an empty part, such as `.`, is
 /// kept whole.
 fn shell_file_name(node: &Node, text: &str) -> (String, Vec<String>, usize) {
-    let word = &text[node.start_byte()..node.end_byte()];
+    let raw = &text[node.start_byte()..node.end_byte()];
+    // `\grep` skips an alias of `grep`; it is a call of `grep`, and the name starts after the backslash.
+    let escaped = raw.len() > 1
+        && raw.starts_with('\\')
+        && raw[1..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    let (word, lead) = match escaped {
+        true => (&raw[1..], 1),
+        false => (raw, 0),
+    };
     // A namespaced function, `lib::log`, is a path as `Lib::log` is elsewhere.
     if !word.contains('/') && word.contains("::") {
         let mut parts: Vec<&str> = word.split("::").collect();
         if parts.iter().all(|part| !part.is_empty()) {
             let callee = parts.pop().unwrap_or_default();
-            let shift = word.len() - callee.len();
+            let shift = lead + word.len() - callee.len();
             return (
                 callee.to_string(),
                 parts.into_iter().map(str::to_string).collect(),
@@ -565,10 +574,11 @@ fn shell_file_name(node: &Node, text: &str) -> (String, Vec<String>, usize) {
             );
         }
     }
-    let shift = word.rfind('/').map_or(0, |at| at + 1);
-    let mut parts: Vec<&str> = word[shift..].split('.').collect();
+    let at = word.rfind('/').map_or(0, |at| at + 1);
+    let shift = lead + at;
+    let mut parts: Vec<&str> = word[at..].split('.').collect();
     if parts.iter().any(|part| part.is_empty()) {
-        return (word[shift..].to_string(), Vec::new(), shift);
+        return (word[at..].to_string(), Vec::new(), shift);
     }
     let callee = parts.pop().unwrap_or_default().to_string();
     (
@@ -2496,6 +2506,20 @@ mod tests {
                 "builtin 3:3 in fn main",
                 "cd 3:11 in fn main",
                 "time 4:3 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_a_command_escaped_with_a_backslash_is_a_call_of_its_name() {
+        let src = "main() {\n  lines=$(\\grep -n x f)\n  \\pwd\n  \\command build\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "grep 2:12 in fn main",
+                "pwd 3:4 in fn main",
+                "command 4:4 in fn main",
+                "build 4:12 in fn main",
             ]
         );
     }
