@@ -20,13 +20,17 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
         .output()
         .context("could not run git, which --since needs; is it installed and on PATH?")?;
     anyhow::ensure!(probe.status.success(), "{dir} is not in a git repository");
+    // Named first as git reads it, then peeled: `:/text` takes the rest of the
+    // string as its pattern, so `^{commit}` cannot be appended to it.
+    let named = git(&dir, &["rev-parse", "--verify", "--quiet", rev])
+        .map_err(|_| unknown_revision(&dir, rev))?;
     git(
         &dir,
         &[
             "rev-parse",
             "--verify",
             "--quiet",
-            &format!("{rev}^{{commit}}"),
+            &format!("{}^{{commit}}", named.trim()),
         ],
     )
     .map_err(|_| unknown_revision(&dir, rev))?;
@@ -93,6 +97,7 @@ mod tests {
         for rev in [
             "HEAD~1",
             "HEAD^",
+            ":/^one",
             "main~3",
             "v1.2^2",
             "1a2b3c4",
