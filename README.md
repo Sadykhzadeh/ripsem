@@ -515,8 +515,8 @@ direction. Its `depth` argument, 1 to 8, is the command's `--depth`, and `declar
 - `1`: the command failed while running, such as a missing index, a regex or
   glob that does not parse, or a path outside the repository. A `--in`,
   `--lang`, `--glob` or `--since` filter that no indexed file passes is an
-  error too, so a mistyped scope is not taken for no hits. A `-q` search
-  with no hit left, and a `-q` symbol, callers or callees lookup that finds nothing, also exit 1.
+  error too, so a mistyped scope is not taken for no hits. A `-q` search or
+  similar with no hit left, and a `-q` outline, symbol, callers or callees lookup that finds nothing, also exit 1.
 - `2`: the command line was not accepted, such as an unknown flag or a value
   out of range. The usage message goes to stderr.
 
