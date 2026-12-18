@@ -247,6 +247,11 @@ fn heredoc_calls(body: &Node, text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 continue;
             }
         };
+        // `$(( n * 2 ))` is arithmetic, not a command; only a substitution inside it is a call.
+        if close == b')' && bytes.get(open) == Some(&b'(') {
+            at = open + 1;
+            continue;
+        }
         let mut depth = 0usize;
         let mut end = open;
         while end < bytes.len() {
@@ -2657,6 +2662,15 @@ mod tests {
                 "command 4:4 in fn main",
                 "build 4:12 in fn main",
             ]
+        );
+    }
+
+    #[test]
+    fn bash_arithmetic_in_an_unquoted_heredoc_is_not_a_call() {
+        let src = "main() {\n  cat <<EOT\n  total $((1 + 2)) and $(( n * 2 )) and $(( $(date) + 1 ))\nEOT\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            ["cat 2:3 in fn main", "date 3:47 in fn main"]
         );
     }
 
