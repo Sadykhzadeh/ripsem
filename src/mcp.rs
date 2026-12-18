@@ -5022,4 +5022,65 @@ mod tests {
         let said = format!("(default {DEFAULT_LIMIT}, at most {MAX_LIMIT})");
         assert!(readme.contains(&said), "README should say `{said}`");
     }
+
+    /// Every argument a tool's schema declares is named in the README paragraph
+    /// about that tool, and a depth range the schema states is the one stated
+    /// there. `find_callees` takes the arguments of `find_callers`, as its
+    /// paragraph says.
+    #[test]
+    fn the_readme_names_every_argument_each_tool_declares() {
+        let readme = include_str!("../README.md");
+        let paragraph = |marker: &str| -> &str {
+            let start = readme
+                .find(marker)
+                .unwrap_or_else(|| panic!("README has no paragraph starting {marker}"));
+            let rest = &readme[start..];
+            &rest[..rest.find("\n\n").unwrap_or(rest.len())]
+        };
+        let paragraphs = [
+            ("search", "`ripsem mcp` speaks MCP"),
+            ("find_similar", "The `find_similar` tool"),
+            ("outline", "The `outline` tool"),
+            ("symbol", "The `symbol` tool"),
+            ("find_callers", "The MCP server offers the same search"),
+            ("find_callees", "The `find_callees` tool"),
+        ];
+        let cfg = Config::default();
+        let resp = handle(&cfg, None, &req("tools/list", json!({}))).unwrap();
+        for tool in resp["result"]["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let Some((_, marker)) = paragraphs.iter().find(|(n, _)| *n == name) else {
+                assert_eq!(name, "index_status", "{name} has no README paragraph");
+                continue;
+            };
+            let mut text = paragraph(marker).to_string();
+            if name == "find_callees" {
+                text.push_str(paragraph("The MCP server offers the same search"));
+            }
+            let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+            for (argument, schema) in properties {
+                assert!(
+                    text.contains(&format!("`{argument}`")),
+                    "the README paragraph on {name} does not name `{argument}`"
+                );
+                if argument == "depth" {
+                    let top = schema["maximum"].as_u64().unwrap();
+                    assert!(
+                        text.contains(&format!("1 to {top}")),
+                        "the README paragraph on {name} does not give the depth range 1 to {top}"
+                    );
+                }
+            }
+            for required in tool["inputSchema"]["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    text.contains(required.as_str().unwrap()),
+                    "{name}: {required}"
+                );
+            }
+        }
+    }
 }
