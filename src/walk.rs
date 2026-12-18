@@ -1291,4 +1291,223 @@ mod tests {
         assert!(readme.contains(&bytes), "README should say `{bytes}`");
         assert!(readme.contains(&line), "README should say `{line}`");
     }
+
+    /// Next value of a small xorshift generator, so a failing seed replays.
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    const ORACLE_FILES: &[&str] = &[
+        "a",
+        "b.rs",
+        "a.rs",
+        "ab.rs",
+        "c.txt",
+        "#x",
+        "!x",
+        "b.rs ",
+        "sp ace.rs",
+        "d1/a",
+        "d1/b.rs",
+        "d1/a.rs",
+        "d1/c.txt",
+        "d1/sub/a",
+        "d1/sub/b.rs",
+        "d1/sub/deep/a.rs",
+        "d2/a",
+        "d2/b.rs",
+        "d2/#x",
+        "d2/sub/c.txt",
+        "d2/sub/x.rs",
+        "e/d1/a.rs",
+        "f/b.rs",
+        "f/f/a.rs",
+    ];
+
+    const ORACLE_PATTERNS: &[&str] = &[
+        "a",
+        "/a",
+        "a/",
+        "/d1/",
+        "d1",
+        "*.rs",
+        "*.txt",
+        "!a.rs",
+        "!b.rs",
+        "**/a",
+        "a/**",
+        "**/b.rs",
+        "d1/**/b.rs",
+        "d1/**",
+        "/**/a.rs",
+        "\\#x",
+        "\\!x",
+        "#x",
+        "[ab].rs",
+        "[!a]*.rs",
+        "a?.rs",
+        "b.rs\\ ",
+        "b.rs ",
+        "sp\\ ace.rs",
+        "d?/",
+        "*/",
+        "!*/",
+        "sub/*",
+        "sub",
+        "d1/*/b.rs",
+        "d1/sub/",
+        "!d1/sub/",
+        "**",
+        "a**",
+        "/*.rs",
+        "!/a.rs",
+        "deep/",
+        "*.[rt]*",
+        "x/**/y",
+        "!d1/a.rs",
+        "# comment",
+        "",
+    ];
+
+    fn pick_pattern(state: &mut u64) -> &'static str {
+        ORACLE_PATTERNS[(next(state) % ORACLE_PATTERNS.len() as u64) as usize]
+    }
+
+    /// Writes a random subset of the oracle files and returns the patterns
+    /// picked for the root; the root `.gitignore` is the caller's to write.
+    fn build_oracle_tree(root: &Path, seed: u64, plain_only: bool) -> Vec<String> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        for _ in 0..4 {
+            next(&mut state);
+        }
+        let mut patterns = Vec::new();
+        for _ in 0..1 + next(&mut state) % 6 {
+            let pick = pick_pattern(&mut state);
+            if plain_only && (pick.starts_with(['!', '#']) || pick.trim().is_empty()) {
+                continue;
+            }
+            patterns.push(pick.to_string());
+        }
+        let nested = next(&mut state)
+            .is_multiple_of(2)
+            .then(|| pick_pattern(&mut state));
+        for file in ORACLE_FILES {
+            if !next(&mut state).is_multiple_of(4) {
+                let path = root.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "fn main() {}\n").unwrap();
+            }
+        }
+        if let Some(nested) = nested.filter(|_| !plain_only && root.join("d1").is_dir()) {
+            std::fs::write(root.join("d1/.gitignore"), format!("{nested}\n")).unwrap();
+        }
+        patterns
+    }
+
+    fn git(root: &Path, args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn walked(root: &Path, exclude: Vec<String>) -> Vec<String> {
+        let mut config = config_at(root);
+        config.exclude = exclude;
+        config.skip_generated = false;
+        let mut found: Vec<String> = collect(&config)
+            .unwrap()
+            .iter()
+            .map(|p| {
+                p.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn git_untracked(root: &Path) -> Vec<String> {
+        let listed = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap();
+        let mut files: Vec<String> = listed
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn diff_sets(found: &[String], expected: &[String]) -> String {
+        let extra: Vec<_> = found.iter().filter(|f| !expected.contains(f)).collect();
+        let missing: Vec<_> = expected.iter().filter(|f| !found.contains(f)).collect();
+        format!("walk-only {extra:?}, git-only {missing:?}")
+    }
+
+    /// The walk keeps the files git lists as untracked and not ignored.
+    #[test]
+    fn the_walk_matches_git_on_generated_ignore_files() {
+        if cfg!(windows) || git(Path::new("."), &["--version"]).is_none() {
+            return;
+        }
+        let mut mismatches = Vec::new();
+        for seed in 1..=300u64 {
+            let dir = TempDir::new();
+            let patterns = build_oracle_tree(dir.path(), seed, false);
+            std::fs::write(dir.path().join(".gitignore"), patterns.join("\n") + "\n").unwrap();
+            git(dir.path(), &["init", "-q"]).unwrap();
+            let expected = git_untracked(dir.path());
+            let found = walked(dir.path(), Vec::new());
+            if found != expected {
+                let nested = std::fs::read_to_string(dir.path().join("d1/.gitignore")).ok();
+                mismatches.push(format!(
+                    "seed {seed} {patterns:?} nested {nested:?}: {}",
+                    diff_sets(&found, &expected)
+                ));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    /// A config exclude reads like the same line in a root `.gitignore`.
+    #[test]
+    fn a_config_exclude_matches_the_same_line_in_gitignore() {
+        if cfg!(windows) || git(Path::new("."), &["--version"]).is_none() {
+            return;
+        }
+        let mut mismatches = Vec::new();
+        for seed in 1..=300u64 {
+            let with_config = TempDir::new();
+            let patterns = build_oracle_tree(with_config.path(), seed, true);
+            let with_ignore = TempDir::new();
+            build_oracle_tree(with_ignore.path(), seed, true);
+            std::fs::write(
+                with_ignore.path().join(".gitignore"),
+                patterns.join("\n") + "\n",
+            )
+            .unwrap();
+            git(with_ignore.path(), &["init", "-q"]).unwrap();
+            let mut expected = git_untracked(with_ignore.path());
+            expected.retain(|p| p != ".gitignore");
+            let found = walked(with_config.path(), patterns.clone());
+            if found != expected {
+                mismatches.push(format!(
+                    "seed {seed} exclude {patterns:?}: {}",
+                    diff_sets(&found, &expected)
+                ));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
 }
