@@ -855,7 +855,7 @@ fn token_call<'t>(
     parent: Option<&str>,
     text: &str,
 ) -> Option<(Node<'t>, Vec<String>)> {
-    if parent != Some("token_tree") {
+    if !matches!(parent, Some("token_tree" | "token_repetition")) {
         return None;
     }
     let mut group = node.next_sibling()?;
@@ -1420,6 +1420,19 @@ mod tests {
                 "union 3:13 in fn main",
                 "default 3:25 in fn main",
             ]
+        );
+    }
+
+    #[test]
+    fn rust_calls_in_a_repetition_of_a_macro_rules_body_are_calls() {
+        let src = "macro_rules! m {\n\
+                   \x20   ($f:ident) => {\n\
+                   \x20       $( let v = fields!(@get $f); load($f); )*\n\
+                   \x20   };\n\
+                   }\n";
+        assert_eq!(
+            sites("a.rs", src),
+            ["fields 3:20 in macro m", "load 3:38 in macro m",]
         );
     }
 
