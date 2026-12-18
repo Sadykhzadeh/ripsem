@@ -1,6 +1,5 @@
 use std::process::ExitCode;
 
-use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
@@ -10,7 +9,7 @@ fn main() -> ExitCode {
         .with_env_filter(filter)
         .init();
 
-    match ripsem::cli::run(ripsem::cli::Cli::parse()) {
+    match ripsem::cli::run(ripsem::cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         // The chain quotes values from the configuration, which the repository
         // may hold, so it is escaped as the output of a search is.

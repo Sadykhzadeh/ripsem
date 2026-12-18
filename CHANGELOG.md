@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ripsem callers --help` and `callees --help` no longer list `-e`, `--min-score`, `-A`, `-B` and `-C`, which they refuse or have no snippet lines to apply to; the options still parse and are refused by name as before.
 - `callees` and the `find_callees` tool say a name is not declared "in the files the filters keep" when `--lang`, `-g`, `--since`, `--in` or a path were given, as `symbol` does, rather than "in the index", which was untrue of a name a filter left out.
 - A C++ function or prototype that ends its parameters with a macro that takes arguments, such as `int e() LOCKS_EXCLUDED(mu_) { ... }`, `void i() GUARDED_BY(mu_);` or `void Foo::j() NO_THREAD_SAFETY { ... }`, is declared under its own name again, where the macro was taken for the name or the declaration was lost; a macro written alone before a block, such as `MY_TRY {`, is skipped too. The chunking revision moves from 97 to 98, so an index built before this change reads such files again.
 - Declare a C# `delegate`, such as `public delegate void Handler(int x);`, as a type, so `outline` lists it and `symbol Handler` finds it; it was left out. The chunking revision moves from 96 to 97, so an index built before this change reads C# files again.

@@ -5621,3 +5621,38 @@ fn callees_names_the_filters_when_they_leave_the_declaration_out() {
         stdout(&by_lang)
     );
 }
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_and_callees_help_lists_only_the_options_they_honour() {
+    let dir = TempDir::new();
+    for command in ["callers", "callees"] {
+        let help = stdout(&ripsem(&dir.path, &[command, "--help"]));
+        for gone in [
+            "--min-score <SCORE>",
+            "--regex <PATTERN>",
+            "--before-context <N>",
+            "--after-context <N>",
+        ] {
+            assert!(!help.contains(gone), "{command} help lists {gone}: {help}");
+        }
+        assert!(help.contains("--context"), "{command}: {help}");
+        assert!(help.contains("--vimgrep"), "{command}: {help}");
+    }
+    let search = stdout(&ripsem(&dir.path, &["search", "--help"]));
+    for kept in [
+        "--min-score <SCORE>",
+        "--regex <PATTERN>",
+        "--before-context <N>",
+        "--after-context <N>",
+    ] {
+        assert!(search.contains(kept), "search help lost {kept}: {search}");
+    }
+    // The options are hidden, not removed: they are still refused by name.
+    let refused = ripsem(&dir.path, &["callers", "load", "-e", "x"]);
+    assert!(
+        stderr(&refused).contains("do not apply"),
+        "{}",
+        stderr(&refused)
+    );
+}

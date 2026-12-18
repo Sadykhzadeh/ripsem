@@ -599,6 +599,27 @@ pub enum InstallCmd {
     Roo,
 }
 
+/// The command line as clap reads it, with the options `callers` and `callees`
+/// refuse or do not use left out of their help; they still parse, and are
+/// refused by name where that applies.
+pub fn command() -> clap::Command {
+    let hide = |sub: clap::Command| {
+        ["regex", "min_score", "before", "after", "around"]
+            .into_iter()
+            .fold(sub, |sub, id| sub.mut_arg(id, |arg| arg.hide(true)))
+    };
+    Cli::command()
+        .mut_subcommand("callers", hide)
+        .mut_subcommand("callees", hide)
+}
+
+/// Reads the process arguments through [`command`].
+pub fn parse() -> Cli {
+    use clap::FromArgMatches;
+    let matches = command().get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     if let Command::Search { opts, .. }
     | Command::Similar { opts, .. }
@@ -664,7 +685,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Uninstall { target, dry_run } => cmd_uninstall(&root, target, dry_run),
         Command::Completions { shell } => {
             let mut script = Vec::new();
-            clap_complete::generate(shell, &mut Cli::command(), "ripsem", &mut script);
+            clap_complete::generate(shell, &mut command(), "ripsem", &mut script);
             if let Err(e) = std::io::stdout().write_all(&script) {
                 stdout_failed(&e);
             }
