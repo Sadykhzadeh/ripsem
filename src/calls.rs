@@ -297,7 +297,8 @@ fn call_of<'t>(
         ("rust", "call_expression") => callee(node.child_by_field_name("function")?, text),
         ("rust", "macro_invocation") => callee(node.child_by_field_name("macro")?, text),
         ("rust", "struct_expression") => callee(node.child_by_field_name("name")?, text),
-        ("rust", "identifier") => token_call(node, parent_kind, text),
+        // `default` and `union` are keyword tokens inside a macro, not identifiers.
+        ("rust", "identifier" | "default" | "union") => token_call(node, parent_kind, text),
         // `type(self).count = 1` reads as a type alias statement, `type (self).count = 1`: the call
         // is the keyword and the parenthesis after it.
         ("python", "type_alias_statement") => {
@@ -1247,6 +1248,24 @@ mod tests {
                 "assert 4:5 in fn main",
                 "db::read 4:16 in fn main",
                 "is_some 4:35 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_default_and_union_called_in_macro_arguments_are_calls() {
+        let src = "fn main() {\n\
+                   \x20   assert_eq!(Settings::default().window, None);\n\
+                   \x20   assert!(union(1) == default());\n\
+                   }\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "assert_eq 2:5 in fn main",
+                "Settings::default 2:26 in fn main",
+                "assert 3:5 in fn main",
+                "union 3:13 in fn main",
+                "default 3:25 in fn main",
             ]
         );
     }
