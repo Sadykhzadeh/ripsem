@@ -758,4 +758,91 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn random_lines_are_cut_with_every_non_blank_line_in_exactly_one_chunk() {
+        let pieces = [
+            "# One",
+            "## Two ##",
+            "   ### Three",
+            "    # code",
+            "\t# tab",
+            "```",
+            "~~~",
+            "````",
+            "Setext",
+            "===",
+            "---",
+            "- - -",
+            "***",
+            "+++",
+            "- item",
+            "> quote",
+            "<!-- c",
+            "-->",
+            "",
+            "",
+            "text",
+            "#hash",
+            "#",
+            "\ttabbed text",
+            "key: value",
+            "title = \"x\"",
+            "\u{feff}# bom",
+            "\r",
+            "  ",
+            "é # not",
+            "[link](x)",
+            "| a | b |",
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut step = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state as usize) % bound
+        };
+        for round in 0..4_000 {
+            let mut lines: Vec<&str> = (0..1 + step(30))
+                .map(|_| pieces[step(pieces.len())])
+                .collect();
+            match step(4) {
+                0 => drop(lines.splice(0..0, ["---", "title: x", "---"])),
+                1 => drop(lines.splice(0..0, ["+++", "title = 1", "+++"])),
+                _ => {}
+            }
+            let eol = if round % 2 == 0 { "\n" } else { "\r\n" };
+            let text = lines.join(eol);
+            let max = 1 + step(9);
+            let plain: Vec<&str> = text
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&text)
+                .lines()
+                .collect();
+            let Some(chunks) = chunk(&text, max) else {
+                continue;
+            };
+            let mut seen = vec![0usize; plain.len()];
+            let mut last_end = 0;
+            for c in &chunks {
+                assert!(
+                    c.start_line > last_end && c.start_line <= c.end_line,
+                    "{text:?} {max}"
+                );
+                assert!(c.end_line <= plain.len(), "{text:?} {max}");
+                last_end = c.end_line;
+                for n in c.start_line..=c.end_line {
+                    seen[n - 1] += 1;
+                }
+            }
+            for (i, line) in plain.iter().enumerate() {
+                let blank = line.trim().is_empty();
+                assert!(
+                    seen[i] <= 1 && (blank || seen[i] == 1),
+                    "line {} {line:?} in {text:?} max {max}",
+                    i + 1
+                );
+            }
+        }
+    }
 }

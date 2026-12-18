@@ -1318,11 +1318,16 @@ mod tests {
 
     #[test]
     fn a_windows_1252_file_with_few_accents_keeps_them() {
-        let mut bytes = "plain ascii words in a long line of text ".repeat(8).into_bytes();
+        let mut bytes = "plain ascii words in a long line of text "
+            .repeat(8)
+            .into_bytes();
         bytes.extend_from_slice(b"caf\xE9 \x93quoted\x94\n");
         assert!(bytes.len() > 300);
         let text = decode_text(&bytes).into_owned();
-        assert!(text.ends_with("caf\u{e9} \u{201c}quoted\u{201d}\n"), "{text:?}");
+        assert!(
+            text.ends_with("caf\u{e9} \u{201c}quoted\u{201d}\n"),
+            "{text:?}"
+        );
     }
 
     #[test]
