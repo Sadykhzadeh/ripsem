@@ -238,7 +238,7 @@ src/table.rs:1-3  fn render_table  (0.002)
 more results below this; pass --offset 2 to see them
 ```
 
-- `-k <N>` sets the number of results (default 10).
+- `-k <N>`, or `--limit <N>`, sets the number of results (default 10).
 - `--offset <N>` skips the first N results, counted in the ranking after every
   filter and `--min-score`, to read the next page. When more results follow,
   the output ends with `more results below this; pass --offset 10 to see
