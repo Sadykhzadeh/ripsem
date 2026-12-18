@@ -10,6 +10,8 @@
 
 - A C or C++ function that opens the same brace in each branch of an `#if`, `for (;!ready;) {` then `#else` then `for (;;) {`, with one `}` for both, is declared again: the file failed to parse and the function, such as `uv__async_io` in libuv, was left out of `outline`, `symbol` and `callers`. The `#else` branch is read as blank on the retry for such a conditional, which has only one `#else` and no other directive inside it. The chunking revision moves from 109 to 110, so an index built before this change reads such files again.
 
+- `outline` lists a container before a member that starts on the same line, `mod m { fn deep() {} }` as `mod m` then `fn m::deep`, and `impl S { fn a() {}` over several lines as `impl S` then `fn S::a`; the shorter range came first.
+
 - `callers` and `callees` find the calls written inside a `$( ... )*` repetition of a `macro_rules!` body, such as `fields!(@get $f)` in goby's voices.rs; the grammar keeps them in a repetition node the call reader skipped.
 
 - A Rust `impl Tr for u8` or `impl Tr for fn(u8) -> u8`, a type with no name in it, is declared as an impl of that type and its methods as `u8::name`, where the impl was left out and its methods were listed bare. The chunking revision moves from 107 to 108, so an index built before this change reads such files again.

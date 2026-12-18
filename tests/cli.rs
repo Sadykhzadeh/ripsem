@@ -444,6 +444,26 @@ fn outline_lists_the_declarations_of_a_file_in_order() {
     );
 }
 
+#[cfg(feature = "treesitter")]
+#[test]
+fn outline_lists_a_container_before_a_member_that_starts_on_its_line() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/a.rs",
+        "mod m { pub fn deep() {} }\nstruct S;\nimpl S { fn a(&self) {}\n    fn b(&self) {}\n}\n",
+    );
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["outline", "src/a.rs"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "1-1  mod m\n1-1  fn m::deep\n2-2  struct S\n3-5  impl S\n3-3  fn S::a\n4-4  fn S::b\n"
+    );
+}
+
 #[test]
 fn an_explicit_path_is_used_as_given() {
     let dir = TempDir::new();

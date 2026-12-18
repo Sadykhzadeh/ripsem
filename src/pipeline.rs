@@ -2344,13 +2344,23 @@ fn declarations_of(index: &Index, path: &str) -> Result<Vec<Declaration>> {
         .iter()
         .flat_map(|record| record.declarations.iter().cloned())
         .collect();
+    // A container comes before a member that starts on its line, so a longer range first, and
+    // the shorter name where the ranges are the same.
     found.sort_by(|a, b| {
-        (a.start_line, a.end_line, &a.symbol.kind, &a.symbol.name).cmp(&(
-            b.start_line,
-            b.end_line,
-            &b.symbol.kind,
-            &b.symbol.name,
-        ))
+        (
+            a.start_line,
+            std::cmp::Reverse(a.end_line),
+            a.symbol.name.matches("::").count(),
+            &a.symbol.kind,
+            &a.symbol.name,
+        )
+            .cmp(&(
+                b.start_line,
+                std::cmp::Reverse(b.end_line),
+                b.symbol.name.matches("::").count(),
+                &b.symbol.kind,
+                &b.symbol.name,
+            ))
     });
     found.dedup();
     anyhow::ensure!(cfg!(feature = "treesitter") || !found.is_empty(), NO_SYNTAX);
