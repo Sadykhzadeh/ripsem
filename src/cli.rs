@@ -616,6 +616,23 @@ pub fn command() -> clap::Command {
         .mut_subcommand("callees", hide)
 }
 
+/// [`command`] for the completion scripts, which list an option even when it is
+/// hidden: `callers` and `callees` are rebuilt with the options they show only.
+fn completion_command() -> clap::Command {
+    let shown = |name: &'static str| {
+        move |sub: clap::Command| {
+            let mut rebuilt = clap::Command::new(name);
+            if let Some(about) = sub.get_about() {
+                rebuilt = rebuilt.about(about.clone());
+            }
+            rebuilt.args(sub.get_arguments().filter(|a| !a.is_hide_set()).cloned())
+        }
+    };
+    command()
+        .mut_subcommand("callers", shown("callers"))
+        .mut_subcommand("callees", shown("callees"))
+}
+
 /// Reads the process arguments through [`command`].
 pub fn parse() -> Cli {
     use clap::FromArgMatches;
@@ -688,7 +705,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Uninstall { target, dry_run } => cmd_uninstall(&root, target, dry_run),
         Command::Completions { shell } => {
             let mut script = Vec::new();
-            clap_complete::generate(shell, &mut command(), "ripsem", &mut script);
+            clap_complete::generate(shell, &mut completion_command(), "ripsem", &mut script);
             if let Err(e) = std::io::stdout().write_all(&script) {
                 stdout_failed(&e);
             }

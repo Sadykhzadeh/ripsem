@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ripsem completions` no longer offers `-e`, `--min-score`, `-A`, `-B` and `-C` for `callers` and `callees`, whose help leaves them out.
 - The help of `--context`, `-A`, `-B` and `-C` says they are ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`, and the help of `-q` says it still prints nothing with `--json`, `-l` or `-c`; the options behave as before.
 - A `!` at the start of an `exclude` pattern in `config.toml` is refused when the file is read, so `ripsem status` and every other command report it at once, where only a command that walked the tree did.
 - `callers --help` and `callees --help` say that `--sort path` takes a `--depth` tree out of its order, which it does by sorting the page shown.

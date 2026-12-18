@@ -5741,3 +5741,50 @@ fn context_options_and_quiet_help_say_where_they_have_no_effect() {
         "{help}"
     );
 }
+
+#[test]
+fn completions_leave_out_the_options_hidden_on_callers_and_callees() {
+    let dir = TempDir::new();
+    let hidden = [
+        "--min-score",
+        "--regex",
+        "--before-context",
+        "--after-context",
+    ];
+
+    let fish = stdout(&ripsem(&dir.path, &["completions", "fish"]));
+    for command in ["callers", "callees"] {
+        let marker = format!("__fish_ripsem_using_subcommand {command}\"");
+        let lines: Vec<&str> = fish.lines().filter(|l| l.contains(&marker)).collect();
+        assert!(lines.iter().any(|l| l.contains("-l depth")), "{command}");
+        for flag in hidden {
+            let long = format!("-l {}", &flag[2..]);
+            assert!(
+                !lines.iter().any(|l| l.contains(&long)),
+                "fish {command} offers {flag}"
+            );
+        }
+    }
+    let search = "__fish_ripsem_using_subcommand search\"";
+    for flag in hidden {
+        let long = format!("-l {}", &flag[2..]);
+        assert!(
+            fish.lines()
+                .any(|l| l.contains(search) && l.contains(&long)),
+            "fish search lost {flag}"
+        );
+    }
+
+    let bash = stdout(&ripsem(&dir.path, &["completions", "bash"]));
+    for command in ["callers", "callees"] {
+        let start = bash
+            .find(&format!("ripsem__subcmd__{command})"))
+            .unwrap_or_else(|| panic!("no {command} block in the bash script"));
+        let block = &bash[start..];
+        let opts = block.lines().find(|l| l.contains("opts=\"")).unwrap();
+        assert!(opts.contains("--depth"), "{command}: {opts}");
+        for flag in hidden {
+            assert!(!opts.contains(flag), "bash {command} offers {flag}: {opts}");
+        }
+    }
+}
