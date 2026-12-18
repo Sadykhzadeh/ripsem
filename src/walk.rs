@@ -406,7 +406,12 @@ pub fn reaches_any(config: &Config, paths: &[PathBuf]) -> bool {
         .collect();
     targets.iter().any(|path| {
         reached.contains(path)
-            || (!path.exists() && path.parent().is_some_and(|dir| reached.contains(dir)))
+            || (!path.exists()
+                && path
+                    .ancestors()
+                    .skip(1)
+                    .find(|dir| dir.exists())
+                    .is_some_and(|dir| reached.contains(dir)))
     })
 }
 
@@ -1007,6 +1012,43 @@ mod tests {
             reaches(".ripsem/config.toml"),
             "a new exclude or size limit changes the walk"
         );
+    }
+
+    #[test]
+    fn a_file_gone_with_its_directory_reaches_the_index_when_only_the_file_is_reported() {
+        let dir = TempDir::new();
+        dir.write(".gitignore", "target/\n");
+        dir.write("src/lib.rs", "fn main() {}\n");
+        dir.write("target/a.o", "x\n");
+        let config = config_at(dir.path());
+        let gone = |rel: &str| reaches_any(&config, &[dir.path().join(rel)]);
+        assert!(gone("src/removed/deep/a.rs"));
+        assert!(!gone("target/removed/deep/a.o"));
+        assert!(!gone(".git/removed/a"));
+    }
+
+    #[test]
+    fn a_file_moved_across_an_ignored_directory_is_a_change_unless_both_ends_are_ignored() {
+        let dir = TempDir::new();
+        dir.write(".gitignore", "target/\n");
+        dir.write("src/lib.rs", "fn main() {}\n");
+        dir.write("target/b.rs", "fn main() {}\n");
+        let config = config_at(dir.path());
+        let at = |rel: &str| dir.path().join(rel);
+        // Moved out of src: the old path is gone from a directory the walk reads.
+        assert!(reaches_any(
+            &config,
+            &[at("src/old.rs"), at("target/old.rs")]
+        ));
+        // Moved into src: the new path is walked.
+        assert!(reaches_any(
+            &config,
+            &[at("target/new.rs"), at("src/lib.rs")]
+        ));
+        assert!(!reaches_any(
+            &config,
+            &[at("target/old.rs"), at("target/b.rs")]
+        ));
     }
 
     #[test]
