@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Indexing source files takes 14% fewer instructions (4.41 G to 3.79 G for 190 files, mostly Rust, the same index byte for byte): the passes that look for declarations skip a subtree in which nothing declares anything, which they walked again for every record. Cold index of a 2,877-file tree: 2.31 s to 1.80 s, best of 7.
 - A project directory whose `.ripsem` the process may not enter is an error that says "Permission denied", for `status`, `watch` and the rest, where it was read as a project with no configuration and an index that is missing.
 - `ripsem completions` no longer offers `-e`, `--min-score`, `-A`, `-B` and `-C` for `callers` and `callees`, whose help leaves them out.
 - The help of `--context`, `-A`, `-B` and `-C` says they are ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`, and the help of `-q` says it still prints nothing with `--json`, `-l` or `-c`; the options behave as before.

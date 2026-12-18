@@ -64,6 +64,7 @@ fn chunk_parts(
         last: None,
         prefix: None,
         raw: RefCell::new(HashMap::default()),
+        holds: RefCell::new(HashMap::default()),
     };
     emitter.walk(tree.root_node(), None);
     fill_gaps(text, &mut emitter.out, emitter.max_lines, emitter.overlap);
@@ -860,6 +861,9 @@ struct Emitter<'a> {
     /// What each node declares, by node id, for the passes that ask about the same
     /// nodes again.
     raw: RefCell<HashMap<usize, RawName, BuildHasherDefault<NodeIds>>>,
+    /// Whether a node, or a named node below it, declares anything, by node id.
+    /// The passes that look for declarations skip a subtree where it is false.
+    holds: RefCell<HashMap<usize, bool, BuildHasherDefault<NodeIds>>>,
 }
 
 /// What a node declares: its kind and the bytes of its name, or nothing.
@@ -964,12 +968,32 @@ fn is_lead(node: &Node) -> bool {
 }
 
 impl Emitter<'_> {
-    fn declared(&self, node: &Node, enclosing: Option<&Symbol>) -> Option<Symbol> {
-        let (kind, (start, end)) = (*self
+    fn raw_of(&self, node: &Node) -> RawName {
+        *self
             .raw
             .borrow_mut()
             .entry(node.id())
-            .or_insert_with(|| symbol::raw_declaration(node, self.text)))?;
+            .or_insert_with(|| symbol::raw_declaration(node, self.text))
+    }
+
+    /// Whether `node` or a named node below it declares something. What a node
+    /// declares does not depend on where it sits, so a subtree where this is
+    /// false has nothing for a walk to find.
+    fn holds_declaration(&self, node: &Node) -> bool {
+        if let Some(&known) = self.holds.borrow().get(&node.id()) {
+            return known;
+        }
+        let found = self.raw_of(node).is_some() || {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .any(|child| self.holds_declaration(&child))
+        };
+        self.holds.borrow_mut().insert(node.id(), found);
+        found
+    }
+
+    fn declared(&self, node: &Node, enclosing: Option<&Symbol>) -> Option<Symbol> {
+        let (kind, (start, end)) = self.raw_of(node)?;
         let owner = symbol::receiver_type(node, self.text).map(|name| Symbol {
             kind: "type".into(),
             name,
@@ -1401,6 +1425,9 @@ impl Emitter<'_> {
         enclosing: Option<&Symbol>,
         out: &mut Vec<Declaration>,
     ) {
+        if !self.holds_declaration(&node) {
+            return;
+        }
         let declared = self.declared(&node, enclosing);
         if let Some(symbol) = &declared {
             out.push(Declaration {
@@ -1452,6 +1479,9 @@ impl Emitter<'_> {
     }
 
     fn declaration_within(&self, node: &Node, enclosing: Option<&Symbol>) -> Option<Symbol> {
+        if !self.holds_declaration(node) {
+            return None;
+        }
         if let Some(found) = self.declared(node, enclosing) {
             return Some(found);
         }
@@ -1467,6 +1497,9 @@ impl Emitter<'_> {
     /// declaration, not the comment, so a hit still points at code. A function
     /// body rarely uses the words its author would use to explain it.
     fn documentation(&mut self, node: Node, enclosing: Option<&Symbol>) {
+        if !self.holds_declaration(&node) {
+            return;
+        }
         let declared = self.declared(&node, enclosing);
         if let Some(symbol) = &declared
             && (symbol.kind == "fn" || node_lines(&node, self.text) >= STANDALONE_FLOOR)
