@@ -173,8 +173,10 @@ fn read_request(
             Some(i) => (i + 1, true),
             None => (buf.len(), false),
         };
+        // The line break is not part of what the limit counts.
+        let content = if done { taken - 1 } else { taken };
         let room = limit - line.len();
-        if taken > room {
+        if content > room {
             line.extend_from_slice(&buf[..room]);
             cut = true;
         } else {
@@ -3556,6 +3558,21 @@ mod tests {
         assert_eq!(replies.len(), 1, "{replies:?}");
         assert_eq!(replies[0]["error"]["code"], -32700);
         assert_eq!(replies[0]["id"], Value::Null);
+    }
+
+    /// The limit is on what the line says, not on its line break: a line of
+    /// exactly the limit is read whole, one byte more is cut.
+    #[test]
+    fn a_request_line_of_exactly_the_limit_is_not_cut() {
+        let mut line = Vec::new();
+        let mut input: &[u8] = b"abcd\nabcde\nabcd";
+        assert_eq!(read_request(&mut input, &mut line, 4).unwrap(), Some(false));
+        assert_eq!(line, b"abcd\n");
+        assert_eq!(read_request(&mut input, &mut line, 4).unwrap(), Some(true));
+        assert_eq!(line, b"abcd");
+        assert_eq!(read_request(&mut input, &mut line, 4).unwrap(), Some(false));
+        assert_eq!(line, b"abcd");
+        assert_eq!(read_request(&mut input, &mut line, 4).unwrap(), None);
     }
 
     /// A request line is held whole only up to a size limit. A longer one is
