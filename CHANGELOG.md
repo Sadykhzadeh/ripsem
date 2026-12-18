@@ -26,7 +26,7 @@
 - `callers` no longer overflows the stack, and so no longer crashes the indexer, on a receiver that ends in thousands of Rust `?`, TypeScript `!` or Kotlin `!!` marks; it is read as the receiver it follows, as before.
 - New `ripsem callers --depth N` lists who calls the callers: the calls of each function the calls of the name sit
   in, up to N levels (1 to 8), each name asked once so a cycle ends where it returns, with `depth` and `from` in
-  the JSON. Each level reads the files once. The MCP tool `find_callers` has no `depth` yet.
+  the JSON. Each level reads the files once. The MCP tool `find_callers` takes the same `depth` (1 to 8) and returns the same `depth` and `from` with each call.
 
 - The server instructions, and the note `ripsem install` writes for a new project, now name `find_callers` and
   `find_callees` for the questions of who calls a function and what it calls; a note already written is left as it is.

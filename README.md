@@ -496,7 +496,7 @@ can rebuild the tree.
 
 The MCP server offers the same search as the `find_callers` tool, with a `name`,
 an optional `path` (one directory or a list, like the command's `PATH...`), and the `lang`, `glob`, `limit`, `offset` and `since` arguments
-of `search`. Its results come back as structured `calls`.
+of `search`. Its `depth` argument, 1 to 8, is the command's `--depth`: the calls of each level come in the same list, each with its `depth` and `from`. Its results come back as structured `calls`.
 
 The `find_callees` tool is `ripsem callees` for MCP clients, and takes the same
 arguments as `find_callers`, with `path` naming the files the declaration is

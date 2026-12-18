@@ -40,7 +40,7 @@ identifier, an error message or a plain description of the behaviour. Each hit
 names a file and a line range; read those lines rather than the whole file. Use
 grep when every occurrence of a string is needed. To see who calls a function, or
 what a function calls, use the `find_callers` and `find_callees` tools rather than
-grepping for its name.";
+grepping for its name; `depth` on `find_callers` goes up to the callers of the callers.";
 
 /// A directory with a `.ripsem` data directory has opted in, through `ripsem
 /// init`, `index` or `install`, and its index is kept current while the server
@@ -834,6 +834,13 @@ fn callers_schema() -> Value {
     for key in ["lang", "glob", "limit", "offset", "since"] {
         properties[key] = search["inputSchema"]["properties"][key].clone();
     }
+    properties["depth"] = json!({
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 1,
+        "description": "How many levels of callers to list: 2 adds the calls of each function a call sits in, 3 those of theirs. Calls past the first level carry their depth and the place they come from; a function is asked once, so a cycle ends where it returns."
+    });
     json!({
         "name": "find_callers",
         "title": "Find callers",
@@ -853,7 +860,9 @@ fn callers_schema() -> Value {
                             "qualifier": { "type": "array", "items": { "type": "string" } },
                             "symbol": { "type": ["string", "null"] },
                             "kind": { "type": ["string", "null"] },
-                            "snippet": { "type": "string" }
+                            "snippet": { "type": "string" },
+                            "depth": { "type": "integer", "minimum": 1 },
+                            "from": { "type": ["string", "null"] }
                         },
                         "required": ["path", "line", "column", "callee", "qualifier", "symbol", "kind", "snippet"]
                     }
@@ -875,7 +884,9 @@ fn callers_schema() -> Value {
 /// The arguments `find_callers` takes. Scores and text patterns do not apply
 /// to a call site, so they are unknown arguments here.
 #[cfg(feature = "treesitter")]
-const CALLERS_ARGUMENTS: [&str; 7] = ["name", "path", "lang", "glob", "limit", "offset", "since"];
+const CALLERS_ARGUMENTS: [&str; 8] = [
+    "name", "path", "lang", "glob", "limit", "offset", "since", "depth",
+];
 
 /// The arguments `find_callees` takes: those of `find_callers`, and how deep to go
 /// and which calls to keep.
@@ -893,11 +904,34 @@ fn find_callers(
     id: Value,
     args: &Value,
 ) -> Value {
-    let (query, filters, prefixes, scope) = match parse_callers(args, &config.root) {
+    let (depth, args) = match callers_depth(args) {
+        Ok(split) => split,
+        Err(e) => return tool_error(id, &e),
+    };
+    let (query, filters, prefixes, scope) = match parse_callers(&args, &config.root) {
         Ok(parsed) => parsed,
         Err(e) => return tool_error(id, &e),
     };
     let (limit, offset) = (filters.limit, filters.offset);
+    if depth > 1 {
+        let up = match session {
+            Some(s) => s.callers_up_page(&query, depth, limit, offset, scope.as_ref(), &prefixes),
+            None if crate::watch::indexing() => Err(anyhow!(
+                "the index is being built in the background; search again shortly"
+            )),
+            None => pipeline::open(config).and_then(|s| {
+                s.callers_up_page(&query, depth, limit, offset, scope.as_ref(), &prefixes)
+            }),
+        };
+        // A tree with no call is told the way a lookup with no call is, below.
+        match up {
+            Ok(page) if !page.hits.is_empty() || offset > 0 => {
+                return ok(id, callers_up_result(page, offset));
+            }
+            Ok(_) => {}
+            Err(e) => return tool_error(id, &e),
+        }
+    }
     let found = match session {
         Some(s) => s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
@@ -1019,20 +1053,76 @@ fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::caller
     if let Some(next) = next_offset {
         say_more(&mut result, next);
     }
+    let calls: Vec<Value> = page.hits.iter().map(call_row).collect();
+    if let Some(object) = result.as_object_mut() {
+        object.insert(
+            "structuredContent".into(),
+            json!({ "calls": calls, "next_offset": next_offset }),
+        );
+    }
+    result
+}
+
+/// One call site as the structured results give it.
+#[cfg(feature = "treesitter")]
+fn call_row(h: &crate::callers::Found) -> Value {
+    json!({
+        "path": h.path,
+        "line": h.site.line,
+        "column": h.site.column,
+        "callee": h.site.callee,
+        "qualifier": h.site.qualifier,
+        "symbol": h.site.enclosing.as_ref().map(|s| &s.name),
+        "kind": h.site.enclosing.as_ref().map(|s| &s.kind),
+        "snippet": h.text,
+    })
+}
+
+/// What one page of an upward call tree answers: a line per call, indented by
+/// its level, where the next page starts, and the calls as data with their
+/// `depth` and `from`.
+#[cfg(feature = "treesitter")]
+fn callers_up_result(page: pipeline::UpPage, offset: usize) -> Value {
+    let next_offset = page.more.then_some(offset + page.hits.len());
+    let mut result = if page.hits.is_empty() {
+        no_further_matches(offset)
+    } else {
+        let lines: Vec<String> = page
+            .hits
+            .iter()
+            .map(|h| {
+                let within = h
+                    .found
+                    .site
+                    .enclosing
+                    .as_ref()
+                    .map_or("-".to_string(), |s| s.label());
+                format!(
+                    "{}{}:{}:{}  {within}\n    {}",
+                    "  ".repeat(h.depth - 1),
+                    h.found.path,
+                    h.found.site.line,
+                    h.found.site.column,
+                    h.found.text
+                )
+            })
+            .collect();
+        json!({
+            "content": [{ "type": "text", "text": lines.join("\n") }],
+            "isError": false
+        })
+    };
+    if let Some(next) = next_offset {
+        say_more(&mut result, next);
+    }
     let calls: Vec<Value> = page
         .hits
         .iter()
         .map(|h| {
-            json!({
-                "path": h.path,
-                "line": h.site.line,
-                "column": h.site.column,
-                "callee": h.site.callee,
-                "qualifier": h.site.qualifier,
-                "symbol": h.site.enclosing.as_ref().map(|s| &s.name),
-                "kind": h.site.enclosing.as_ref().map(|s| &s.kind),
-                "snippet": h.text,
-            })
+            let mut row = call_row(&h.found);
+            row["depth"] = json!(h.depth);
+            row["from"] = json!(h.from);
+            row
         })
         .collect();
     if let Some(object) = result.as_object_mut() {
@@ -1176,6 +1266,38 @@ fn find_callees(_: &Config, _: Option<&pipeline::Searcher>, id: Value, _: &Value
     )
 }
 
+/// Takes the `depth` argument out of `args`: 1 to 8, and 1 when it is not given.
+#[cfg(feature = "treesitter")]
+fn take_depth(args: &mut serde_json::Map<String, Value>) -> Result<usize> {
+    match args.remove("depth").filter(|v| !v.is_null()) {
+        None => Ok(1),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=8).contains(n))
+            .map(|n| n as usize)
+            .ok_or_else(|| anyhow!("'depth' must be an integer from 1 to 8, not {value}")),
+    }
+}
+
+/// The `depth` of a `find_callers` call and the rest of its arguments.
+#[cfg(feature = "treesitter")]
+fn callers_depth(args: &Value) -> Result<(usize, Value)> {
+    let Some(object) = args.as_object() else {
+        return Ok((1, args.clone()));
+    };
+    if let Some(name) = object
+        .keys()
+        .find(|k| !CALLERS_ARGUMENTS.contains(&k.as_str()))
+    {
+        bail!(
+            "unknown argument '{name}'; the arguments are name, path, lang, glob, limit, offset, since and depth"
+        );
+    }
+    let mut rest = object.clone();
+    let depth = take_depth(&mut rest)?;
+    Ok((depth, Value::Object(rest)))
+}
+
 /// The `depth`, `declared` and `external` of a `find_callees` call and the rest
 /// of its arguments, which are those of `find_callers`.
 #[cfg(feature = "treesitter")]
@@ -1196,14 +1318,7 @@ fn callees_options(args: &Value) -> Result<(crate::callees::Walk, Value)> {
         );
     }
     let mut rest = object.clone();
-    let depth = match rest.remove("depth").filter(|v| !v.is_null()) {
-        None => 1,
-        Some(value) => value
-            .as_u64()
-            .filter(|n| (1..=8).contains(n))
-            .ok_or_else(|| anyhow!("'depth' must be an integer from 1 to 8, not {value}"))?
-            as usize,
-    };
+    let depth = take_depth(&mut rest)?;
     let mut flag = |name: &str| -> Result<bool> {
         match rest.remove(name).filter(|v| !v.is_null()) {
             None => Ok(false),
@@ -4566,6 +4681,89 @@ mod tests {
                 .contains("is declared"),
             "{unused}"
         );
+    }
+
+    /// `find_callers` with `depth` is the command's `callers --depth`: the calls
+    /// of the name, then of each function they sit in, each with its `depth`
+    /// and `from`; a depth outside 1 to 8 is a tool error, and a name with no
+    /// call is told as without `depth`.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_callers_with_depth_goes_up_the_call_tree() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "app.rs",
+            "fn load() {}\nfn run() {\n    load();\n}\nfn main() {\n    run();\n}\n",
+        );
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        let listed = handle(&config, None, &req("tools/list", json!({}))).unwrap();
+        let tool = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "find_callers")
+            .unwrap()
+            .clone();
+        assert_eq!(tool["inputSchema"]["properties"]["depth"]["maximum"], 8);
+
+        let flat = call_tool(&config, "find_callers", json!({ "name": "load" }));
+        let calls = flat["result"]["structuredContent"]["calls"]
+            .as_array()
+            .unwrap();
+        assert_eq!(calls.len(), 1, "{flat}");
+        assert!(calls[0].get("depth").is_none(), "{flat}");
+
+        let deep = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "load", "depth": 2 }),
+        );
+        assert_eq!(deep["result"]["isError"], false, "{deep}");
+        let structured = &deep["result"]["structuredContent"];
+        conforms(structured, &tool["outputSchema"], "find_callers").unwrap();
+        let calls = structured["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 2, "{deep}");
+        assert_eq!(calls[0]["depth"], 1);
+        assert!(calls[0]["from"].is_null());
+        assert_eq!(calls[1]["depth"], 2);
+        assert_eq!(calls[1]["symbol"], "main");
+        assert_eq!(calls[1]["from"], "app.rs:3:5");
+        let text = deep["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\n  app.rs:6:5"), "{text}");
+
+        let nothing = call_tool(
+            &config,
+            "find_callers",
+            json!({ "name": "absent", "depth": 3 }),
+        );
+        assert!(
+            nothing["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("No calls of absent found"),
+            "{nothing}"
+        );
+
+        for bad in [json!(0), json!(9), json!("2"), json!(1.5)] {
+            let resp = call_tool(
+                &config,
+                "find_callers",
+                json!({ "name": "load", "depth": bad }),
+            );
+            assert_eq!(resp["result"]["isError"], true, "{bad}: {resp}");
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("'depth' must be an integer from 1 to 8"),
+                "{text}"
+            );
+        }
     }
 
     /// A file the index holds with no declaration in it is an answer with no
