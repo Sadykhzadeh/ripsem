@@ -2866,6 +2866,20 @@ mod tests {
     }
 
     #[test]
+    fn bash_a_heredoc_substitution_inside_arithmetic_with_a_quoted_parenthesis_is_found() {
+        let src = "main() {\n  cat <<EOT\n  $(( $(f \"a)\") + 1 )) $(g \"$(( 2 ))\" ; h)\nEOT\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "cat 2:3 in fn main",
+                "f 3:9 in fn main",
+                "g 3:26 in fn main",
+                "h 3:41 in fn main"
+            ]
+        );
+    }
+
+    #[test]
     fn bash_a_negated_group_does_not_end_the_function_it_is_in() {
         let src = "main() {\n  if ! { check a && check b; }; then\n    warn\n  fi\n  after\n}\n";
         assert_eq!(
