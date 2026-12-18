@@ -2525,6 +2525,20 @@ mod tests {
     }
 
     #[test]
+    fn bash_a_negated_group_does_not_end_the_function_it_is_in() {
+        let src = "main() {\n  if ! { check a && check b; }; then\n    warn\n  fi\n  after\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "check 2:10 in fn main",
+                "check 2:21 in fn main",
+                "warn 3:5 in fn main",
+                "after 5:3 in fn main",
+            ]
+        );
+    }
+
+    #[test]
     fn bash_a_variable_assignment_after_a_prefix_command_is_not_the_call() {
         let src = "main() {\n  sudo FOO=1 BAR=2 run\n  command X=1\n}\n";
         assert_eq!(

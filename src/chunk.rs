@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 101;
+const REVISION: u32 = 102;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (101, expected),
+            (102, expected),
             "{seen}"
         );
     }
@@ -1967,5 +1967,11 @@ mod cutting {
         let ruby = "#!/usr/bin/env ruby\n\ndef build(x)\n  x + 1\nend\n";
         assert_eq!(declared_labels("script/build", ruby), ["fn build"]);
         assert!(declared_labels("script/notes", "usage() {\n  echo hi\n}\n").is_empty());
+    }
+
+    #[test]
+    fn a_bash_function_with_a_negated_group_is_declared_to_its_closing_brace() {
+        let sh = "main() {\n  if ! { check a; }; then\n    warn\n  fi\n  after\n}\n";
+        assert!(has(&cut_code("a.sh", sh), 1, 6, "fn main"));
     }
 }

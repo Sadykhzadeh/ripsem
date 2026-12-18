@@ -78,7 +78,11 @@ fn chunk_parts(
 pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
     let mut parser = Parser::new();
     parser.set_language(&spec.language).ok()?;
-    let tree = parser.parse(text.as_bytes(), None)?;
+    let negated = (spec.name == "bash")
+        .then(|| blank_negated_groups(text))
+        .flatten();
+    let bash_text = negated.as_deref().unwrap_or(text);
+    let tree = parser.parse(bash_text.as_bytes(), None)?;
     if tree.root_node().has_error() && matches!(spec.name, "c" | "cpp") {
         let blanked = blank_conditionals(text);
         if blanked != text
@@ -140,7 +144,7 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
     }
     if tree.root_node().has_error()
         && spec.name == "bash"
-        && let Some(quoted) = double_quote_blank_strings(text)
+        && let Some(quoted) = double_quote_blank_strings(bash_text)
         && let Some(again) = parser.parse(quoted.as_bytes(), None)
         && !again.root_node().has_error()
     {
@@ -155,6 +159,30 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         return Some(again);
     }
     Some(tree)
+}
+
+/// The Bash grammar reads the `{` of `! { cmd; }`, a negated group, as a command of its own and
+/// ends the function it is in at the group. `text` with each `!` that stands before a `{` written
+/// as a space, which keeps every byte offset and leaves the group a group, or `None` when it has
+/// none. The negation changes no call.
+fn blank_negated_groups(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    for at in text.match_indices('!').map(|(at, _)| at) {
+        let after = text[at + 1..].trim_start_matches([' ', '\t']);
+        let opens = after.starts_with('{')
+            && after[1..].starts_with([' ', '\t', '\n'])
+            && text.len() - after.len() > at + 1;
+        let word_start = at == 0
+            || matches!(
+                bytes[at - 1],
+                b' ' | b'\t' | b'\n' | b';' | b'(' | b'&' | b'|'
+            );
+        if opens && word_start {
+            out.get_or_insert_with(|| bytes.to_vec())[at] = b' ';
+        }
+    }
+    out.and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// The Bash grammar loses a whole function to a case pattern of a glob followed by a single-quoted
