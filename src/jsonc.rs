@@ -63,7 +63,11 @@ impl Object {
 /// with comments and trailing commas allowed. The text must not start with a
 /// byte-order mark.
 pub fn parse(text: &str) -> Option<Object> {
-    let mut parser = Parser { text, pos: 0 };
+    let mut parser = Parser {
+        text,
+        pos: 0,
+        depth: 0,
+    };
     parser.skip()?;
     if parser.byte()? != b'{' {
         return None;
@@ -73,9 +77,14 @@ pub fn parse(text: &str) -> Option<Object> {
     (parser.pos == text.len()).then_some(root)
 }
 
+/// How many arrays and objects may be open at once, the limit serde_json reads
+/// with. A deeper file is refused instead of overflowing the stack.
+const MAX_DEPTH: usize = 128;
+
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -104,13 +113,26 @@ impl Parser<'_> {
         }
     }
 
+    fn enter(&mut self) -> Option<()> {
+        self.depth += 1;
+        (self.depth <= MAX_DEPTH).then_some(())
+    }
+
     fn value(&mut self) -> Option<Node> {
         self.skip()?;
         let start = self.pos;
         match self.byte()? {
-            b'{' => self.object().map(Node::Object),
+            b'{' => {
+                self.enter()?;
+                let object = self.object();
+                self.depth -= 1;
+                object.map(Node::Object)
+            }
             b'[' => {
-                self.array()?;
+                self.enter()?;
+                let array = self.array();
+                self.depth -= 1;
+                array?;
                 Some(Node::Other {
                     start,
                     end: self.pos,
@@ -597,5 +619,14 @@ mod tests {
         *state ^= *state >> 7;
         *state ^= *state << 17;
         *state
+    }
+
+    #[test]
+    fn deeply_nested_text_is_refused_not_a_crash() {
+        let depth = 200_000;
+        for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+            let text = format!("{{\"a\":{}1{}}}", open.repeat(depth), close.repeat(depth));
+            assert!(parse(&text).is_none());
+        }
     }
 }
