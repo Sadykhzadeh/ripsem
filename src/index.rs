@@ -1712,6 +1712,81 @@ mod tests {
         fuzz_file(LEGACY_VERSION, &body, 0x2545_f491_4f6c_dd1d);
     }
 
+    /// An index that ripsem itself wrote for a few dozen files, with the
+    /// graph a test build adds, as the bytes of `index.bin`.
+    fn real_index_file() -> Vec<u8> {
+        let dir = TempDir::new();
+        for i in 0..40 {
+            dir.write(
+                &format!("src/m{i}.rs"),
+                &format!(
+                    "/// caf\u{e9} \u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} {i}\nfn handler_{i}(x: u32) -> u32 {{\n    x + {i}\n}}\n\nfn other_{i}() {{ handler_{i}(1); }}\n"
+                ),
+            );
+        }
+        let config = crate::config::Config {
+            root: dir.path().to_path_buf(),
+            backend: Backend::Hash,
+            ..Default::default()
+        };
+        crate::pipeline::index_repo(&config, false).unwrap();
+        std::fs::read(config.index_path()).unwrap()
+    }
+
+    /// Loads `bytes` as a file and, when that works, asks the index everything
+    /// a command asks it.
+    fn used_cleanly(path: &Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).unwrap();
+        let Ok(index) = Index::load(path) else {
+            return;
+        };
+        let dims = index.records.first().map_or(384, |r| r.vector.len());
+        let query = vec![0.1f32; dims];
+        let terms = crate::lexical::query_terms("handler other caf\u{e9}");
+        let names = crate::lexical::query_names("handler");
+        let _ = index.search_fused(&query, &terms, &names, 10, None);
+        let _ = index.search_scoped(&query, 5, Some(&Scope::under("src")));
+        let _ = index.similar(&query, 5, |_| false, None);
+        let _ = index.lexical_ranking(&terms, 10, None);
+        let _ = index.file_hashes();
+        let _ = index.built_with();
+    }
+
+    #[test]
+    fn a_mutated_real_index_file_never_panics_or_over_allocates() {
+        let base = real_index_file();
+        assert!(base.len() > 1000, "{}", base.len());
+        let dir = TempDir::new();
+        let path = dir.path().join("index.bin");
+        used_cleanly(&path, &base);
+        used_cleanly(&path, &[]);
+        used_cleanly(&path, b"ripsen\x0c\0\0\0");
+        used_cleanly(&path, &[0u8; 64]);
+        used_cleanly(&path, &base[..MAGIC.len() + 2]);
+        let mut rng = Xorshift(0x5851_f42d_4c95_7f2d);
+        for _ in 0..80 {
+            used_cleanly(&path, &base[..rng.below(base.len())]);
+        }
+        for _ in 0..400 {
+            let mut bytes = base.clone();
+            for _ in 0..1 + rng.below(3) {
+                let at = rng.below(bytes.len());
+                bytes[at] ^= 1 << rng.below(8);
+            }
+            used_cleanly(&path, &bytes);
+        }
+        for _ in 0..200 {
+            let mut bytes = base.clone();
+            let at = rng.below(bytes.len() - 8);
+            match rng.below(3) {
+                0 => bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes()),
+                1 => bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes()),
+                _ => bytes[at..at + 4].copy_from_slice(&(1u32 << 30).to_le_bytes()),
+            }
+            used_cleanly(&path, &bytes);
+        }
+    }
+
     /// The header cannot tell one bitcode release from another, so a change in
     /// the bytes has to come with a new FORMAT_VERSION and fails here until it
     /// does. Update both together.
