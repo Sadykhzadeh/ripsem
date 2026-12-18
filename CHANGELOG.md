@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `callers --help` and `callees --help` say that `--sort path` takes a `--depth` tree out of its order, which it does by sorting the page shown.
 - `callees` and the `find_callees` tool say when the call tree was cut at its 10000 calls, at the end of the last page (on stderr for the command); the cut used to leave no sign.
 - `callers --depth` and the `find_callers` tool say when the tree was cut at its 10000 calls, at the end of the last page (on stderr for the command), where the list used to end with no sign that calls were left out.
 - `ripsem callers --help` and `callees --help` no longer list `-e`, `--min-score`, `-A`, `-B` and `-C`, which they refuse or have no snippet lines to apply to; the options still parse and are refused by name as before.

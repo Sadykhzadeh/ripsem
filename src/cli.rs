@@ -604,6 +604,12 @@ pub enum InstallCmd {
 /// refused by name where that applies.
 pub fn command() -> clap::Command {
     let hide = |sub: clap::Command| {
+        let sub = sub.mut_arg("sort", |arg| {
+            arg.long_help(
+                "The order of the hits: `score`, the ranking, or `path`, by file and then by line. \
+                 `path` orders the hits of the page shown, so with `--depth` it takes the tree out of its order",
+            )
+        });
         ["regex", "min_score", "before", "after", "around"]
             .into_iter()
             .fold(sub, |sub, id| sub.mut_arg(id, |arg| arg.hide(true)))

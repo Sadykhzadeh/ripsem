@@ -5710,3 +5710,21 @@ fn callees_says_when_the_tree_stops_at_its_call_limit() {
     let small = ripsem(&dir.path, &["callees", "few"]);
     assert!(!stderr(&small).contains(note), "{}", stderr(&small));
 }
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_and_callees_help_says_sort_path_breaks_the_depth_tree() {
+    let dir = TempDir::new();
+    for command in ["callers", "callees"] {
+        let help = stdout(&ripsem(&dir.path, &[command, "--help"]));
+        assert!(
+            help.contains("with `--depth` it takes the tree out of its order"),
+            "{command}: {help}"
+        );
+    }
+    let search = stdout(&ripsem(&dir.path, &["search", "--help"]));
+    assert!(
+        !search.contains("takes the tree out of its order"),
+        "{search}"
+    );
+}
