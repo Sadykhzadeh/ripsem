@@ -907,6 +907,17 @@ fn identifier_span(node: &tree_sitter::Node) -> Option<(usize, usize)> {
         if node.kind() == "computed_property_name" {
             continue;
         }
+        // The `'a` of `impl Tr for &'a Sq` is a lifetime, not the type the impl is for, and
+        // `&'static str` is for `str`, which has no identifier in it.
+        if node.kind() == "lifetime" {
+            continue;
+        }
+        if node.kind() == "reference_type"
+            && let Some(inner) = node.child_by_field_name("type")
+            && inner.kind() == "primitive_type"
+        {
+            return Some((inner.start_byte(), inner.end_byte()));
+        }
         // `impl Tr for [T; 3]` and `impl Tr for (A, B)` are named by the whole type, as its first
         // identifier would name `T` or `A`.
         if matches!(node.kind(), "array_type" | "tuple_type") {
