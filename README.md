@@ -291,7 +291,7 @@ more results below this; pass --offset 2 to see them
 - `-B, --before-context <N>`, `-A, --after-context <N>` and `-C <N>` print the
   snippet lines before and after the line that names most of the query's
   words, as grep prints lines around a match; `-C` sets both sides and `-B` or
-  `-A` overrides its side. They cannot be combined with `--context`.
+  `-A` overrides its side. They cannot be combined with `--context`. None of the four applies to `--json`, `--jsonl`, `--vimgrep`, `-l` or `-c`, which print no snippet lines.
 - `--color <auto|always|never>` colours the path and the line numbers of each
   hit, and the query's words where they appear in a snippet. `auto`, the
   default, colours a terminal and leaves output piped to another program
@@ -300,7 +300,7 @@ more results below this; pass --offset 2 to see them
 - `-c, --count-by-file` prints hit counts per file instead of the hits.
 - `-q, --quiet` prints nothing and sets the exit status: 0 when a hit is left
   after the filters and `--min-score`, 1 when none is, so a script can branch
-  on a match. Without it a search with no hits still exits 0.
+  on a match. Without it a search with no hits still exits 0. With `--json`, `-l` or `-c` it still prints nothing.
 - `-l, --files-with-matches` lists each file with a hit once, in the order of
   its best hit, instead of the hits. It cannot be combined with
   `--count-by-file`. With `--json` it prints a JSON array of the paths as

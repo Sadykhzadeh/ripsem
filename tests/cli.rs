@@ -5728,3 +5728,16 @@ fn callers_and_callees_help_says_sort_path_breaks_the_depth_tree() {
         "{search}"
     );
 }
+
+#[test]
+fn context_options_and_quiet_help_say_where_they_have_no_effect() {
+    let dir = TempDir::new();
+    let help = stdout(&ripsem(&dir.path, &["search", "--help"]));
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ignored = "Ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`";
+    assert_eq!(help.matches(ignored).count(), 4, "{help}");
+    assert!(
+        help.contains("With `--json`, `-l` or `-c` it still prints nothing"),
+        "{help}"
+    );
+}

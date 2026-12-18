@@ -369,12 +369,12 @@ pub struct SearchOpts {
     /// Number of snippet lines to print per hit in the human output: 3 in
     /// a terminal, and the whole snippet when the output goes to another
     /// program, such as an agent's shell tool. `0` prints just the
-    /// location header with no snippet body. Ignored by `--json`, which
-    /// always returns the whole snippet.
+    /// location header with no snippet body. Ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`,
+    /// which do not print snippet lines.
     #[arg(long, value_name = "LINES")]
     context: Option<usize>,
     /// Snippet lines to print before the line that names most of the query's
-    /// words, as grep's `-B` does. Cannot be combined with `--context`.
+    /// words, as grep's `-B` does. Ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`. Cannot be combined with `--context`.
     #[arg(
         short = 'B',
         long = "before-context",
@@ -382,8 +382,7 @@ pub struct SearchOpts {
         conflicts_with = "context"
     )]
     before: Option<usize>,
-    /// Snippet lines to print after that line, as grep's `-A` does. Cannot be
-    /// combined with `--context`.
+    /// Snippet lines to print after that line, as grep's `-A` does. Ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`. Cannot be combined with `--context`.
     #[arg(
         short = 'A',
         long = "after-context",
@@ -392,8 +391,7 @@ pub struct SearchOpts {
     )]
     after: Option<usize>,
     /// Snippet lines to print on each side of that line, as grep's `-C` does.
-    /// `-B` and `-A` take their side over from it. Cannot be combined with
-    /// `--context`.
+    /// `-B` and `-A` take their side over from it. Ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`. Cannot be combined with `--context`.
     #[arg(short = 'C', value_name = "N", conflicts_with = "context")]
     around: Option<usize>,
     /// Drop hits scoring below this, keeping only strong matches. A score
@@ -411,8 +409,7 @@ pub struct SearchOpts {
     count_by_file: bool,
     /// Print nothing. The exit status says whether a hit is left after the
     /// filters and `--min-score`: 0 when one is, 1 when none is, so a
-    /// script can branch on a match as with `grep -q`. Cannot be combined
-    /// with `--vimgrep`.
+    /// script can branch on a match as with `grep -q`. With `--json`, `-l` or `-c` it still prints nothing. Cannot be combined with `--vimgrep`.
     #[arg(short = 'q', long)]
     quiet: bool,
     /// List each file with a hit once, in the order of its best hit, instead

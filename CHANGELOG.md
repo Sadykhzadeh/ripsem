@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The help of `--context`, `-A`, `-B` and `-C` says they are ignored by `--json`, `--jsonl`, `--vimgrep`, `-l` and `-c`, and the help of `-q` says it still prints nothing with `--json`, `-l` or `-c`; the options behave as before.
 - A `!` at the start of an `exclude` pattern in `config.toml` is refused when the file is read, so `ripsem status` and every other command report it at once, where only a command that walked the tree did.
 - `callers --help` and `callees --help` say that `--sort path` takes a `--depth` tree out of its order, which it does by sorting the page shown.
 - `callees` and the `find_callees` tool say when the call tree was cut at its 10000 calls, at the end of the last page (on stderr for the command); the cut used to leave no sign.
