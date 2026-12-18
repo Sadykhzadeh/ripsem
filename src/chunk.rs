@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 104;
+const REVISION: u32 = 105;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (104, expected),
+            (105, expected),
             "{seen}"
         );
     }
@@ -1972,6 +1972,22 @@ mod cutting {
         let sh = "f() {\n  x=\"$(g \"$1\" \"an alias's name\")\"\n  case \"$1\" in\n    --only=*' '*)\n      x=1\n    ;;\n  esac\n}\n\n\
                   h() {\n  :\n}\n";
         assert_eq!(declared_labels("a.sh", sh), ["fn f", "fn h"]);
+    }
+
+    #[test]
+    fn a_php_declaration_after_a_function_stays_under_the_file_namespace() {
+        let php =
+            "<?php\nnamespace A;\n\nfunction r() { return 1; }\ninterface I { function m(); }\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            ["mod A", "fn A::r", "interface A::I", "fn A::I::m"]
+        );
+        let class =
+            "<?php\nnamespace A;\n\nfunction r() { return 1; }\nclass C { function m() {} }\n";
+        assert_eq!(
+            declared_labels("a.php", class),
+            ["mod A", "fn A::r", "class A::C", "fn A::C::m"]
+        );
     }
 
     #[test]

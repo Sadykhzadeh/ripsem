@@ -1180,6 +1180,7 @@ impl Emitter<'_> {
                 lines += child_lines;
             }
         }
+        let scope = running.as_ref().or(scope);
         self.flush(&mut group, &mut opening, scope, None);
     }
 
