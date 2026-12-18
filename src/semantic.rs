@@ -190,22 +190,33 @@ fn blank_negated_groups(text: &str) -> Option<String> {
 /// single-quoted run of spaces and tabs written in double quotes, which keeps every byte offset, or
 /// `None` when it has none.
 fn double_quote_blank_strings(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = bytes.to_vec();
+    let mut out = text.as_bytes().to_vec();
     let mut changed = false;
-    let mut at = 0;
-    // The quotes are read in pairs from the start, skipping double-quoted strings and comments, so
-    // an apostrophe in `"an alias's name"` or a comment is not taken for the start of a string.
+    scan_quotes(text.as_bytes(), 0, 0, &mut out, &mut changed);
+    changed.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+/// Reads shell text from `at` to the end, or in a `$( )` to its closing parenthesis, and writes
+/// each single-quoted blank as double-quoted in `out`. The quotes are read in pairs from the start,
+/// skipping double-quoted strings and comments, so an apostrophe in `"an alias's name"` or in a
+/// comment is not taken for the start of a string. Returns where it stopped.
+fn scan_quotes(
+    bytes: &[u8],
+    mut at: usize,
+    level: usize,
+    out: &mut [u8],
+    changed: &mut bool,
+) -> usize {
+    // A file nested deeper than this is left as it is, so the recursion stays shallow.
+    if level > 64 {
+        return bytes.len();
+    }
+    let in_command = level > 0;
+    let mut depth = 0usize;
     while at < bytes.len() {
         match bytes[at] {
             b'\\' => at += 2,
-            b'"' => {
-                at += 1;
-                while at < bytes.len() && bytes[at] != b'"' {
-                    at += if bytes[at] == b'\\' { 2 } else { 1 };
-                }
-                at += 1;
-            }
+            b'"' => at = skip_double_quoted(bytes, at + 1, level, out, changed),
             b'#' if at == 0 || matches!(bytes[at - 1], b' ' | b'\t' | b'\n' | b';') => {
                 while at < bytes.len() && bytes[at] != b'\n' {
                     at += 1;
@@ -213,7 +224,7 @@ fn double_quote_blank_strings(text: &str) -> Option<String> {
             }
             b'\'' => {
                 let Some(len) = bytes[at + 1..].iter().position(|&b| b == b'\'') else {
-                    break;
+                    return bytes.len();
                 };
                 let close = at + 1 + len;
                 if len > 0
@@ -223,14 +234,47 @@ fn double_quote_blank_strings(text: &str) -> Option<String> {
                 {
                     out[at] = b'"';
                     out[close] = b'"';
-                    changed = true;
+                    *changed = true;
                 }
                 at = close + 1;
+            }
+            b'(' if in_command => {
+                depth += 1;
+                at += 1;
+            }
+            b')' if in_command => {
+                if depth == 0 {
+                    return at + 1;
+                }
+                depth -= 1;
+                at += 1;
             }
             _ => at += 1,
         }
     }
-    changed.then(|| String::from_utf8(out).ok()).flatten()
+    at
+}
+
+/// The end of a double-quoted string that starts at `at`, past its opening quote. A `$( )` in it
+/// holds commands with strings of their own.
+fn skip_double_quoted(
+    bytes: &[u8],
+    mut at: usize,
+    level: usize,
+    out: &mut [u8],
+    changed: &mut bool,
+) -> usize {
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return at + 1,
+            b'$' if bytes.get(at + 1) == Some(&b'(') => {
+                at = scan_quotes(bytes, at + 2, level + 1, out, changed);
+            }
+            _ => at += 1,
+        }
+    }
+    at
 }
 
 /// The grammar loses a whole declaration file to an `import("x").T` type in some nested shapes, such

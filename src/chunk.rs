@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 103;
+const REVISION: u32 = 104;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (103, expected),
+            (104, expected),
             "{seen}"
         );
     }
@@ -1965,6 +1965,13 @@ mod cutting {
         let sh = "f() {\n  echo \"an alias's name\"\n  case \"$1\" in\n    --only=*' '*)\n      x=1\n    ;;\n  esac\n}\n\n\
                   g() {\n  :\n}\n";
         assert_eq!(declared_labels("a.sh", sh), ["fn f", "fn g"]);
+    }
+
+    #[test]
+    fn a_bash_case_pattern_with_a_quoted_space_is_found_after_a_string_in_a_substitution() {
+        let sh = "f() {\n  x=\"$(g \"$1\" \"an alias's name\")\"\n  case \"$1\" in\n    --only=*' '*)\n      x=1\n    ;;\n  esac\n}\n\n\
+                  h() {\n  :\n}\n";
+        assert_eq!(declared_labels("a.sh", sh), ["fn f", "fn h"]);
     }
 
     #[test]
