@@ -654,4 +654,116 @@ mod tests {
             "a score of -0.0 prints as -0.000"
         );
     }
+
+    #[test]
+    fn mutated_unicode_text_never_panics_the_terms_or_the_scores() {
+        use crate::embed::Embedder;
+        let long = "a".repeat(5000);
+        let long_word = format!("{long}_{long}Camel{long}");
+        let pieces: Vec<&str> = vec![
+            "fn",
+            "parse_header",
+            "QuantizedVector",
+            "Searcher::refresh",
+            "caf\u{e9}",
+            "e\u{301}\u{301}\u{301}",
+            "\u{130}stanbul",
+            "\u{df}",
+            "\u{3a3}\u{3c2}",
+            "\u{202e}",
+            "\u{200f}",
+            "\u{200d}",
+            "\u{feff}",
+            "\0",
+            "\u{fffd}",
+            "\u{1f600}",
+            "\u{4e2d}\u{6587}",
+            "\u{43f}\u{440}\u{438}",
+            " ",
+            "\t",
+            "\r\n",
+            "\u{a0}",
+            "\u{3000}",
+            ".",
+            ",",
+            "::",
+            "->",
+            "[]",
+            "{",
+            "\"",
+            "'",
+            "\\",
+            "_",
+            "__",
+            "-",
+            "0",
+            "99999999999",
+            "1e9",
+            "\u{2028}",
+            &long,
+            &long_word,
+            "",
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut step = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state as usize) % bound
+        };
+        let hasher = crate::embed::hashing::HashEmbedder::new(32);
+        let mut corpus: Vec<TermVector> = Vec::new();
+        for round in 0..1_500 {
+            let count = 1 + step(12);
+            let mut text: String = (0..count).map(|_| pieces[step(pieces.len())]).collect();
+            // Cut at a character boundary, as a mutation of the text would.
+            if round % 3 == 0 && !text.is_empty() {
+                let at = (0..=step(text.len()))
+                    .rev()
+                    .find(|&i| text.is_char_boundary(i))
+                    .unwrap();
+                text.truncate(at);
+            }
+            let terms = query_terms(&text);
+            assert!(terms.len() <= MAX_QUERY_TERMS);
+            let names = query_names(&text);
+            let _ = name_key(&text);
+            let symbol = pieces[step(pieces.len())];
+            let vector = TermVector::new(&text, pieces[step(pieces.len())], Some(symbol));
+            let presence = vector.presence(&terms);
+            if corpus.len() < 8 {
+                corpus.push(vector);
+            }
+            let presences: Vec<u64> = corpus.iter().map(|v| v.presence(&terms)).collect();
+            let weights = Weights::new(&presences, terms.len(), 3.0);
+            for (v, bits) in corpus.iter().zip(&presences) {
+                let score = weights.bm25(&terms, v, *bits);
+                assert!(score.is_finite() && score >= 0.0, "{text:?}");
+                for part in [weights.coverage(*bits), weights.share(*bits)] {
+                    assert!((0.0..=1.0).contains(&part), "{text:?}");
+                }
+            }
+            let _ = (presence, names);
+            let embedded = hasher.embed_query(&text).unwrap();
+            assert_eq!(embedded.len(), 32);
+            assert!(embedded.iter().all(|x| x.is_finite()), "{text:?}");
+        }
+        for blank in [
+            "",
+            " ",
+            "\t\r\n",
+            "...",
+            "!!! ???",
+            "---",
+            "\u{a0}\u{3000}",
+            "\0",
+            "\u{202e}\u{200f}",
+            "_",
+            "::",
+        ] {
+            assert!(query_terms(blank).is_empty(), "{blank:?}");
+            assert!(query_names(blank).is_empty() || blank == "_", "{blank:?}");
+            assert_eq!(name_key(blank), None, "{blank:?}");
+        }
+    }
 }
