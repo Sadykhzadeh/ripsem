@@ -1039,8 +1039,12 @@ fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::caller
                         .as_ref()
                         .map_or("-".to_string(), |s| s.label());
                     format!(
-                        "{}:{}:{}  {within}\n    {}",
-                        h.path, h.site.line, h.site.column, h.text
+                        "{}:{}:{}  {}\n    {}",
+                        crate::cli::printable(&h.path),
+                        h.site.line,
+                        h.site.column,
+                        crate::cli::printable(&within),
+                        crate::cli::printable(&h.text)
                     )
                 })
                 .collect();
@@ -1098,12 +1102,13 @@ fn callers_up_result(page: pipeline::UpPage, offset: usize) -> Value {
                     .as_ref()
                     .map_or("-".to_string(), |s| s.label());
                 format!(
-                    "{}{}:{}:{}  {within}\n    {}",
+                    "{}{}:{}:{}  {}\n    {}",
                     "  ".repeat(h.depth - 1),
-                    h.found.path,
+                    crate::cli::printable(&h.found.path),
                     h.found.site.line,
                     h.found.site.column,
-                    h.found.text
+                    crate::cli::printable(&within),
+                    crate::cli::printable(&h.found.text)
                 )
             })
             .collect();
@@ -1396,8 +1401,9 @@ fn callees_result(
             let mut lines: Vec<String> = Vec::new();
             if let Some((path, d)) = &page.declaration {
                 lines.push(format!(
-                    "Calls inside {} at {path}:{}-{}:",
-                    d.symbol.label(),
+                    "Calls inside {} at {}:{}-{}:",
+                    crate::cli::printable(&d.symbol.label()),
+                    crate::cli::printable(path),
                     d.start_line,
                     d.end_line
                 ));
@@ -1406,18 +1412,23 @@ fn callees_result(
                 let leads = match &h.resolved {
                     crate::callees::Resolved::External => "external".to_string(),
                     crate::callees::Resolved::One((path, d)) => {
-                        format!("{path}:{}  {}", d.start_line, d.symbol.label())
+                        format!(
+                            "{}:{}  {}",
+                            crate::cli::printable(path),
+                            d.start_line,
+                            crate::cli::printable(&d.symbol.label())
+                        )
                     }
                     crate::callees::Resolved::Many(n) => format!("{n} declarations"),
                 };
                 lines.push(format!(
                     "{}{}:{}:{}  {}  ->  {leads}\n    {}",
                     "  ".repeat(h.depth - 1),
-                    h.found.path,
+                    crate::cli::printable(&h.found.path),
                     h.found.site.line,
                     h.found.site.column,
-                    h.written,
-                    h.found.text
+                    crate::cli::printable(&h.written),
+                    crate::cli::printable(&h.found.text)
                 ));
             }
             json!({
@@ -4696,6 +4707,44 @@ mod tests {
                 .contains("is declared"),
             "{unused}"
         );
+    }
+
+    /// The text of the call tools quotes the code as `search` does, so a control
+    /// character in a line of the repository is written out and not passed on.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn the_call_tools_write_out_the_control_characters_of_the_code_they_quote() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "app.rs",
+            "fn load() {}\nfn run() {\n    load(); // \u{1b}[31mred\n}\nfn main() {\n    run(); // \u{7}bell\n}\n",
+        );
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        for (tool, arguments) in [
+            ("find_callers", json!({ "name": "load" })),
+            ("find_callers", json!({ "name": "load", "depth": 2 })),
+            ("find_callees", json!({ "name": "run" })),
+            ("find_callees", json!({ "name": "main", "depth": 2 })),
+        ] {
+            let resp = call_tool(&config, tool, arguments.clone());
+            assert_eq!(
+                resp["result"]["isError"], false,
+                "{tool} {arguments}: {resp}"
+            );
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{tool} {arguments}: {text:?}"
+            );
+            assert!(text.contains("\\u{"), "{tool} {arguments}: {text:?}");
+        }
     }
 
     /// `find_callers` with `depth` is the command's `callers --depth`: the calls

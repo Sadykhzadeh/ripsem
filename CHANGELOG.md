@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The text of `find_callers` and `find_callees` writes out a control character in the line of code it quotes, in a path and in a name, as `search` does (`\u{1b}`), where an escape sequence in the repository reached the client as it was; the structured content is unchanged.
 - The help of `--lang` and the `lang` argument of the MCP tools say a file is matched by its name, so a script with no extension and a `#!` line is read as its language by `outline`, `symbol`, `callers` and `callees` but is not taken by `--lang bash`.
 - A C or C++ prototype that ends in an attribute macro on the next line, `CURL_EXTERN int curl_mprintf(const char *format, ...)` then `  CURL_PRINTF(1, 2);` or `  WARN_UNUSED_RESULT;`, is declared: the file failed to parse and every such prototype in it was left out of `outline` and `symbol`. The macro line is read as blank on the retry. On curl and libuv (607 C files) 16 declarations are gained in two headers and none lost. The chunking revision moves from 110 to 111, so an index built before this change reads such files again.
 - A C or C++ `#define` that calls its own parameter, `#define CALL(f) f(1)`, no longer lists a call of `f` for the macro: the parameter names are no functions.
