@@ -349,7 +349,8 @@ pub struct SearchOpts {
     /// Keep only hits in files of this language, by name or extension:
     /// `--lang rust`, `--lang py`, `--lang toml`. Repeat the flag or
     /// separate values with commas for several. A leading `!` leaves a
-    /// language out: `--lang '!json'`.
+    /// language out: `--lang '!json'`. A file is matched by its name, so a
+    /// script with no extension and a `#!` line is not taken by `--lang bash`.
     #[arg(short = 't', long, alias = "type", value_name = "LANG")]
     lang: Vec<String>,
     /// Keep only hits whose path matches this glob, as with ripgrep's
@@ -461,7 +462,8 @@ pub struct SymbolOpts {
     #[arg(long = "in", value_name = "PREFIX")]
     within: Vec<String>,
     /// Keep only declarations in files of this language, as `search --lang`
-    /// does. A leading `!` leaves a language out.
+    /// does. A leading `!` leaves a language out. A file is matched by its
+    /// name, so a script with no extension is not taken by `--lang bash`.
     #[arg(short = 't', long, alias = "type", value_name = "LANG")]
     lang: Vec<String>,
     /// Keep only declarations whose path matches this glob, as `search -g`
