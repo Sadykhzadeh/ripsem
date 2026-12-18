@@ -1901,6 +1901,7 @@ fn cmd_callees(
         true => prefixes.into_iter().flatten().collect(),
         false => Vec::new(),
     };
+    let filtered = scope.is_some() || !prefixes.is_empty();
     let page = pipeline::callees_page(
         &config,
         &query.raw,
@@ -1924,7 +1925,7 @@ fn cmd_callees(
     if plain && page.hits.is_empty() && opts.offset == 0 {
         out!(
             "{}",
-            no_callees_message(&query, page.declaration.as_ref(), only)
+            no_callees_message(&query, page.declaration.as_ref(), only, filtered)
         );
         return Ok(());
     }
@@ -1938,12 +1939,12 @@ pub(crate) fn no_callees_message(
     query: &crate::callers::Query,
     declaration: Option<&crate::callees::Declared>,
     only: crate::callees::Only,
+    filtered: bool,
 ) -> String {
     let name = printable(&query.raw);
     match declaration {
-        None => {
-            format!("no declaration named {name} in the index; check the spelling")
-        }
+        None if filtered => format!("no declaration named {name} in the files the filters keep"),
+        None => format!("no declaration named {name} in the index; check the spelling"),
         Some((path, d)) => format!(
             "no{} calls found inside {} at {}:{}-{}",
             match only {

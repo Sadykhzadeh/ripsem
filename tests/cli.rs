@@ -5602,3 +5602,22 @@ fn status_says_when_the_index_was_cut_by_other_chunk_settings() {
     );
     assert!(stdout(&ripsem(&dir.path, &["status", "--json"])).contains("\"rechunk\": true"));
 }
+
+#[test]
+#[cfg(feature = "treesitter")]
+fn callees_names_the_filters_when_they_leave_the_declaration_out() {
+    let dir = repository_with_callees();
+    // `go` is declared in src/other.rs, which the path leaves out.
+    let filtered = ripsem(&dir.path, &["callees", "go", "src/main.rs"]);
+    assert!(filtered.status.success(), "{}", stderr(&filtered));
+    assert_eq!(
+        stdout(&filtered).trim(),
+        "no declaration named go in the files the filters keep"
+    );
+    let by_lang = ripsem(&dir.path, &["callees", "go", "--lang", "rust"]);
+    assert!(
+        stdout(&by_lang).contains("parse"),
+        "a filter that keeps the declaration finds it: {}",
+        stdout(&by_lang)
+    );
+}

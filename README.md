@@ -471,7 +471,7 @@ where the calls lead. A function is taken over the type or `impl` block of the
 same name. The output options, `-k`, `--offset`, `--lang`, `-g` and `--since`
 are those of `callers`, and so are the refusals of `--min-score` and `-e`; `-l`
 lists the file of the declaration, and `--count-by-file` counts its calls. A
-name the index does not declare says so, a declaration with no call says where
+name the index does not declare says so, or names the filters when they left it out as `symbol` does, a declaration with no call says where
 it is, and `-q` exits 1 for both. The lines of the declaration come from the
 index, which is brought up to date first.
 

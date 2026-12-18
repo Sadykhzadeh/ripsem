@@ -1235,6 +1235,7 @@ fn find_callees(
         Err(e) => return tool_error(id, &e),
     };
     let (limit, offset) = (filters.limit, filters.offset);
+    let filtered = scope.is_some() || !prefixes.is_empty();
     let found = match session {
         Some(s) => s.callees_page(&name.raw, walk, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
@@ -1250,7 +1251,7 @@ fn find_callees(
                 id,
                 &anyhow!("{path} changed since it was indexed; ask again shortly"),
             ),
-            None => ok(id, callees_result(page, offset, &name)),
+            None => ok(id, callees_result(page, offset, &name, filtered)),
         },
         Err(e) => tool_error(id, &e),
     }
@@ -1342,10 +1343,11 @@ fn callees_options(args: &Value) -> Result<(crate::callees::Walk, Value)> {
 fn no_callees_text(
     query: &crate::callers::Query,
     declaration: Option<&crate::callees::Declared>,
+    filtered: bool,
 ) -> String {
     let name = crate::cli::printable(&query.raw);
     match declaration {
-        None => format!("No declaration named {name} in the index."),
+        None => format!("No declaration named {name} {}.", where_it_looked(filtered)),
         Some((path, d)) => format!(
             "No calls found inside {} at {}:{}-{}.",
             crate::cli::printable(&d.symbol.label()),
@@ -1375,12 +1377,13 @@ fn callees_result(
     page: pipeline::CalleePage,
     offset: usize,
     query: &crate::callers::Query,
+    filtered: bool,
 ) -> Value {
     let next_offset = page.more.then_some(offset + page.hits.len());
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_callees_text(query, page.declaration.as_ref()) }],
+            "content": [{ "type": "text", "text": no_callees_text(query, page.declaration.as_ref(), filtered) }],
             "isError": false
         }),
         false => {
@@ -4889,6 +4892,17 @@ mod tests {
             callers["result"]["content"][0]["text"],
             "No calls of load found, but load is declared 1 time in the index; the symbol tool shows where.",
             "{callers}"
+        );
+
+        let callees = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "run", "lang": "py" }),
+        );
+        assert_eq!(
+            callees["result"]["content"][0]["text"],
+            "No declaration named run in the files the filters keep.",
+            "{callees}"
         );
     }
 
