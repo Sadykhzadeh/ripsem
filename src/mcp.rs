@@ -1248,7 +1248,7 @@ fn find_callees(
         Err(e) => return tool_error(id, &e),
     };
     let (limit, offset) = (filters.limit, filters.offset);
-    let filtered = scope.is_some() || !prefixes.is_empty();
+    let (filtered, only) = (scope.is_some() || !prefixes.is_empty(), walk.only);
     let found = match session {
         Some(s) => s.callees_page(&name.raw, walk, limit, offset, scope.as_ref(), &prefixes),
         None if crate::watch::indexing() => Err(anyhow!(
@@ -1264,7 +1264,7 @@ fn find_callees(
                 id,
                 &anyhow!("{path} changed since it was indexed; ask again shortly"),
             ),
-            None => ok(id, callees_result(page, offset, &name, filtered)),
+            None => ok(id, callees_result(page, offset, &name, filtered, only)),
         },
         Err(e) => tool_error(id, &e),
     }
@@ -1357,12 +1357,18 @@ fn no_callees_text(
     query: &crate::callers::Query,
     declaration: Option<&crate::callees::Declared>,
     filtered: bool,
+    only: crate::callees::Only,
 ) -> String {
     let name = crate::cli::printable(&query.raw);
     match declaration {
         None => format!("No declaration named {name} {}.", where_it_looked(filtered)),
         Some((path, d)) => format!(
-            "No calls found inside {} at {}:{}-{}.",
+            "No{} calls found inside {} at {}:{}-{}.",
+            match only {
+                crate::callees::Only::All => "",
+                crate::callees::Only::Declared => " declared",
+                crate::callees::Only::External => " external",
+            },
             crate::cli::printable(&d.symbol.label()),
             crate::cli::printable(path),
             d.start_line,
@@ -1391,12 +1397,13 @@ fn callees_result(
     offset: usize,
     query: &crate::callers::Query,
     filtered: bool,
+    only: crate::callees::Only,
 ) -> Value {
     let next_offset = page.more.then_some(offset + page.hits.len());
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_callees_text(query, page.declaration.as_ref(), filtered) }],
+            "content": [{ "type": "text", "text": no_callees_text(query, page.declaration.as_ref(), filtered, only) }],
             "isError": false
         }),
         false => {
@@ -4589,6 +4596,24 @@ mod tests {
         assert_eq!(
             idle["result"]["content"][0]["text"],
             "No calls found inside fn load at auth.rs:7-7."
+        );
+        let idle_declared = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "load", "declared": true }),
+        );
+        assert_eq!(
+            idle_declared["result"]["content"][0]["text"],
+            "No declared calls found inside fn load at auth.rs:7-7."
+        );
+        let idle_external = call_tool(
+            &config,
+            "find_callees",
+            json!({ "name": "load", "external": true }),
+        );
+        assert_eq!(
+            idle_external["result"]["content"][0]["text"],
+            "No external calls found inside fn load at auth.rs:7-7."
         );
         let absent = call_tool(&config, "find_callees", json!({ "name": "absent" }));
         assert_eq!(
