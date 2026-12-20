@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The `#!` interpreter line at the top of a script is no longer taken for the documentation of its first function: a file such as `#!/bin/bash` then `foo() { ... }` had a second record with the text `bin/bash` that `similar` and `search` listed for `foo` at the function's line. A comment of its own above the function is still its documentation. The chunking revision moves from 112 to 113, so an index built before this change reads such files again.
 - `symbol NAME -l` and `symbol NAME --vimgrep` say "no declaration named NAME" on stderr when nothing is found, as the plain form does and the README says, where they printed nothing at all; `-l -0` stays silent. The help of `symbol --json` names the three options it cannot be combined with: `-q`, `--vimgrep` and `-l`.
 - The MCP server reads a request line of exactly 4 MiB, where it refused it as larger than 4 MiB because the line break was counted; a line one byte longer is still refused.
 - The text of `find_callers` and `find_callees` writes out a control character in the line of code it quotes, in a path and in a name, as `search` does (`\u{1b}`), where an escape sequence in the repository reached the client as it was; the structured content is unchanged.

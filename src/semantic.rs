@@ -1706,7 +1706,7 @@ fn comment_above(node: &Node, text: &str) -> Option<String> {
             below = previous;
             continue;
         }
-        if !kind.contains("comment") {
+        if !kind.contains("comment") || (previous.start_byte() == 0 && text.starts_with("#!")) {
             break;
         }
         lines.push(&text[previous.start_byte()..previous.end_byte()]);
@@ -2293,6 +2293,16 @@ mod tests {
             Some("fn is_indexable".to_string())
         );
         assert_eq!(doc.start_line, 2, "the range must point at the declaration");
+    }
+
+    #[test]
+    fn an_interpreter_line_is_no_documentation_of_the_first_function() {
+        let sh = "#!/bin/bash\nfoo() { bar; }\n";
+        assert!(!holds_prose(&chunk_source("x.sh", sh, 1), "bin/bash"));
+        let commented = "#!/bin/bash\n# Runs bar.\nfoo() { bar; }\n";
+        let chunks = chunk_source("x.sh", commented, 1);
+        assert!(holds_prose(&chunks, "Runs bar."));
+        assert!(!holds_prose(&chunks, "bin/bash"));
     }
 
     #[test]
