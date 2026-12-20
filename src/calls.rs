@@ -1531,6 +1531,41 @@ mod tests {
     }
 
     #[test]
+    fn typescript_calls_after_an_interface_of_generic_call_signatures_are_found() {
+        let src = "export interface Handlers<E extends Env, P extends string> {\n\
+                   \x20 <I extends Input = {}, R extends HandlerResponse<any> = any, E2 extends Env = E>(\n\
+                   \x20   handler1: H<E2, P, I, R>\n\
+                   \x20 ): [H<E2, P, I, R>]\n\n\
+                   \x20 // handler x2\n\
+                   \x20 <\n\
+                   \x20   I extends Input = {},\n\
+                   \x20   I2 extends Input = I,\n\
+                   \x20   R extends HandlerResponse<any> = any,\n\
+                   \x20   R2 extends HandlerResponse<any> = any,\n\
+                   \x20   E2 extends Env = E,\n\
+                   \x20   E3 extends Env = IntersectNonAnyTypes<[E, E2]>,\n\
+                   \x20 >(\n\
+                   \x20   handler1: H<E2, P, I, R>,\n\
+                   \x20   handler2: H<E3, P, I2, R2>\n\
+                   \x20 ): [H<E2, P, I, R>, H<E3, P, I2, R2>]\n\
+                   }\n\n\
+                   class Factory {\n\
+                   \x20 make = (o?: X): Hono<E> => {\n\
+                   \x20   const app = new Hono<E>(o)\n\
+                   \x20   app.go()\n\
+                   \x20   return app\n\
+                   \x20 }\n\
+                   }\n";
+        assert_eq!(
+            sites("a.ts", src),
+            [
+                "Hono 22:21 in fn Factory::make",
+                "app::go 23:9 in fn Factory::make"
+            ]
+        );
+    }
+
+    #[test]
     fn typescript_class_members_subscripts_and_decorators() {
         let src = "@Component({ selector: 'x' })\n\
                    export class View {\n\

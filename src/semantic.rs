@@ -175,6 +175,14 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
     {
         return Some(again);
     }
+    if tree.root_node().has_error()
+        && matches!(spec.name, "typescript" | "tsx")
+        && let Some(separated) = separate_call_signatures(text)
+        && let Some(again) = parser.parse(separated.as_bytes(), None)
+        && !again.root_node().has_error()
+    {
+        return Some(again);
+    }
     Some(tree)
 }
 
@@ -330,6 +338,39 @@ fn rename_import_types(text: &str) -> Option<String> {
         }
     }
     out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// An interface that lists generic call signatures one after the other with no `;`, `<I>(a: A): [A]`
+/// and on a later line `<I, J>(a: A, b: B): [A, B]`, leaves the grammar lost: it reads the `<` as
+/// type arguments of the type before it, and the rest of the file is an error. `text` with the first
+/// blank of each indented line that starts with `<` written as `;` when the code before it ends a
+/// type or an expression, which keeps every byte offset, or `None` when no line has that shape.
+fn separate_call_signatures(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut last_code = None;
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let code = line.trim();
+        let indented = line.starts_with([' ', '\t']);
+        let ends_type = last_code.is_some_and(|c: char| {
+            c.is_alphanumeric() || matches!(c, '_' | '$' | ']' | '>' | ')' | '}')
+        });
+        if indented && ends_type && code.starts_with('<') {
+            out.push(';');
+            out.push_str(&line[1..]);
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
+        if !code.is_empty()
+            && !code.starts_with("//")
+            && !code.starts_with("/*")
+            && !code.starts_with('*')
+        {
+            last_code = code.chars().next_back();
+        }
+    }
     changed.then_some(out)
 }
 
