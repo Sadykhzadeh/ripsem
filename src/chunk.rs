@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 116;
+const REVISION: u32 = 117;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (116, expected),
+            (117, expected),
             "{seen}"
         );
     }
@@ -2060,5 +2060,23 @@ mod cutting {
     fn a_bash_function_with_a_negated_group_is_declared_to_its_closing_brace() {
         let sh = "main() {\n  if ! { check a; }; then\n    warn\n  fi\n  after\n}\n";
         assert!(has(&cut_code("a.sh", sh), 1, 6, "fn main"));
+    }
+
+    #[test]
+    fn a_php_declaration_before_a_second_file_namespace_stays_under_the_first() {
+        let php = "<?php\nnamespace A;\nfunction r() { return 1; }\nclass C { function m() {} }\nnamespace B;\nclass D { function n() {} }\nfunction s() {}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "mod A",
+                "fn A::r",
+                "class A::C",
+                "fn A::C::m",
+                "mod B",
+                "class B::D",
+                "fn B::D::n",
+                "fn B::s"
+            ]
+        );
     }
 }

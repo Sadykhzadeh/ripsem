@@ -325,6 +325,21 @@ fn macro_body_calls(body: &Node, text: &str, parameters: &[&str]) -> Vec<CallSit
                         | "__typeof__"
                         | "alignof"
                         | "_Alignof"
+                        | "_Generic"
+                        | "_Alignas"
+                        | "alignas"
+                        | "_Static_assert"
+                        | "static_assert"
+                        | "__VA_OPT__"
+                        | "__has_include"
+                        | "__has_include_next"
+                        | "__has_attribute"
+                        | "__has_builtin"
+                        | "__has_feature"
+                        | "__has_cpp_attribute"
+                        | "decltype"
+                        | "noexcept"
+                        | "typeid"
                 );
                 if source.get(next) == Some(&b'(') && !keyword && !parameters.contains(&word) {
                     let column = match line_start {
@@ -3173,6 +3188,24 @@ mod tests {
                 "Foo::make 3:6 in -",
                 "run 3:14 in -",
                 "a::p::d 4:8 in -"
+            ]
+        );
+    }
+
+    #[test]
+    fn c_a_keyword_or_a_builtin_in_the_body_of_a_define_is_no_call() {
+        let c = "#define PICK(x) _Generic((x), int: 1, default: 2)\n#define CHK(x) static_assert(x, \"m\")\n#define V(...) g(__VA_OPT__(,) __VA_ARGS__)\n#define A(x) alignas(8) foo(x)\n#define S(x) _Static_assert(x, \"m\")\n";
+        assert_eq!(
+            sites("a.c", c),
+            ["g 3:16 in macro V", "foo 4:25 in macro A"]
+        );
+        let cpp = "#define T(x) decltype(x) kept(1)\n#define N(x) noexcept(x)\n#define H __has_include(<a>) call_it(1)\n#define TT(x) typeid(x) alignof(x) dyn(1)\n";
+        assert_eq!(
+            sites("a.cpp", cpp),
+            [
+                "kept 1:26 in macro T",
+                "call_it 3:30 in macro H",
+                "dyn 4:36 in macro TT"
             ]
         );
     }

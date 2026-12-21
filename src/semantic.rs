@@ -1284,6 +1284,10 @@ impl Emitter<'_> {
             if symbol::is_file_scoped_namespace(&child)
                 && let Some(namespace) = self.declared(&child, outer)
             {
+                // What came before it is still under the namespace it replaces.
+                if running.is_some() {
+                    self.flush(&mut group, &mut opening, scope, Some(&child));
+                }
                 group.push(child);
                 self.flush(&mut group, &mut opening, outer, children.get(at + 1));
                 lines = 0;
