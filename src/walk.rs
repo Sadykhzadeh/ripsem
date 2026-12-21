@@ -312,20 +312,7 @@ fn builder(config: &Config, patterns: bool) -> Result<WalkBuilder> {
             .map(String::as_str)
             .chain(defaults.iter().copied())
         {
-            anyhow::ensure!(
-                !pattern.starts_with('!'),
-                "exclude pattern '{pattern}' cannot start with '!'; put a negation in .ripsemignore"
-            );
-            let text = glob_text(pattern, cfg!(windows));
-            anyhow::ensure!(
-                !text.trim().is_empty() && names_below_root(&text),
-                "exclude pattern '{pattern}' names no path, or only the project root; remove it from exclude"
-            );
-            // Checked on its own first: the override adds a leading `!`, which
-            // the error would otherwise show as part of the pattern.
-            OverrideBuilder::new(&config.root)
-                .add(&text)
-                .with_context(|| format!("invalid exclude pattern '{pattern}'"))?;
+            let text = check_exclude(&config.root, pattern)?;
             overrides
                 .add(&format!("!{text}"))
                 .with_context(|| format!("invalid exclude pattern '{pattern}'"))?;
@@ -334,6 +321,25 @@ fn builder(config: &Config, patterns: bool) -> Result<WalkBuilder> {
     }
 
     Ok(builder)
+}
+
+/// The glob an `exclude` pattern stands for, or why the pattern is refused.
+pub(crate) fn check_exclude(root: &Path, pattern: &str) -> Result<String> {
+    anyhow::ensure!(
+        !pattern.starts_with('!'),
+        "exclude pattern '{pattern}' cannot start with '!'; put a negation in .ripsemignore"
+    );
+    let text = glob_text(pattern, cfg!(windows));
+    anyhow::ensure!(
+        !text.trim().is_empty() && names_below_root(&text),
+        "exclude pattern '{pattern}' names no path, or only the project root; remove it from exclude"
+    );
+    // Checked on its own first: the override adds a leading `!`, which
+    // the error would otherwise show as part of the pattern.
+    OverrideBuilder::new(root)
+        .add(&text)
+        .with_context(|| format!("invalid exclude pattern '{pattern}'"))?;
+    Ok(text)
 }
 
 /// Whether a glob names something below the root. A glob made only of `/` and

@@ -876,7 +876,7 @@ directory named `vendor`. `/vendor` and `./vendor` mean the same and exclude
 only the one at the project root, and `src/sub/` with a trailing slash excludes
 that directory. On Windows a backslash is a separator too, so
 `vendor\third_party` is `vendor/third_party`. A glob cannot start with `!`;
-put negations in `.ripsemignore`. A glob that starts with `!` is refused as soon as the file is read, by `status` too.
+put negations in `.ripsemignore`. A glob that starts with `!`, one that does not parse, such as `[a`, and one that names no path, such as an empty string, are refused as soon as the file is read, by `status` too.
 `backend = "hash"` matches words instead of meaning; builds without the
 `fastembed` feature start with it.
 

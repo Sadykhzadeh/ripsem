@@ -207,10 +207,8 @@ impl Config {
             "model '{}' is not in the catalogue; see `ripsem model list`",
             self.model
         );
-        if let Some(pattern) = self.exclude.iter().find(|p| p.starts_with('!')) {
-            anyhow::bail!(
-                "exclude pattern '{pattern}' cannot start with '!'; put a negation in .ripsemignore"
-            );
+        for pattern in &self.exclude {
+            crate::walk::check_exclude(&self.root, pattern)?;
         }
         Ok(())
     }
@@ -549,6 +547,23 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn an_exclude_that_cannot_be_a_glob_is_refused_when_the_config_loads() {
+        for (pattern, said) in [
+            ("[a", "invalid exclude pattern '[a'"),
+            ("", "exclude pattern '' names no path"),
+            ("./", "exclude pattern './' names no path"),
+        ] {
+            let dir = TempDir::new();
+            dir.write(
+                ".ripsem/config.toml",
+                &format!("exclude = [\"vendor\", \"{pattern}\"]\n"),
+            );
+            let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+            assert!(err.contains(said), "{err}");
+        }
     }
 
     /// A data directory the process may not enter is an error that says so,
