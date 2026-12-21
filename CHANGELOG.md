@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A number in the body of a C or C++ `#define` is no name: `#define H 0x10 (1)` no longer lists a call of `x10` nor `1UL (2)` of `UL`, a `'` between digits, `1'000`, no longer starts a character constant that hides the calls after it, and a name with a non-ASCII letter, `éfoo(1)`, is one name and not a call of `foo`.
 - A C or C++ `#define` body no longer lists a call of a keyword or a built-in that takes parentheses: `_Generic`, `static_assert`, `_Static_assert`, `alignas`, `__VA_OPT__`, `__has_include` and the like, `decltype`, `noexcept` and `typeid`, which `callers` and `callees` took for functions called by the macro.
 - An `exclude` pattern in `config.toml` that does not parse (`[a`) or names no path (`""`, `"./"`) is refused when the file is read, so `ripsem status`, `watch` and the MCP server report it at once, where only a command that walked the tree did and `status` showed an index as healthy.
 - A comment in the first three lines of a file that only mentions a cookie word, such as `// Video coding: reads the frames.` or `// encoding: the bytes are UTF-8.` in a Rust or Go file, is documentation of the declaration below it again: the encoding cookie and Ruby magic comments are read only in `#` comments, and `@ts-check` and `eslint-disable` only in `//` and `/* */` ones. The chunking revision moves from 115 to 116, so an index built before this change reads such files again.

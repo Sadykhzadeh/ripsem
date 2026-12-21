@@ -276,10 +276,25 @@ fn macro_body_calls(body: &Node, text: &str, parameters: &[&str]) -> Vec<CallSit
                     at += 1;
                 }
             }
-            c if c.is_ascii_alphabetic() || c == b'_' => {
+            // A number is no name: `0x10 (1)` and `1UL (2)` hold no call, and a `'` between digits,
+            // `1'000`, is a separator, not the start of a character constant.
+            b'0'..=b'9' => {
+                while at < source.len()
+                    && (source[at].is_ascii_alphanumeric()
+                        || matches!(source[at], b'_' | b'.')
+                        || (source[at] == b'\''
+                            && source.get(at + 1).is_some_and(u8::is_ascii_alphanumeric)))
+                {
+                    at += 1;
+                }
+            }
+            // A byte of a non-ASCII character belongs to the name it is in.
+            c if c.is_ascii_alphabetic() || c == b'_' || c >= 0x80 => {
                 let start = at;
                 while at < source.len()
-                    && (source[at].is_ascii_alphanumeric() || source[at] == b'_')
+                    && (source[at].is_ascii_alphanumeric()
+                        || source[at] == b'_'
+                        || source[at] >= 0x80)
                 {
                     at += 1;
                 }
@@ -3206,6 +3221,19 @@ mod tests {
                 "kept 1:26 in macro T",
                 "call_it 3:30 in macro H",
                 "dyn 4:36 in macro TT"
+            ]
+        );
+    }
+
+    #[test]
+    fn c_a_number_or_a_non_ascii_name_in_a_define_body_is_read_whole() {
+        let c = "#define H 0x10 (1)\n#define L 1UL (2)\n#define U \u{e9}foo(1) ok(3)\n#define N 1'000 \\\n  foo(1)\n";
+        assert_eq!(
+            sites("a.c", c),
+            [
+                "\u{e9}foo 3:11 in macro U",
+                "ok 3:20 in macro U",
+                "foo 5:3 in macro N"
             ]
         );
     }
