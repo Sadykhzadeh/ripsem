@@ -2603,13 +2603,17 @@ fn dedent(text: &str) -> String {
 /// The words of a query a line of code is looked for by, lowercased. Short
 /// ones such as `a` or `of` would be found on almost any line.
 pub(crate) fn query_words(query: &str) -> Vec<String> {
+    // A pasted log can hold a hundred thousand words, and each is looked for on
+    // every line shown; the ranking reads no more than its first 64 either.
+    let mut seen = std::collections::HashSet::new();
     let mut words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 3)
         .map(str::to_lowercase)
+        .filter(|w| seen.insert(w.clone()))
+        .take(crate::lexical::MAX_QUERY_TERMS)
         .collect();
     words.sort();
-    words.dedup();
     words
 }
 
@@ -2956,6 +2960,15 @@ mod tests {
         };
         let words = ["needle".to_string()];
         assert_eq!(searcher.piece(0, &hit, &words), None);
+    }
+
+    #[test]
+    fn query_words_of_a_pasted_log_keep_the_words_it_opens_with() {
+        let log: String = (0..100_000).map(|i| format!("word{i} ")).collect();
+        let words = query_words(&log);
+        assert_eq!(words.len(), crate::lexical::MAX_QUERY_TERMS);
+        assert!(words.contains(&"word0".to_string()));
+        assert!(!words.contains(&"word99999".to_string()));
     }
 
     #[test]
