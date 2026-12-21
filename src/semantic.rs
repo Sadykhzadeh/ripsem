@@ -1773,26 +1773,24 @@ fn is_file_pragma(comment: &str, row: usize) -> bool {
         .trim()
         .trim_start_matches(['/', '*', '#', ' ', '\t'])
         .trim_end_matches(['*', '/', ' ']);
+    let hash = line.trim_start().starts_with('#');
+    let slash = line.trim_start().starts_with('/');
     let is_coding = body.split_once("coding").is_some_and(|(before, rest)| {
         rest.starts_with([':', '=']) && !before.ends_with(|c: char| c.is_alphanumeric())
     });
+    let starts = |markers: &[&str]| markers.iter().any(|m| body.starts_with(m));
     (row == 0 && line.starts_with("#!"))
-        || is_coding
+        || (hash
+            && (is_coding
+                || starts(&[
+                    "frozen_string_literal:",
+                    "encoding:",
+                    "warn_indent:",
+                    "shareable_constant_value:",
+                ])))
+        || (slash && starts(&["@ts-check", "@ts-nocheck", "eslint-disable"]))
         || body.contains("-*-")
-        || [
-            "vim:",
-            "vi:",
-            "ex:",
-            "frozen_string_literal:",
-            "encoding:",
-            "warn_indent:",
-            "shareable_constant_value:",
-            "@ts-check",
-            "@ts-nocheck",
-            "eslint-disable",
-        ]
-        .iter()
-        .any(|m| body.starts_with(m))
+        || starts(&["vim:", "vi:", "ex:"])
 }
 
 /// `export`, `public` and similar wrap a declaration on the same line, so the
@@ -2440,6 +2438,28 @@ mod tests {
             &chunk_source("x.js", &format!("x();\n\ny();\n\nz();\n{eslint_below}"), 1),
             "eslint-disable-next-line no-console"
         ));
+    }
+
+    #[test]
+    fn a_doc_comment_that_only_mentions_a_cookie_word_is_documentation() {
+        let cases = [
+            (
+                "x.rs",
+                "// Video coding: reads the frames.\nfn f() {}\n",
+                "Video coding: reads the frames.",
+            ),
+            (
+                "x.go",
+                "// encoding: the bytes are UTF-8.\nfunc f() {}\n",
+                "encoding: the bytes are UTF-8.",
+            ),
+        ];
+        for (file, src, prose) in cases {
+            assert!(
+                holds_prose(&chunk_source(file, src, 1), prose),
+                "{file}: {src}"
+            );
+        }
     }
 
     #[test]
