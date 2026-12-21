@@ -54,10 +54,17 @@ pub fn query_names(text: &str) -> Vec<TermHash> {
         .filter(|w| !w.is_empty())
         .take(MAX_QUERY_TERMS)
         .collect();
+    // Only a token with a backtick or a punctuation mark can show a word
+    // written as code, so the rest of a long query is read once, not once per word.
+    let tokens: Vec<&str> = text
+        .split_whitespace()
+        .map(|token| token.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'']))
+        .filter(|token| token.contains(['`', ':', '.', '(', '#', '<', '$', '@']))
+        .collect();
     let mut out = Vec::new();
     let mut joined = String::new();
     for (start, word) in words.iter().enumerate() {
-        if words.len() == 1 || written_as_code(text, word, start) {
+        if words.len() == 1 || written_as_code(&tokens, word, start) {
             out.extend(name_key(word));
         }
         joined.clear();
@@ -74,14 +81,13 @@ pub fn query_names(text: &str) -> Vec<TermHash> {
 
 /// A capital that opens the query only starts a sentence, and a full stop
 /// or comma after a word only ends a clause.
-fn written_as_code(text: &str, word: &str, position: usize) -> bool {
+fn written_as_code(tokens: &[&str], word: &str, position: usize) -> bool {
     let mut chars = word.chars();
     let first_upper = chars.next().is_some_and(char::is_uppercase);
     split_identifier(word).len() > 1
         || chars.any(char::is_uppercase)
         || (first_upper && position > 0)
-        || text.split_whitespace().any(|token| {
-            let token = token.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'']);
+        || tokens.iter().any(|token| {
             token.contains(word)
                 && (token.contains('`')
                     || (token.len() > word.len()
@@ -435,6 +441,14 @@ mod tests {
         assert!(named("where is the lane speed limit defined", "SpeedLimit"));
         assert!(named("cache error type", "CacheError"));
         assert!(!named("cache error type", "CacheErrorTypeKind"));
+    }
+
+    #[test]
+    fn a_query_of_four_hundred_thousand_plain_words_is_read_in_one_pass() {
+        let text = "x ".repeat(400_000);
+        let started = std::time::Instant::now();
+        names(&text);
+        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
     }
 
     #[test]
