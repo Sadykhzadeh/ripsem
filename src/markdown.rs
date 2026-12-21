@@ -97,7 +97,25 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
     let mut fence: Option<(char, usize)> = None;
     // Inside an HTML comment block, which runs to the line that holds `-->`.
     let mut comment = false;
+    // Inside an HTML block, which runs to a blank line or to its closing tag.
+    let mut html: Option<HtmlEnd> = None;
     for line in &lines[kinds.len()..] {
+        if let Some(end) = html {
+            match end {
+                HtmlEnd::Blank if line.trim().is_empty() => {
+                    html = None;
+                    kinds.push(Kind::Blank);
+                }
+                HtmlEnd::Close(tag) => {
+                    if line.to_ascii_lowercase().contains(&format!("</{tag}>")) {
+                        html = None;
+                    }
+                    kinds.push(Kind::Other);
+                }
+                HtmlEnd::Blank => kinds.push(Kind::Other),
+            }
+            continue;
+        }
         if comment {
             comment = !line.contains("-->");
             kinds.push(Kind::Other);
@@ -121,12 +139,114 @@ fn classify(lines: &[&str]) -> Vec<Kind> {
                         comment = !rest.contains("-->");
                         Kind::Other
                     }
-                    None => line_kind(line),
+                    None => {
+                        html = html_start(line).filter(|end| match end {
+                            HtmlEnd::Close(tag) => {
+                                !line.to_ascii_lowercase().contains(&format!("</{tag}>"))
+                            }
+                            HtmlEnd::Blank => true,
+                        });
+                        line_kind(line)
+                    }
                 },
             },
         });
     }
     kinds
+}
+
+#[derive(Clone, Copy)]
+enum HtmlEnd {
+    Blank,
+    Close(&'static str),
+}
+
+/// How the HTML block a line starts ends: `<script>`, `<pre>`, `<style>` and
+/// `<textarea>` run to their closing tag, a block-level tag such as `<div>` to
+/// the next blank line. What is inside is text, not Markdown.
+fn html_start(line: &str) -> Option<HtmlEnd> {
+    const RAW: [&str; 4] = ["pre", "script", "style", "textarea"];
+    const BLOCK: [&str; 62] = [
+        "address",
+        "article",
+        "aside",
+        "base",
+        "basefont",
+        "blockquote",
+        "body",
+        "caption",
+        "center",
+        "col",
+        "colgroup",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "frame",
+        "frameset",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "header",
+        "hr",
+        "html",
+        "iframe",
+        "legend",
+        "li",
+        "link",
+        "main",
+        "menu",
+        "menuitem",
+        "nav",
+        "noframes",
+        "ol",
+        "optgroup",
+        "option",
+        "p",
+        "param",
+        "section",
+        "source",
+        "summary",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "title",
+        "tr",
+        "track",
+    ];
+    let rest = unindented(line)?.strip_prefix('<')?;
+    let (closing, rest) = match rest.strip_prefix('/') {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .count();
+    let name = rest[..len].to_ascii_lowercase();
+    let after = &rest[len..];
+    if !(after.is_empty() || after.starts_with([' ', '\t', '>']) || after.starts_with("/>")) {
+        return None;
+    }
+    if !closing && let Some(tag) = RAW.iter().find(|t| **t == name) {
+        return Some(HtmlEnd::Close(tag));
+    }
+    BLOCK.contains(&name.as_str()).then_some(HtmlEnd::Blank)
 }
 
 fn front_matter_end(lines: &[&str]) -> Option<usize> {
@@ -182,7 +302,9 @@ fn line_kind(line: &str) -> Kind {
         return Kind::Heading;
     }
     let bare = rest.trim_end();
-    if bare.len() >= 2 && (bare.bytes().all(|b| b == b'=') || bare.bytes().all(|b| b == b'-')) {
+    if (bare.len() >= 2 && bare.bytes().all(|b| b == b'-'))
+        || (!bare.is_empty() && bare.bytes().all(|b| b == b'='))
+    {
         return Kind::Underline;
     }
     let marks = bare.chars().filter(|c| !c.is_whitespace()).count();
@@ -533,6 +655,23 @@ mod tests {
         assert_eq!(names, ["Real", "Next"]);
         let chunks = cut(text);
         assert!(chunks.iter().all(|c| !c.text.starts_with("# Hidden")));
+    }
+
+    #[test]
+    fn a_hash_line_inside_an_html_block_is_not_a_heading() {
+        let text =
+            "# Real\n\n<div>\n# Inside\n</div>\n\n## Next\n\n<pre>\n\n# Code\n</pre>\n\n## Last\n";
+        let names: Vec<String> = headings(text).into_iter().map(|d| d.symbol.name).collect();
+        assert_eq!(names, ["Real", "Next", "Last"]);
+    }
+
+    #[test]
+    fn a_single_equals_sign_underlines_a_setext_heading() {
+        let names: Vec<String> = headings("Title\n=\ntext\n")
+            .into_iter()
+            .map(|d| d.symbol.name)
+            .collect();
+        assert_eq!(names, ["Title"]);
     }
 
     #[test]
