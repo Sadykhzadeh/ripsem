@@ -86,6 +86,18 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             && node.kind() == "preproc_arg"
             && parent.is_some_and(|p| matches!(p.kind(), "preproc_def" | "preproc_function_def"))
         {
+            // A blank after the name of an empty `#define E ` makes the grammar take the next line
+            // for the body, where only a line break after a backslash continues the macro.
+            let after = node
+                .prev_sibling()
+                .map_or(node.start_byte(), |n| n.end_byte());
+            let before = &text[after..node.start_byte()];
+            if before
+                .match_indices('\n')
+                .any(|(at, _)| !before[..at].trim_end_matches('\r').ends_with('\\'))
+            {
+                continue;
+            }
             // A parameter of the macro that is called, `f` in `#define CALL(f) f(1)`, is no function.
             let params: Vec<&str> = parent
                 .and_then(|p| p.child_by_field_name("parameters"))
@@ -3248,6 +3260,15 @@ mod tests {
         assert_eq!(
             sites("a.sh", src),
             ["cat 2:3 in fn main", "real 3:7 in fn main"]
+        );
+    }
+
+    #[test]
+    fn c_a_define_with_a_blank_after_its_name_and_no_body_does_not_read_the_next_line() {
+        let c = "#define E  \n#define F()\n#define G(x) h(x)\n#define K \\\n  k(1)\n#define M /* a\n b */ m(1)\n";
+        assert_eq!(
+            sites("a.c", c),
+            ["h 3:14 in macro G", "k 5:3 in macro K", "m 7:7 in macro M"]
         );
     }
 }

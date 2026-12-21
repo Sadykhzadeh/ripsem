@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C or C++ `#define` with a blank after its name and no body, `#define E ` then `#define F()`, no longer lists the calls of the next line as made in the macro `E`.
 - A PHP file with more than one file-scoped namespace, `namespace A;` then functions and classes, then `namespace B;`, declares what comes before the second one under `A`, where a class or function after the first declaration in a chunk was named without it (`class C`, not `class A::C`); an index built before is cut again.
 - A `$( )` or backtick substitution in an unquoted Bash heredoc that follows an escaped backslash, `\\$(helper)`, is found as a call of `helper`, where the second backslash was taken to escape the `$`; an odd number of backslashes still escapes it.
 - A number in the body of a C or C++ `#define` is no name: `#define H 0x10 (1)` no longer lists a call of `x10` nor `1UL (2)` of `UL`, a `'` between digits, `1'000`, no longer starts a character constant that hides the calls after it, and a name with a non-ASCII letter, `éfoo(1)`, is one name and not a call of `foo`.
