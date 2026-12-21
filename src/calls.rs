@@ -249,6 +249,12 @@ fn macro_body_calls(body: &Node, text: &str, parameters: &[&str]) -> Vec<CallSit
     while at < source.len() {
         match source[at] {
             b'\n' => {
+                // The body ends at the first line break no backslash continues, where the grammar
+                // takes a blank after an empty `#define E` for a body that holds the next line.
+                let before = source[..at].strip_suffix(b"\r").unwrap_or(&source[..at]);
+                if !before.ends_with(b"\\") {
+                    break;
+                }
                 row += 1;
                 line_start = Some(at + 1);
                 at += 1;
@@ -3249,5 +3255,11 @@ mod tests {
             sites("a.sh", src),
             ["cat 2:3 in fn main", "real 3:7 in fn main"]
         );
+    }
+
+    #[test]
+    fn c_a_define_with_a_blank_after_its_name_and_no_body_does_not_read_the_next_line() {
+        let c = "#define E  \n#define F()\n#define G(x) h(x)\n";
+        assert_eq!(sites("a.c", c), ["h 3:14 in macro G"]);
     }
 }
