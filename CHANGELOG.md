@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A `$( )` or backtick substitution in an unquoted Bash heredoc that follows an escaped backslash, `\\$(helper)`, is found as a call of `helper`, where the second backslash was taken to escape the `$`; an odd number of backslashes still escapes it.
 - A number in the body of a C or C++ `#define` is no name: `#define H 0x10 (1)` no longer lists a call of `x10` nor `1UL (2)` of `UL`, a `'` between digits, `1'000`, no longer starts a character constant that hides the calls after it, and a name with a non-ASCII letter, `éfoo(1)`, is one name and not a call of `foo`.
 - A C or C++ `#define` body no longer lists a call of a keyword or a built-in that takes parentheses: `_Generic`, `static_assert`, `_Static_assert`, `alignas`, `__VA_OPT__`, `__has_include` and the like, `decltype`, `noexcept` and `typeid`, which `callers` and `callees` took for functions called by the macro.
 - An `exclude` pattern in `config.toml` that does not parse (`[a`) or names no path (`""`, `"./"`) is refused when the file is read, so `ripsem status`, `watch` and the MCP server report it at once, where only a command that walked the tree did and `status` showed an index as healthy.

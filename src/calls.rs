@@ -398,10 +398,14 @@ fn heredoc_calls(body: &Node, text: &str, spec: &LangSpec) -> Vec<CallSite> {
     let mut found = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
-        let escaped = at > 0 && bytes[at - 1] == b'\\';
+        // A backslash escapes it, unless that backslash is itself escaped.
+        let escaped = || {
+            let before = bytes[..at].iter().rev();
+            before.take_while(|b| **b == b'\\').count() % 2 == 1
+        };
         let (open, close) = match (bytes[at], bytes.get(at + 1)) {
-            (b'$', Some(b'(')) if !escaped => (at + 2, b')'),
-            (b'`', _) if !escaped => (at + 1, b'`'),
+            (b'$', Some(b'(')) if !escaped() => (at + 2, b')'),
+            (b'`', _) if !escaped() => (at + 1, b'`'),
             _ => {
                 at += 1;
                 continue;
@@ -3235,6 +3239,15 @@ mod tests {
                 "ok 3:20 in macro U",
                 "foo 5:3 in macro N"
             ]
+        );
+    }
+
+    #[test]
+    fn bash_a_substitution_after_an_escaped_backslash_in_a_heredoc_is_a_call() {
+        let src = "main() {\n  cat <<EOT\n  \\\\$(real) \\$(not) \\\\\\$(nor)\nEOT\n}\n";
+        assert_eq!(
+            sites("a.sh", src),
+            ["cat 2:3 in fn main", "real 3:7 in fn main"]
         );
     }
 }
