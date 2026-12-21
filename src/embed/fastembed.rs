@@ -69,7 +69,7 @@ fn create_cache(cache: &Path) -> Result<()> {
 
 /// `RIPSEM_MODEL_DIR` when it is set, so the models can live on another disk or
 /// in a CI cache; otherwise the platform's cache directory.
-fn cache_dir() -> PathBuf {
+pub(super) fn cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("RIPSEM_MODEL_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
@@ -154,6 +154,9 @@ mod tests {
     #[test]
     fn every_catalogued_model_maps_to_a_model_of_the_same_width() {
         for info in model::catalog() {
+            if model::static_model(info.id).is_some() {
+                continue;
+            }
             let (mapped, dims, _) = map_model(info.id).unwrap();
             assert_eq!(dims, info.dims, "{}", info.id);
             let known = TextEmbedding::get_model_info(&mapped).unwrap();

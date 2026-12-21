@@ -1078,7 +1078,7 @@ fn model_list_lines_up_under_the_longest_id() {
         .lines()
         .map(|line| line.find("d  ~").expect(line))
         .collect();
-    assert_eq!(columns.len(), 6, "{listed}");
+    assert_eq!(columns.len(), ripsem::model::catalog().len(), "{listed}");
     assert!(
         columns.windows(2).all(|pair| pair[0] == pair[1]),
         "{listed}"

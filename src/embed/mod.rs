@@ -6,6 +6,8 @@ pub mod hashing;
 pub mod fastembed;
 #[cfg(all(feature = "fastembed", target_os = "linux", target_env = "gnu"))]
 mod ort_compat;
+#[cfg(feature = "fastembed")]
+pub mod static_model;
 
 use crate::config::{Backend, Config};
 
@@ -52,6 +54,12 @@ fn build_with(config: &Config, chunks: usize, queries_only: bool) -> Result<Box<
         Backend::Fastembed => {
             #[cfg(feature = "fastembed")]
             {
+                if let Some(model) = crate::model::static_model(&config.model) {
+                    return Ok(Box::new(static_model::StaticEmbedder::new(
+                        &model,
+                        &fastembed::cache_dir(),
+                    )?));
+                }
                 let gpu = chunks >= GPU_FROM_CHUNKS && std::env::var_os("RIPSEM_NO_GPU").is_none();
                 Ok(Box::new(fastembed::FastEmbedder::new(
                     &config.model,

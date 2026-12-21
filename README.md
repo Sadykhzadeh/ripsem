@@ -714,6 +714,7 @@ ripsem index                      # rebuilds the index for the new model
 | multilingual-e5-small | 384 | ~470 MB | not measured | queries and comments in other languages |
 | nomic-embed-text-v1.5 | 768 | ~550 MB | not measured | larger English model, the most memory to index |
 | jina-embeddings-v2-base-code | 768 | ~644 MB | 0.464 / 0.493 | trained on code in 30 languages; the best results measured, at the largest download and more time and memory to index |
+| potion-code-16M-v2 | 256 | ~32 MB | not measured | static code model (MIT): one vector per token, averaged, so it indexes in seconds and runs without the ONNX runtime; the download is checked against a pinned size and SHA-256 |
 
 The numbers are region-level MRR@10 of the merged ranking on the benchmark in
 [`eval/`](eval/README.md): four projects (axum, scrapy, nest, caddy), 1,043

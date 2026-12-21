@@ -53,11 +53,43 @@ pub fn catalog() -> &'static [ModelInfo] {
             multilingual: false,
             note: "Trained on code in 30 languages; the largest download.",
         },
+        ModelInfo {
+            id: "potion-code-16M-v2",
+            dims: 256,
+            disk_mb: 32,
+            multilingual: false,
+            note: "Static code model: indexes in seconds, no ONNX runtime.",
+        },
     ]
 }
 
 pub fn find(id: &str) -> Option<&'static ModelInfo> {
     catalog().iter().find(|m| m.id == id)
+}
+
+/// A static model: a table with one vector per token, averaged over a text.
+/// It runs without the ONNX runtime. The revision, size and SHA-256 pin the
+/// files that were measured, so a changed upstream repository is not loaded.
+#[derive(Debug, Clone, Copy)]
+pub struct StaticModel {
+    pub repo: &'static str,
+    pub revision: &'static str,
+    pub bytes: u64,
+    pub sha256: &'static str,
+}
+
+/// The static model a catalogue id names, if it is one.
+pub fn static_model(id: &str) -> Option<StaticModel> {
+    match id {
+        // MIT licence.
+        "potion-code-16M-v2" => Some(StaticModel {
+            repo: "minishlab/potion-code-16M-v2",
+            revision: "e9d2a44ca6a05ac6685f3b23709ea57eb7352d5b",
+            bytes: 32_490_072,
+            sha256: "75cf7a6c2171b230ad19b1e7d8e0b1aee86da5a02af8e7cacedd9921d227623c",
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
