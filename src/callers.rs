@@ -48,8 +48,12 @@ impl Query {
             !s.is_empty()
                 && !s.starts_with('-')
                 && !s.ends_with('-')
-                && s.chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '$'))
+                && s.chars().all(|c| {
+                    c.is_alphanumeric()
+                        || matches!(c, '_' | '-' | '$')
+                        // A PHP namespace, `App\Models`, is the first part of a name.
+                        || (c == '\\' && at != last)
+                })
         });
         if !well_formed {
             bail!("'{raw}' is not a function name; give a name such as load or Index::load");
@@ -285,6 +289,16 @@ mod tests {
                 "open".to_string()
             )
         );
+    }
+
+    #[test]
+    fn a_php_namespace_with_backslashes_is_part_of_a_name_outline_prints() {
+        let q = Query::parse(r"App\Models::User::save").unwrap();
+        assert_eq!(q.qualifier, [r"App\Models", "User"]);
+        assert_eq!(q.callee, "save");
+        for raw in [r"App\save", r"Index::\load", r"\load"] {
+            assert!(Query::parse(raw).is_err(), "{raw}");
+        }
     }
 
     #[test]

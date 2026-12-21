@@ -4668,6 +4668,28 @@ fn callees_says_how_many_declarations_answer_a_call_and_prefers_the_file_it_is_i
 
 #[test]
 #[cfg(feature = "treesitter")]
+fn callees_takes_the_php_name_that_outline_prints_with_its_namespace() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/Service.php",
+        "<?php\nnamespace App\\Models;\n\nclass Service {\n    public function run() {\n        $this->load();\n    }\n\n    private function load() {}\n}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let outline = stdout(&ripsem(&dir.path, &["outline", "src/Service.php"]));
+    assert!(outline.contains(r"App\Models::Service::run"), "{outline}");
+    let out = ripsem(&dir.path, &["callees", r"App\Models::Service::run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains(r"src/Service.php:6:16  $this->load  ->  src/Service.php:9  fn App\Models::Service::load"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+#[cfg(feature = "treesitter")]
 fn callees_depth_lists_the_calls_inside_what_each_call_leads_to_once() {
     let dir = repository_with_callees();
     let out = ripsem(&dir.path, &["callees", "Store::load", "--depth", "2"]);
