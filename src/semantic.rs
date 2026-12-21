@@ -1706,16 +1706,52 @@ fn comment_above(node: &Node, text: &str) -> Option<String> {
             below = previous;
             continue;
         }
-        if !kind.contains("comment") || (previous.start_byte() == 0 && text.starts_with("#!")) {
+        let comment = &text[previous.start_byte()..previous.end_byte()];
+        if !kind.contains("comment") || is_file_pragma(comment, previous.start_position().row) {
             break;
         }
-        lines.push(&text[previous.start_byte()..previous.end_byte()]);
+        lines.push(comment);
         below = previous;
     }
     (!lines.is_empty()).then(|| {
         lines.reverse();
         lines.join("\n")
     })
+}
+
+/// A line at the top of a file that tells a tool how to read it, and says
+/// nothing about the declaration below: an interpreter line, an encoding
+/// cookie, a Ruby magic comment, `@ts-check`, an `eslint-disable` or an editor
+/// modeline.
+fn is_file_pragma(comment: &str, row: usize) -> bool {
+    if row > 2 {
+        return false;
+    }
+    let line = comment.lines().next().unwrap_or("");
+    let body = line
+        .trim()
+        .trim_start_matches(['/', '*', '#', ' ', '\t'])
+        .trim_end_matches(['*', '/', ' ']);
+    let is_coding = body.split_once("coding").is_some_and(|(before, rest)| {
+        rest.starts_with([':', '=']) && !before.ends_with(|c: char| c.is_alphanumeric())
+    });
+    (row == 0 && line.starts_with("#!"))
+        || is_coding
+        || body.contains("-*-")
+        || [
+            "vim:",
+            "vi:",
+            "ex:",
+            "frozen_string_literal:",
+            "encoding:",
+            "warn_indent:",
+            "shareable_constant_value:",
+            "@ts-check",
+            "@ts-nocheck",
+            "eslint-disable",
+        ]
+        .iter()
+        .any(|m| body.starts_with(m))
 }
 
 /// `export`, `public` and similar wrap a declaration on the same line, so the
@@ -2303,6 +2339,66 @@ mod tests {
         let chunks = chunk_source("x.sh", commented, 1);
         assert!(holds_prose(&chunks, "Runs bar."));
         assert!(!holds_prose(&chunks, "bin/bash"));
+    }
+
+    #[test]
+    fn a_pragma_line_at_the_top_of_a_file_is_no_documentation() {
+        let cases = [
+            (
+                "x.py",
+                "# -*- coding: utf-8 -*-\ndef f():\n    return 1\n",
+                "-*- coding: utf-8 -*-",
+            ),
+            (
+                "x.py",
+                "# coding=latin-1\ndef f():\n    return 1\n",
+                "coding=latin-1",
+            ),
+            (
+                "x.rb",
+                "# frozen_string_literal: true\ndef f\n  1\nend\n",
+                "frozen_string_literal: true",
+            ),
+            (
+                "x.rb",
+                "# encoding: utf-8\ndef f\n  1\nend\n",
+                "encoding: utf-8",
+            ),
+            ("x.ts", "// @ts-check\nfunction f() {}\n", "@ts-check"),
+            ("x.js", "// @ts-nocheck\nfunction f() {}\n", "@ts-nocheck"),
+            (
+                "x.js",
+                "/* eslint-disable no-console */\nfunction f() {}\n",
+                "eslint-disable no-console",
+            ),
+            (
+                "x.js",
+                "// eslint-disable\nfunction f() {}\n",
+                "eslint-disable",
+            ),
+            (
+                "x.py",
+                "# vim: set ts=4 sw=4:\ndef f():\n    return 1\n",
+                "vim: set ts=4 sw=4:",
+            ),
+        ];
+        for (file, src, prose) in cases {
+            assert!(
+                !holds_prose(&chunk_source(file, src, 1), prose),
+                "{file}: {src}"
+            );
+        }
+        let later =
+            "def g():\n    return 2\n\n\n# Reads the cookie of the file.\ndef f():\n    return 1\n";
+        assert!(holds_prose(
+            &chunk_source("x.py", later, 1),
+            "Reads the cookie of the file."
+        ));
+        let eslint_below = "// eslint-disable-next-line no-console\nfunction f() {}\n";
+        assert!(holds_prose(
+            &chunk_source("x.js", &format!("x();\n\ny();\n\nz();\n{eslint_below}"), 1),
+            "eslint-disable-next-line no-console"
+        ));
     }
 
     #[test]
