@@ -2554,6 +2554,22 @@ mod tests {
                 "fn Store::handle",
             ),
             ("h.tsx", "export const App = () => <div />;\n", "fn App"),
+            (
+                "i.js",
+                "class Store {\n  'quoted'() {}\n}\n",
+                "fn Store::quoted",
+            ),
+            ("j.js", "class Store {\n  42() {}\n}\n", "fn Store::42"),
+            (
+                "k.js",
+                "class Store {\n  'on-click' = () => {}\n}\n",
+                "fn Store::on-click",
+            ),
+            (
+                "l.ts",
+                "class Store {\n  static 'make'(): void {}\n}\n",
+                "fn Store::make",
+            ),
         ];
         for (file, src, expected) in cases {
             let chunks = chunk_source(file, src, 1);
@@ -2601,6 +2617,15 @@ mod tests {
         found.sort();
         found.dedup();
         found
+    }
+
+    #[test]
+    fn an_ambient_module_named_by_a_string_does_not_qualify_what_it_holds() {
+        let ts = "declare module \"express\" {\n  interface Request {}\n}\n";
+        assert_eq!(
+            declared_lines("a.ts", ts),
+            [("interface Request".to_string(), 2, 2)]
+        );
     }
 
     #[test]

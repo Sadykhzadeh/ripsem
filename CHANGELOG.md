@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The README is a short introduction to what ripsem is for. Everything it said in detail is in the new `GUIDE.md`, which the crate carries too.
+- A JavaScript or TypeScript class member named by a string or a number, `'quoted'() {}`, `42() {}` or `'on-click' = () => {}`, is in `outline`, `symbol`, `callers` and `callees` under its text without the quotes, as `Store::quoted`, where it was left out. A computed name such as `[Symbol.iterator]()` is still left out. The chunking revision moves from 167 to 168, so an index built before this change reads such files again.
 
 ## 0.5.0 (2026-12-27)
 

@@ -1686,18 +1686,41 @@ fn bound_function_name(node: &tree_sitter::Node, text: &str) -> Option<(usize, u
             .filter_map(|field| node.child_by_field_name(field))
             .collect(),
     };
-    names
-        .into_iter()
-        .find(|name| is_name_leaf(name.kind()))
-        .map(|name| {
+    names.into_iter().find_map(|name| {
+        if let Some(span) = literal_name(&name) {
+            return Some(span);
+        }
+        is_name_leaf(name.kind()).then(|| {
             // The `#` of a private field is not part of its name, as it is not of a method's.
             let hash = usize::from(name.kind() == "private_property_identifier");
             (name.start_byte() + hash, name.end_byte())
         })
+    })
+}
+
+/// A JavaScript or TypeScript member named by a string or a number, `'quoted'() {}` or
+/// `42() {}`, is named by the text of the literal without its quotes.
+#[cfg(feature = "treesitter")]
+fn literal_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
+    match node.kind() {
+        "number" => Some((node.start_byte(), node.end_byte())),
+        "string" if node.end_byte() - node.start_byte() > 2 => {
+            Some((node.start_byte() + 1, node.end_byte() - 1))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(feature = "treesitter")]
 fn declared_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
+    // `declare module "express"` names a module that is augmented, not a part of the names inside.
+    if node.kind() != "module"
+        && let Some(span) = node
+            .child_by_field_name("name")
+            .and_then(|name| literal_name(&name))
+    {
+        return Some(span);
+    }
     // A C or C++ function's `type` is its return type, so its declarator comes
     // first, and a typedef's `type` is what it aliases.
     let named = ["name", "declarator", "type"]
