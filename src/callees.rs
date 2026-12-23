@@ -572,8 +572,9 @@ impl<'a> Known<'a> {
 
     /// Where a call leads. Only what is written in the language of the file
     /// `from` the call is in, or in one that is called by name from it,
-    /// answers, and in Rust a macro only a call with a `!`. A qualifier narrows the
-    /// declarations when some are named under it; otherwise the name alone
+    /// answers, and in Rust a macro only a call with a `!`. A qualifier, or the
+    /// longest end of it that names something, narrows the declarations when
+    /// some are named under it; otherwise the name alone
     /// decides, since the type of a receiver is not known. Of several that
     /// remain, those in `from` are kept when it holds any, and a declaration
     /// with no body gives way to the one with it, see [`Sources::settle`].
@@ -611,8 +612,17 @@ impl<'a> Known<'a> {
             .collect();
         let pool = all.clone();
         if !qualifier.is_empty() {
-            let owner = qualifier.join("::");
-            narrow(&mut all, |c| is_member_of(&c.declaration.symbol, &owner));
+            // Of `crate::index::Index` a declaration may name `Index` alone, so the
+            // qualifier is cut from its front until something sits in it.
+            let owner = (0..qualifier.len())
+                .map(|from| qualifier[from..].join("::"))
+                .find(|owner| {
+                    all.iter()
+                        .any(|c| is_member_of(&c.declaration.symbol, owner))
+                });
+            if let Some(owner) = owner {
+                all.retain(|c| is_member_of(&c.declaration.symbol, &owner));
+            }
         }
         if all.len() > 1 {
             narrow(&mut all, |c| c.path == from);
@@ -811,6 +821,25 @@ mod tests {
             panic!("a call in a.rs reads the load in a.rs");
         };
         assert_eq!(path, "a.rs");
+    }
+
+    #[test]
+    fn a_long_qualifier_narrows_by_the_longest_end_of_it_that_names_something() {
+        let all = [
+            ("a.rs", declaration("fn", "Index::load", 1, 3)),
+            ("b.rs", declaration("fn", "Store::load", 4, 6)),
+            ("c.rs", declaration("fn", "old::Store::load", 4, 6)),
+        ];
+        let index = Known::new(all.iter().map(|(p, d)| (*p, d)));
+        let leads = |path: &[&str]| {
+            let qualifier: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+            resolve(&index, "load", &qualifier, "z.rs")
+        };
+        let to = |path: &str, at: usize| Resolved::One((path.to_string(), all[at].1.clone()));
+        assert_eq!(leads(&["crate", "index", "Index"]), to("a.rs", 0));
+        assert_eq!(leads(&["crate", "old", "Store"]), to("c.rs", 2));
+        assert_eq!(leads(&["crate", "Store"]), Resolved::Many(2));
+        assert_eq!(leads(&["crate", "other"]), Resolved::Many(3));
     }
 
     #[test]
