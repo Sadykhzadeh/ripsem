@@ -23,9 +23,6 @@ fn chunk_parts(
     may_split: bool,
 ) -> Option<Vec<Chunk>> {
     let tree = parse(text, spec)?;
-    if deeper_than(tree.root_node(), MAX_DEPTH) {
-        return None;
-    }
     if may_split && has_error_child(tree.root_node()) {
         let mut starts = top_level_starts(text);
         // A line inside a raw string or a block comment starts nothing, whatever it says.
@@ -65,6 +62,7 @@ fn chunk_parts(
         prefix: None,
         raw: RefCell::new(HashMap::default()),
         holds: RefCell::new(HashMap::default()),
+        deep: too_deep(tree.root_node()),
     };
     emitter.walk(tree.root_node(), None);
     fill_gaps(text, &mut emitter.out, emitter.max_lines, emitter.overlap);
@@ -971,22 +969,28 @@ fn is_closing(line: &str) -> bool {
 /// it as well as anything.
 const MAX_DEPTH: usize = 512;
 
-fn deeper_than(root: Node, limit: usize) -> bool {
+/// The nodes on the way down to one nested deeper than [`MAX_DEPTH`], by id,
+/// and whether it is the last one the walk may go into.
+fn too_deep(root: Node) -> HashMap<usize, bool, BuildHasherDefault<NodeIds>> {
+    let mut found = HashMap::default();
     let mut cursor = root.walk();
-    let mut depth = 0;
+    let mut above = Vec::new();
     loop {
+        let id = cursor.node().id();
         if cursor.goto_first_child() {
-            depth += 1;
-            if depth > limit {
-                return true;
+            if above.len() < MAX_DEPTH {
+                above.push(id);
+                continue;
             }
-            continue;
+            found.extend(above.iter().map(|&id| (id, false)));
+            found.insert(id, true);
+            cursor.goto_parent();
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return false;
+                return found;
             }
-            depth -= 1;
+            above.pop();
         }
     }
 }
@@ -1034,6 +1038,9 @@ struct Emitter<'a> {
     /// Whether a node, or a named node below it, declares anything, by node id.
     /// The passes that look for declarations skip a subtree where it is false.
     holds: RefCell<HashMap<usize, bool, BuildHasherDefault<NodeIds>>>,
+    /// The nodes that lead to a subtree nested too deep to walk, as
+    /// [`too_deep`] gives them.
+    deep: HashMap<usize, bool, BuildHasherDefault<NodeIds>>,
 }
 
 /// What a node declares: its kind and the bytes of its name, or nothing.
@@ -1146,6 +1153,11 @@ impl Emitter<'_> {
             .or_insert_with(|| symbol::raw_declaration(node, self.text))
     }
 
+    /// Whether what is below `node` is nested too deep to look at.
+    fn is_bottom(&self, node: &Node) -> bool {
+        self.deep.get(&node.id()) == Some(&true)
+    }
+
     /// Whether `node` or a named node below it declares something. What a node
     /// declares does not depend on where it sits, so a subtree where this is
     /// false has nothing for a walk to find.
@@ -1153,11 +1165,12 @@ impl Emitter<'_> {
         if let Some(&known) = self.holds.borrow().get(&node.id()) {
             return known;
         }
-        let found = self.raw_of(node).is_some() || {
-            let mut cursor = node.walk();
-            node.named_children(&mut cursor)
-                .any(|child| self.holds_declaration(&child))
-        };
+        let found = self.raw_of(node).is_some()
+            || !self.is_bottom(node) && {
+                let mut cursor = node.walk();
+                node.named_children(&mut cursor)
+                    .any(|child| self.holds_declaration(&child))
+            };
         self.holds.borrow_mut().insert(node.id(), found);
         found
     }
@@ -1182,6 +1195,13 @@ impl Emitter<'_> {
         let root = node.id() == self.root;
         if node_lines(&node, self.text) <= self.max_lines && !(root && self.has_units(&node)) {
             self.push(&node, &node, enclosing, None, None);
+            return;
+        }
+        // An expression that nests too deep is cut by lines, not at each level.
+        if self.is_bottom(&node)
+            || (self.deep.contains_key(&node.id()) && !self.holds_declaration(&node))
+        {
+            self.push_windows(&node, enclosing);
             return;
         }
 
@@ -1209,6 +1229,9 @@ impl Emitter<'_> {
     fn unit<'t>(&self, child: Node<'t>, scope: Option<&Symbol>) -> Option<Unit<'t>> {
         let mut node = child;
         for _ in 0..4 {
+            if self.is_bottom(&node) {
+                return None;
+            }
             if let Some(symbol) = self.declared(&node, scope) {
                 return Some(Unit { node, symbol });
             }
@@ -1247,7 +1270,7 @@ impl Emitter<'_> {
     /// or a container that is itself cut up, and that member starts on a line
     /// below the container's first.
     fn carves(&self, unit: &Unit) -> bool {
-        if !unit.symbol.is_container() {
+        if !unit.symbol.is_container() || self.is_bottom(&members_parent(&unit.node)) {
             return false;
         }
         let mut cursor = members_parent(&unit.node).walk();
@@ -1611,7 +1634,7 @@ impl Emitter<'_> {
             });
         }
         let scope = scope_below(&node, declared.as_ref(), enclosing);
-        if node.child_count() == 0 {
+        if node.child_count() == 0 || self.is_bottom(&node) {
             return;
         }
         // A file-scoped namespace, `namespace App;`, names what follows it.
@@ -1659,7 +1682,7 @@ impl Emitter<'_> {
         if let Some(found) = self.declared(node, enclosing) {
             return Some(found);
         }
-        if node.child_count() == 0 {
+        if node.child_count() == 0 || self.is_bottom(node) {
             return None;
         }
         let mut cursor = node.walk();
@@ -1694,7 +1717,7 @@ impl Emitter<'_> {
             });
         }
         let scope = scope_below(&node, declared.as_ref(), enclosing);
-        if node.child_count() == 0 {
+        if node.child_count() == 0 || self.is_bottom(&node) {
             return;
         }
         // A file-scoped namespace, `namespace App;`, names what follows it.
@@ -2293,11 +2316,51 @@ mod tests {
         let chain = format!("const x = {};\n", terms.join(" +\n"));
         let nested = format!("{}{}\n", "[".repeat(5_000), "]".repeat(5_000));
         for (file, src) in [("a.js", chain.as_str()), ("b.json", nested.as_str())] {
+            let windows = |chunks: Vec<Chunk>| -> Vec<(usize, usize)> {
+                chunks.iter().map(|c| (c.start_line, c.end_line)).collect()
+            };
             let spec = crate::lang::detect(Path::new(file)).unwrap();
-            assert!(chunk(src, &spec, 50, 4).is_none(), "{file}");
+            assert_eq!(
+                windows(chunk(src, &spec, 50, 4).unwrap()),
+                windows(crate::chunk::chunk_file(src, 50, 4)),
+                "{file}"
+            );
         }
         let shallow = format!("const x = {}1{};\n", "[".repeat(100), "]".repeat(100));
         assert!(!chunk_source("c.js", &shallow, 50).is_empty());
+    }
+
+    #[test]
+    fn an_expression_nested_too_deep_leaves_the_rest_of_the_file_declared() {
+        let deep = vec!["q()"; 5_000];
+        let js = format!(
+            "function before() {{}}\nconst s = {};\nclass K {{\n  a() {{}}\n  m() {{\n    return {};\n  }}\n  b() {{}}\n}}\nfunction after() {{}}\n",
+            deep.join(" + "),
+            deep.join(" +\n")
+        );
+        let names: Vec<(String, usize)> = declared_lines("a.js", &js)
+            .into_iter()
+            .map(|(label, start, _)| (label, start))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("class K".to_string(), 3),
+                ("fn K::a".to_string(), 4),
+                ("fn K::b".to_string(), 5_007),
+                ("fn K::m".to_string(), 5),
+                ("fn after".to_string(), 5_009),
+                ("fn before".to_string(), 1),
+            ]
+        );
+        let chained = format!(
+            "x{} = function () {{}};\nfunction f() {{}}\n",
+            ".y".repeat(5_000)
+        );
+        assert_eq!(
+            declared_lines("b.js", &chained),
+            [("fn f".to_string(), 2, 2), ("fn y".to_string(), 1, 1)]
+        );
     }
 
     #[test]

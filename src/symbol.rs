@@ -94,24 +94,31 @@ pub fn declaration(
 /// so a declaration starts at its own keyword or name line in every grammar.
 #[cfg(feature = "treesitter")]
 pub fn declaration_row(node: &tree_sitter::Node) -> usize {
-    first_token_past_annotations(*node).map_or(node.start_position().row, |token| {
-        token.start_position().row
-    })
+    first_row_past_annotations(node).unwrap_or(node.start_position().row)
 }
 
+/// A cursor rather than recursion: `a.b.c = function () {}` starts with a token as deep as its
+/// target is long.
 #[cfg(feature = "treesitter")]
-fn first_token_past_annotations<'t>(node: tree_sitter::Node<'t>) -> Option<tree_sitter::Node<'t>> {
-    let kind = node.kind();
-    let annotation = kind.contains("annotation") && !kind.ends_with("declaration");
-    if annotation || kind.contains("attribute_") || kind.contains("decorator") {
-        return None;
-    }
-    if node.child_count() == 0 {
-        return Some(node);
-    }
+fn first_row_past_annotations(node: &tree_sitter::Node) -> Option<usize> {
     let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .find_map(first_token_past_annotations)
+    loop {
+        let kind = cursor.node().kind();
+        let annotation = (kind.contains("annotation") && !kind.ends_with("declaration"))
+            || kind.contains("attribute_")
+            || kind.contains("decorator");
+        if !annotation {
+            if cursor.goto_first_child() {
+                continue;
+            }
+            return Some(cursor.node().start_position().row);
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return None;
+            }
+        }
+    }
 }
 
 /// A namespace that names the rest of its file and has no block: C#'s
