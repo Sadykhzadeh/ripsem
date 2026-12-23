@@ -3,6 +3,7 @@
 //! `a.b()`, `pkg::f()`, `new X()`, a Rust macro invocation. A name inside a
 //! string or a comment is no node of that kind, so it is never a call.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use tree_sitter::Node;
@@ -96,6 +97,10 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
         Option<Rc<(String, String)>>,
     );
     let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None, None)];
+    // The bases of each C++ class, and the initializers that may build one: a class can come after
+    // its constructors in the walk.
+    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    let mut initializers: Vec<(Node, Rc<Symbol>, Option<Rc<Symbol>>)> = Vec::new();
     while let Some((node, parent, scope, owner, receiver)) = pending.pop() {
         // The body of a `#define` is one piece of text to the grammar, so it is read for calls here.
         if matches!(spec.name, "c" | "cpp")
@@ -212,6 +217,11 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 file_name,
                 enclosing: scope.as_deref().cloned(),
             });
+        } else if spec.name == "cpp"
+            && node.kind() == "field_initializer"
+            && let Some(class) = &owner
+        {
+            initializers.push((node, class.clone(), scope.clone()));
         }
         let declared = symbol::raw_declaration(&node, text).map(|(kind, (start, end))| {
             // A Go method belongs to its receiver's type, as the chunker names it.
@@ -225,6 +235,13 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 receiver.as_ref().or(scope.as_deref()),
             ))
         });
+        if spec.name == "cpp"
+            && matches!(node.kind(), "class_specifier" | "struct_specifier")
+            && node.child_by_field_name("body").is_some()
+            && let Some(class) = &declared
+        {
+            bases.insert(class.name.clone(), cpp_bases(&node, text));
+        }
         // A Go method's body calls through the name its receiver is given: `s.save()`
         // in `func (s *Store) load()` is a call of `Store`.
         let receiver_below = match (
@@ -272,6 +289,18 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 let outer = inner.as_deref();
                 running = Some(Rc::new(symbol::named(kind, &text[start..end], outer)));
             }
+        }
+    }
+    for (initializer, class, scope) in initializers {
+        if let Some((name, qualifier)) = cpp_base_built(&initializer, text, &class, &bases) {
+            sites.push(CallSite {
+                callee: name_text(&name, text),
+                qualifier,
+                line: name.start_position().row + 1,
+                column: name.start_position().column + 1,
+                file_name: false,
+                enclosing: scope.as_deref().cloned(),
+            });
         }
     }
     sites.sort_by_key(|site| (site.line, site.column));
@@ -652,8 +681,8 @@ fn call_of<'t>(
             let keyword = node.child(1).filter(|k| k.kind() == "this")?;
             Some((keyword, Vec::new()))
         }
-        // A mem-initializer names a base class or the class itself; only the
-        // class itself is a constructor call, the others are members or bases.
+        // A mem-initializer names a member, a base class or the class itself; the class itself is
+        // told here, and a base by `cpp_base_built`.
         ("cpp", "field_initializer") => {
             let (name, qualifier) = callee(node.child(0)?, text)?;
             let path: Vec<&str> = owner?.name.split("::").collect();
@@ -902,6 +931,45 @@ fn cpp_built_variable<'t>(declaration: &Node<'t>, in_function: bool) -> Option<N
         };
         built.then_some(name)
     })
+}
+
+/// The base class a C++ mem-initializer builds, `Bar` in `D() : Bar(1), size_(2)`. `bases` holds
+/// what each class of the file names as its bases. For a class of another file only a name no member
+/// can have, `ns::Bar(1)` or `Bar<T>(1)`, is known to be a base.
+fn cpp_base_built<'t>(
+    initializer: &Node<'t>,
+    text: &str,
+    class: &Symbol,
+    bases: &HashMap<String, Vec<String>>,
+) -> Option<(Node<'t>, Vec<String>)> {
+    let written = initializer.child(0)?;
+    let (name, qualifier) = callee(written, text)?;
+    let called = name_text(&name, text);
+    let is_base = match bases.get(&class.name) {
+        Some(named) => named.contains(&called),
+        None => {
+            called != class.leaf()
+                && matches!(written.kind(), "qualified_identifier" | "template_method")
+        }
+    };
+    is_base.then_some((name, qualifier))
+}
+
+/// The names of the base classes of a C++ class, without what qualifies them.
+fn cpp_bases(class: &Node, text: &str) -> Vec<String> {
+    let mut cursor = class.walk();
+    let Some(clause) = class
+        .children(&mut cursor)
+        .find(|c| c.kind() == "base_class_clause")
+    else {
+        return Vec::new();
+    };
+    let mut cursor = clause.walk();
+    clause
+        .named_children(&mut cursor)
+        .filter_map(|base| callee(base, text))
+        .map(|(name, _)| name_text(&name, text))
+        .collect()
 }
 
 /// The class a Scala `new Store(1)` builds.
@@ -3692,6 +3760,23 @@ mod tests {
         assert_eq!(
             sites("a.cpp", src),
             ["changed 2:8 in fn W::f", "moved 3:10 in fn W::f"]
+        );
+    }
+
+    #[test]
+    fn a_cpp_initializer_that_builds_a_base_class_is_a_call_of_it_and_one_of_a_member_is_not() {
+        let src = "struct D : public ns::Bar, Baz<int> {\n  D() : Bar(1), Baz<int>{2}, size_(3) {}\n  D(int a);\n  int size_;\n};\n\
+                   D::D(int a) : ns::Bar(a), size_(4) {}\n\
+                   View::View(QWidget *p) : QWidget(p), ui::Base(p), List<int>(5), size_(6) {}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "Bar 2:9 in fn D::D",
+                "Baz 2:17 in fn D::D",
+                "ns::Bar 6:19 in fn D::D",
+                "ui::Base 7:42 in fn View::View",
+                "List 7:51 in fn View::View",
+            ]
         );
     }
 }

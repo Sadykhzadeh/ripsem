@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C++ constructor that builds a base class in its initializers, `D() : Bar(1), size_(2)` in `struct D : Bar`, is a call of `Bar`, and `size_` is still none. When the class is declared in another file only a name that no member can have, `ns::Bar(1)` or `Bar<T>(1)`, is read as a base.
 - A C++ variable or member built with arguments, `Foo a(1);`, `Foo b{1};` or `std::lock_guard<std::mutex> lock(mu);` in a function, is a call of its type, as `Foo(1)` and `new Foo(1)` are, so `callers Foo` finds where a `Foo` is built; Qt's `emit changed(1);` is a call of the signal.
 - A call on the `this` of an outer class, `Outer.this.load()` in Java and Scala and `this@Outer.load()` in Kotlin, is a call of that class.
 - A Python call on `type(self)` or `self.__class__` is a call of the class it sits in, as one on `self` and `cls` is.
