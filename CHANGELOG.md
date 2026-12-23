@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callers --depth` and the `depth` of `find_callers` look for the calls of a function above the first level only in files whose language can call it by name, so a call in a Rust `fn build` no longer leads up to the calls of a Python `build`: C and C++ are one language here, and so are JavaScript and TypeScript, and Java, Kotlin and Scala. The name asked about is still looked for in every file.
 - `callers --depth` parses a file once and looks for all the names of a level in one pass over its text, where every level parsed the files again and searched each for one name after the other: in a repository of 2,672 files `--depth 2` of a common Go method takes 3.4 s where it took 6.2 s and `--depth 4` 4.2 s where it took 15.4 s, with the same calls.
 - `callers type`, `callers match` and `callers go` find the Rust calls `r#type()`, `r#match()` and `r#go()`, and `callers 'r#type'` is taken as a name, where such calls were left out and the name was refused as not a function name; `callees` leads `r#go()` to `fn go`.
 - `callers` and `callees` take a name written with its empty parentheses, `ripsem callers 'verify_password()'`, where they refused it as not a function name; the parentheses of a C++ `operator()` are still its name.
