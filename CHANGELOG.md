@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C prototype whose return type ends in a macro and whose name starts the next line, `FPDF_EXPORT unsigned long FPDF_CALLCONV` then `FPDF_GetLastError();`, is declared: the macro was read as the name of a variable and the function as a call. The chunking revision moves from 149 to 150, so an index built before this change reads such files again.
 - A C++ member defaulted outside its class with a return type, `auto Foo::operator<=>(const Foo& o) const = default;`, is declared, where it was left out. The chunking revision moves from 148 to 149, so an index built before this change reads such files again.
 - A C or C++ function headed by a macro is named by what the macro is given: `TEST(Suite, First) {..}` is `fn Suite::First` where every test was `fn TEST`, `TEST_CASE("adds") {..}` is `fn adds`, and `SYSCALL_DEFINE3(read, ..) {..}` is `fn read` where it was not declared and its calls were made in no function. The chunking revision moves from 147 to 148, so an index built before this change reads such files again.
 - A Qt class with an export macro before its name, `class API_EXPORT Panel : public QObject { public slots: .. signals: .. };`, is declared as `class Panel` with its methods, where it was `fn QObject` with `fn QObject::onClick`: the section words `slots` and `signals` are read as blank when the file does not parse. The chunking revision moves from 146 to 147, so an index built before this change reads such files again.

@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 149;
+const REVISION: u32 = 150;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (149, expected),
+            (150, expected),
             "{seen}"
         );
     }
@@ -2385,6 +2385,21 @@ mod cutting {
                 "struct RGB",
                 "fn RGB::RGB",
                 "fn run",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_c_prototype_whose_name_starts_the_line_after_its_macros_is_declared() {
+        let h = "FPDF_EXPORT unsigned long FPDF_CALLCONV\nFPDF_GetLastError();\nFPDF_EXPORT int FPDF_CALLCONV\nFPDF_Count(int a,\n           int b);\nFPDF_EXPORT void FPDF_CALLCONV FPDF_Init(void);\nFPDF_EXPORT FPDF_BOOL FPDF_CALLCONV\nFPDF_Close(DOC* doc);\nFPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_Save(DOC* doc);\n";
+        assert_eq!(
+            declared_labels("view.h", h),
+            [
+                "fn FPDF_GetLastError",
+                "fn FPDF_Count",
+                "fn FPDF_Init",
+                "fn FPDF_Close",
+                "fn FPDF_Save",
             ]
         );
     }

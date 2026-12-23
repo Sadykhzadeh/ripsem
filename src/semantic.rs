@@ -870,11 +870,19 @@ fn is_macro_word(word: &str) -> bool {
 
 /// `text` with the macro words that sit where a declaration has no word, replaced by spaces: one
 /// between `class` or `struct` and the name (`class SPDLOG_API backtracer {`), one after the
-/// parameters (`backtracer(backtracer &&o) SPDLOG_NOEXCEPT;`), and those in front of a declaration
-/// at the start of a line (`_LIBCPP_HIDE_FROM_ABI int f()`). Preprocessor lines are left alone.
+/// parameters (`backtracer(backtracer &&o) SPDLOG_NOEXCEPT;`), those in front of a declaration at
+/// the start of a line (`_LIBCPP_HIDE_FROM_ABI int f()`), and one between the type and the name of a
+/// function (`int FPDF_CALLCONV FPDF_Close()`), which may start the next line. Preprocessor lines
+/// are left alone.
 fn blank_word_macros(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        // The line after `API unsigned long CALLCONV` starts with the function's name.
+        let name_below = lines.peek().is_some_and(|below| {
+            let name = below.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            name.len() < below.len() && name.starts_with('(')
+        });
         if line.trim_start().starts_with('#') || !line.is_ascii() {
             out.push_str(line);
             continue;
@@ -941,12 +949,24 @@ fn blank_word_macros(text: &str) -> String {
                     extra.push((from, close));
                 }
             }
+            let names_function =
+                |&(_, name_end): &(usize, usize)| line[name_end..].starts_with('(');
+            let ends_type = i > 0
+                && line[words[i - 1].1..from]
+                    .trim_matches([' ', '*'])
+                    .is_empty()
+                && ((name_below && after.is_empty()) || after_word.is_some_and(names_function));
             if (after_keyword && named)
+                || ends_type
                 || (ends_params && closes)
                 || ((leading || after_specifier) && after_word.is_some())
                 || (leading && after.starts_with('{'))
             {
                 blank[i] = true;
+                // `API BOOL CALLCONV Close()` keeps `BOOL`, its type.
+                if ends_type {
+                    blank[i - 1] = false;
+                }
             }
         }
         let mut bytes = bytes.to_vec();
