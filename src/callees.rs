@@ -8,6 +8,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use anyhow::{Result, bail};
+use tree_sitter::Node;
 
 use crate::callers::{Found, family_of, has_word, without_raw_prefix};
 use crate::calls::{self, CallSite};
@@ -161,7 +162,7 @@ fn written_in(line: &str, column: usize, callee: &str) -> String {
 struct Standing {
     /// It holds no code of its own and gives way to a declaration that does: a
     /// C prototype, a TypeScript overload signature, a method of a trait or an
-    /// interface.
+    /// interface. The setter of a property gives way to its getter.
     gives_way: bool,
     /// What the type it sits in is declared with, `class Disk : public Store`,
     /// or the trait a Rust `impl` is of; None outside a type.
@@ -175,6 +176,8 @@ struct Source {
     /// The byte each line starts at.
     starts: Vec<usize>,
     spec: LangSpec,
+    /// A Python stub file, `.pyi`, whose functions have no code.
+    stub: bool,
     sites: OnceCell<Vec<CallSite>>,
     standings: OnceCell<HashMap<usize, Vec<(String, Standing)>>>,
 }
@@ -190,6 +193,7 @@ impl Source {
             starts: std::iter::once(0).chain(breaks).collect(),
             text,
             spec,
+            stub: rel.ends_with(".pyi"),
             sites: OnceCell::new(),
             standings: OnceCell::new(),
         })
@@ -224,21 +228,28 @@ impl Source {
             return Standing::default();
         };
         Standing {
-            gives_way: first.gives_way && same.all(|s| s.gives_way),
+            gives_way: self.stub || first.gives_way && same.all(|s| s.gives_way),
             heritage: first.heritage.clone(),
         }
     }
 
     /// Whether `declaration` can give way, told from its lines alone, so a file
     /// is parsed for its [`Standing`] only when that can matter: one that runs
-    /// over several lines and ends in a brace has a body.
+    /// over several lines and ends in a brace has a body, and a Python function
+    /// is told by its decorators.
     fn may_give_way(&self, declaration: &Declaration) -> bool {
         let (first, last) = (declaration.start_line, declaration.end_line);
         match self.spec.name {
             "go" | "ruby" | "bash" => false,
+            "python" => {
+                let above = self.line(first.saturating_sub(1)).trim();
+                self.stub || above.starts_with('@') || above.ends_with(')')
+            }
             _ => {
                 let end = self.line(last).trim_end();
-                first == last || !end.trim_end_matches([';', ',', ')']).ends_with('}')
+                first == last
+                    || !end.trim_end_matches([';', ',', ')']).ends_with('}')
+                    || has_word(self.line(first), "set")
             }
         }
     }
@@ -252,15 +263,17 @@ fn standings(text: &str, spec: &LangSpec) -> HashMap<usize, Vec<(String, Standin
         return all;
     };
     // An explicit stack, as a file can nest deeper than a thread's stack.
-    let mut pending: Vec<(tree_sitter::Node, Option<Rc<str>>)> = vec![(tree.root_node(), None)];
-    while let Some((node, heritage)) = pending.pop() {
+    // The parent travels with each node, as asking for it walks down from the root.
+    type Pending<'t> = (Node<'t>, Option<Node<'t>>, Option<Rc<str>>);
+    let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None)];
+    while let Some((node, parent, heritage)) = pending.pop() {
         let mut within = heritage.clone();
         if let Some((kind, (start, end))) = symbol::raw_declaration(&node, text) {
             let symbol = symbol::named(kind, &text[start..end], None);
             let holds_methods = symbol.kind != "mod" && (symbol.is_container() || kind == "enum");
             within = holds_methods.then(|| declared_with(&node, text));
             let standing = Standing {
-                gives_way: has_no_body(&node, spec.name),
+                gives_way: has_no_code(&node, parent, text, spec.name),
                 heritage,
             };
             all.entry(symbol::declaration_row(&node) + 1)
@@ -269,14 +282,14 @@ fn standings(text: &str, spec: &LangSpec) -> HashMap<usize, Vec<(String, Standin
         }
         let mut cursor = node.walk();
         let children = node.children(&mut cursor);
-        pending.extend(children.map(|child| (child, within.clone())));
+        pending.extend(children.map(|child| (child, Some(node), within.clone())));
     }
     all
 }
 
 /// The text a type is declared with before its body, which names what it
 /// extends and implements; for a Rust `impl`, the trait it is of.
-fn declared_with(node: &tree_sitter::Node, text: &str) -> Rc<str> {
+fn declared_with(node: &Node, text: &str) -> Rc<str> {
     if node.kind() == "impl_item" {
         return node
             .child_by_field_name("trait")
@@ -293,8 +306,9 @@ fn declared_with(node: &tree_sitter::Node, text: &str) -> Rc<str> {
 }
 
 /// Whether a declaration of a function is written without its code: a C or C++
-/// prototype, an overload signature, a method of a trait or an interface.
-fn has_no_body(node: &tree_sitter::Node, lang: &str) -> bool {
+/// prototype, an overload signature, a method of a trait or an interface. The
+/// setter of a property counts as one, as its getter is what the name reads.
+fn has_no_code(node: &Node, parent: Option<Node>, text: &str, lang: &str) -> bool {
     match (lang, node.kind()) {
         ("c" | "cpp", "function_declarator") => true,
         ("rust", "function_signature_item") => true,
@@ -312,6 +326,24 @@ fn has_no_body(node: &tree_sitter::Node, lang: &str) -> bool {
                     .children(&mut cursor)
                     .any(|child| child.kind() == "function_body")
         }
+        ("javascript" | "typescript" | "tsx", "method_definition") => {
+            let mut cursor = node.walk();
+            node.children(&mut cursor)
+                .any(|child| child.kind() == "set")
+        }
+        ("python", "function_definition") => parent
+            .filter(|p| p.kind() == "decorated_definition")
+            .is_some_and(|decorated| {
+                let mut cursor = decorated.walk();
+                decorated
+                    .children(&mut cursor)
+                    .filter(|child| child.kind() == "decorator")
+                    .any(|child| {
+                        let written = &text[child.start_byte() + 1..child.end_byte()];
+                        let name = written.rsplit('.').next().unwrap_or(written).trim();
+                        matches!(name, "overload" | "abstractmethod" | "setter" | "deleter")
+                    })
+            }),
         _ => false,
     }
 }
@@ -863,6 +895,25 @@ mod tests {
         assert_eq!(
             leads(&[("o.ts", text)], "main"),
             ["over -> o.ts:5", "s.go -> o.ts:10"]
+        );
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_python_call_leads_past_the_overloads_the_stubs_and_the_abstract_method() {
+        let text = "import typing\n@typing.overload\ndef over(a: int): ...\n@overload\n\
+                    def over(a: str): ...\ndef over(a):\n    pass\n\n\
+                    class Tr:\n    @abstractmethod\n    def go(self):\n        pass\n\n\
+                    class P(Tr):\n    @cached\n    def go(self):\n        pass\n\n\
+                    def main(t):\n    over(1)\n    t.go()\n    typed()\n";
+        let files = [
+            ("a.py", text),
+            ("t.pyi", "def typed() -> None: ...\n"),
+            ("t.py", "def typed():\n    pass\n"),
+        ];
+        assert_eq!(
+            leads(&files, "main"),
+            ["over -> a.py:6", "t.go -> a.py:16", "typed -> t.py:1"]
         );
     }
 
