@@ -132,10 +132,35 @@ pub fn choose(name: &str, found: Vec<Declared>) -> Result<Option<Declared>> {
                 .map(|(path, d)| format!("  {path}:{}  {}", d.start_line, d.symbol.label()))
                 .collect();
             bail!(
-                "'{name}' is declared {n} times; say which with a qualifier such as Type::{name} or with the file as a path, as `ripsem callees {name} src/a.rs`:\n{}",
+                "'{name}' is declared {n} times; {}:\n{}",
+                how_to_pick(name, &pool),
                 places.join("\n")
             )
         }
+    }
+}
+
+/// What tells the declarations of `pool` apart, with one of them as the
+/// example: a longer name, the file, or nothing that can be asked for.
+fn how_to_pick(name: &str, pool: &[Declared]) -> String {
+    let once = |of: &dyn Fn(&Declared) -> String| -> Option<String> {
+        let all: Vec<String> = pool.iter().map(of).collect();
+        all.iter()
+            .filter(|one| one.as_str() != name)
+            .find(|one| all.iter().filter(|other| other == one).count() == 1)
+            .cloned()
+    };
+    let qualified = once(&|(_, d)| d.symbol.name.clone())
+        .map(|full| format!("say which with its qualifier, as {full}"));
+    let file = once(&|(path, _)| path.clone())
+        .map(|path| format!("give the file it is in as the path, as {path}"));
+    let ways: Vec<String> = qualified.into_iter().chain(file).collect();
+    match (ways.is_empty(), pool.iter().any(|(_, d)| d.is_container())) {
+        (false, _) => ways.join(", or "),
+        (true, true) => format!(
+            "neither a qualifier nor a path tells them apart, so ask for a function in one, as {name}::new"
+        ),
+        (true, false) => "neither a qualifier nor a path tells them apart".to_string(),
     }
 }
 
@@ -961,6 +986,53 @@ mod tests {
         assert!(err.contains("declared 2 times"), "{err}");
         assert!(err.contains("a.rs:1  fn A::load"), "{err}");
         assert!(err.contains("b.rs:4  fn B::load"), "{err}");
+    }
+
+    #[test]
+    fn a_refusal_advises_only_what_tells_the_declarations_apart() {
+        let refused = |name: &str, list: &[(&'static str, Declaration)]| -> String {
+            let err = choose(name, known(list)).unwrap_err().to_string();
+            err.lines().next().unwrap().to_string()
+        };
+        assert_eq!(
+            refused(
+                "load",
+                &[
+                    ("a.rs", declaration("fn", "A::load", 1, 3)),
+                    ("b.rs", declaration("fn", "B::load", 4, 6)),
+                ]
+            ),
+            "'load' is declared 2 times; say which with its qualifier, as A::load, or give the file it is in as the path, as a.rs:"
+        );
+        assert_eq!(
+            refused(
+                "load",
+                &[
+                    ("a.rs", declaration("fn", "load", 1, 3)),
+                    ("a.rs", declaration("fn", "B::load", 4, 6)),
+                ]
+            ),
+            "'load' is declared 2 times; say which with its qualifier, as B::load:"
+        );
+        assert_eq!(
+            refused(
+                "A::load",
+                &[
+                    ("a.java", declaration("fn", "A::load", 1, 3)),
+                    ("a.java", declaration("fn", "A::load", 4, 6)),
+                ]
+            ),
+            "'A::load' is declared 2 times; neither a qualifier nor a path tells them apart:"
+        );
+        let blocks = [
+            ("a.rs", declaration("impl", "A", 1, 3)),
+            ("a.rs", declaration("impl", "A", 4, 6)),
+        ];
+        let err = refused("A", &blocks);
+        assert!(
+            err.ends_with("ask for a function in one, as A::new:"),
+            "{err}"
+        );
     }
 
     #[test]

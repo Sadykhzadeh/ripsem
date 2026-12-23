@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The refusal of a name `callees` finds more than once names a qualifier or a file only when it settles which one is meant, with one of the places as the example, and says so when neither does; `find_callees` no longer answers with the command line `ripsem callees Run src/a.rs`.
 - `callees Session` with a Rust `struct Session` and its one `impl Session` lists the calls of the impl block, where it was refused as declared 2 times with the advice to name the file, which holds both; a type with several impl blocks is still refused.
 - `callees` tells two declarations on one line apart: with `fn a() { x(); } fn b() { y(); }` the calls of `a` no longer list `y`, and `--depth` opens a function on the line of one it has already opened.
 - `callees` looks a call written with a bare name up in the scopes around it: a function nested in the one it is in, then its module, then the functions at the top of a file, so `load()` in Rust, Python, Go, JavaScript, PHP or Bash no longer leads to a method `Store::load` when there is a function `load`, nor does `s.load()` in Rust lead to the function, and in Java, C#, Kotlin, Scala, C++ and Ruby it is the method of the class it sits in when that has one.
