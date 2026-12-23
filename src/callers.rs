@@ -2,7 +2,9 @@
 //! rule of `ripsem callers` and the MCP `find_callers` tool, and the parallel
 //! read of the files behind them.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -114,16 +116,19 @@ pub struct Found {
     pub text: String,
 }
 
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// Whether `name` stands in `text` as a whole word, not inside a longer
 /// identifier. A call site is read from an identifier of the tree, so a file
 /// where the name only ever sits inside other words has no call of it.
 fn has_word(text: &str, name: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut from = 0;
     while let Some(at) = text[from..].find(name).map(|at| at + from) {
         let end = at + name.len();
-        let before = text[..at].chars().next_back().is_some_and(word);
-        let after = text[end..].chars().next().is_some_and(word);
+        let before = text[..at].chars().next_back().is_some_and(in_word);
+        let after = text[end..].chars().next().is_some_and(in_word);
         if !before && !after {
             return true;
         }
@@ -188,56 +193,160 @@ pub const UP_CAP: usize = 10_000;
 pub const UP_CAP_NOTE: &str =
     "the call tree stops at 10000 calls; ask with fewer levels or a qualified name to see the rest";
 
-/// The calls of every query in `files` in one pass, each query's own in the
-/// order of the files and the source. A file is parsed once however many of
-/// the queries it holds, and not at all when it holds none of them as a word.
-fn find_each(root: &Path, files: &[&str], queries: &[Query]) -> Vec<Vec<Found>> {
-    let all: Vec<(usize, Found)> = files
-        .par_iter()
-        .flat_map_iter(|rel| in_file_each(root, rel, queries))
-        .collect();
-    let mut by_query = vec![Vec::new(); queries.len()];
-    for (at, found) in all {
-        by_query[at].push(found);
-    }
-    by_query
+/// The most call sites a climb keeps from one level to the next. The files past
+/// it are parsed again at each level that needs them, so a large repository
+/// costs time and not memory.
+const HELD_SITES: usize = 500_000;
+
+/// What one file answers a level with: the calls, each with the place of the
+/// name it calls, and what was parsed when the file was parsed for it.
+type Read = (Vec<(usize, Found)>, Option<Vec<CallSite>>);
+
+/// The names one level of a climb asks for, so a file is read for all of them
+/// at once.
+struct Level<'q> {
+    queries: &'q [Query],
+    /// The queries of each callee.
+    by_callee: HashMap<&'q str, Vec<usize>>,
+    /// The callees that are more than one word, as `valid?` and `apt-get` are.
+    phrases: Vec<&'q str>,
 }
 
-fn in_file_each(root: &Path, rel: &str, queries: &[Query]) -> Vec<(usize, Found)> {
-    let Ok(bytes) = std::fs::read(root.join(rel)) else {
-        return Vec::new();
-    };
-    let text = walk::decode_text(&bytes);
-    let Some(spec) = crate::lang::detect_text(Path::new(rel), &text) else {
-        return Vec::new();
-    };
-    let present: Vec<usize> = (0..queries.len())
-        .filter(|&at| has_word(&text, without_raw_prefix(&queries[at].callee)))
-        .collect();
-    if present.is_empty() {
-        return Vec::new();
+impl<'q> Level<'q> {
+    fn new(queries: &'q [Query]) -> Self {
+        let mut by_callee: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (at, query) in queries.iter().enumerate() {
+            by_callee
+                .entry(without_raw_prefix(&query.callee))
+                .or_default()
+                .push(at);
+        }
+        let phrases = by_callee
+            .keys()
+            .copied()
+            .filter(|name| !name.chars().all(in_word))
+            .collect();
+        Level {
+            queries,
+            by_callee,
+            phrases,
+        }
     }
-    let lines: Vec<&str> = text.lines().collect();
-    let sites = calls::call_sites(&text, &spec);
-    let mut found = Vec::new();
-    for at in present {
-        for site in sites.iter().filter(|site| queries[at].matches(site)) {
-            let line = lines.get(site.line - 1).map_or("", |l| l.trim());
-            found.push((
-                at,
-                Found {
+
+    /// Whether `text` holds one of the callees as a word, as [`has_word`] tells
+    /// for one name: in one pass however many there are.
+    fn is_in(&self, text: &str) -> bool {
+        self.phrases.iter().any(|name| has_word(text, name))
+            || text
+                .split(|c| !in_word(c))
+                .any(|word| self.by_callee.contains_key(word))
+    }
+
+    /// The sites a query names, each with the place of its query.
+    fn answers<'s>(&self, sites: &'s [CallSite]) -> Vec<(usize, &'s CallSite)> {
+        let mut found = Vec::new();
+        for site in sites {
+            let asking = self.by_callee.get(without_raw_prefix(&site.callee));
+            for &at in asking.into_iter().flatten() {
+                if self.queries[at].matches(site) {
+                    found.push((at, site));
+                }
+            }
+        }
+        found
+    }
+
+    /// The calls of the queries in the file `rel`, and its call sites when it
+    /// was parsed here: `held` are those of an earlier level, and a file that
+    /// holds none of the names is not parsed.
+    fn read(&self, root: &Path, rel: &str, held: Option<&[CallSite]>) -> Read {
+        if held.is_some_and(|sites| self.answers(sites).is_empty()) {
+            return (Vec::new(), None);
+        }
+        let Ok(bytes) = std::fs::read(root.join(rel)) else {
+            return (Vec::new(), None);
+        };
+        let text = walk::decode_text(&bytes);
+        let parsed = match held {
+            Some(_) => None,
+            None => match crate::lang::detect_text(Path::new(rel), &text) {
+                Some(spec) if self.is_in(&text) => Some(calls::call_sites(&text, &spec)),
+                _ => return (Vec::new(), None),
+            },
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let sites = held.or(parsed.as_deref()).unwrap_or_default();
+        let found = self
+            .answers(sites)
+            .into_iter()
+            .map(|(at, site)| {
+                let line = lines.get(site.line - 1).map_or("", |l| l.trim());
+                let found = Found {
                     path: rel.to_string(),
                     text: line.to_string(),
                     site: site.clone(),
-                },
-            ));
+                };
+                (at, found)
+            })
+            .collect();
+        (found, parsed)
+    }
+}
+
+/// The files of a climb, with the call sites of those it has parsed.
+struct Climb<'a> {
+    root: &'a Path,
+    files: &'a [&'a str],
+    held: Vec<Option<Vec<CallSite>>>,
+    /// The most sites to hold, and how many were offered to be held so far.
+    room: usize,
+    offered: AtomicUsize,
+}
+
+impl<'a> Climb<'a> {
+    fn new(root: &'a Path, files: &'a [&'a str], room: usize) -> Self {
+        Climb {
+            root,
+            files,
+            held: vec![None; files.len()],
+            room,
+            offered: AtomicUsize::new(0),
         }
     }
-    found
+
+    /// The calls of every query, each query's own in the order of the files and
+    /// the source.
+    fn find(&mut self, queries: &[Query]) -> Vec<Vec<Found>> {
+        let level = Level::new(queries);
+        let (room, offered) = (self.room, &self.offered);
+        let read: Vec<Read> = self
+            .files
+            .par_iter()
+            .zip(&self.held)
+            .map(|(rel, held)| {
+                let (found, parsed) = level.read(self.root, rel, held.as_deref());
+                let kept = parsed.filter(|sites| {
+                    offered.fetch_add(sites.len(), Ordering::Relaxed) + sites.len() <= room
+                });
+                (found, kept)
+            })
+            .collect();
+        let mut by_query = vec![Vec::new(); queries.len()];
+        for (held, (found, parsed)) in self.held.iter_mut().zip(read) {
+            for (at, found) in found {
+                by_query[at].push(found);
+            }
+            if parsed.is_some() {
+                *held = parsed;
+            }
+        }
+        by_query
+    }
 }
 
 /// The calls of `query`, then of each function those calls sit in, down to
-/// `depth` levels, one pass over the files for each level. Above the first
+/// `depth` levels, one pass over the files for each level, each file parsed
+/// once. Above the first
 /// level a function is asked for by its bare name, as its receiver's type is
 /// not known, and each name is asked once, so a cycle ends where it returns.
 /// The list stops at [`UP_CAP`] calls, and the flag says it was cut there.
@@ -246,9 +355,10 @@ pub fn find_up(root: &Path, files: &[&str], query: &Query, depth: usize) -> (Vec
     seen.insert(query.callee.clone());
     let mut asked: Vec<(Query, Option<String>)> = vec![(query.clone(), None)];
     let mut out: Vec<Up> = Vec::new();
+    let mut climb = Climb::new(root, files, HELD_SITES);
     for level in 1..=depth {
         let queries: Vec<Query> = asked.iter().map(|(q, _)| q.clone()).collect();
-        let found = find_each(root, files, &queries);
+        let found = climb.find(&queries);
         let mut next: Vec<(Query, Option<String>)> = Vec::new();
         for ((_, from), calls) in asked.iter().zip(found) {
             for call in calls {
@@ -473,6 +583,62 @@ mod tests {
         assert!(!has_word("aaa", "aa"));
         assert!(!has_word("naïve", "ve"));
         assert!(has_word("é new", "new"));
+    }
+
+    #[test]
+    fn a_text_holds_one_of_many_names_when_it_holds_one_of_them_as_a_word() {
+        let queries: Vec<Query> = ["new", "valid?", "apt-get", "r#type"]
+            .iter()
+            .map(|raw| Query::parse(raw).unwrap())
+            .collect();
+        let level = Level::new(&queries);
+        for (text, held) in [
+            ("a.new(1)", true),
+            ("renew(); new_x()", false),
+            ("x.valid?", true),
+            ("x.valid", false),
+            ("apt-get install", true),
+            ("apt install; get", false),
+            ("r#type()", true),
+            ("", false),
+        ] {
+            assert_eq!(level.is_in(text), held, "{text}");
+        }
+    }
+
+    /// A climb that keeps the call sites of every file, of some and of none
+    /// finds the same calls.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_climb_finds_the_same_calls_whatever_it_keeps_of_the_files() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn a() {\n    go();\n}\nfn b() {\n    a();\n}\n");
+        dir.write("b.rs", "fn c() {\n    b();\n    go();\n}\n");
+        dir.write("c.rs", "fn d() {\n    c();\n    S::c();\n}\n");
+        let files = ["a.rs", "b.rs", "c.rs"];
+        let levels = [vec!["go"], vec!["a", "c"], vec!["b", "S::c"]];
+        let climb = |room: usize| -> Vec<Vec<(String, usize)>> {
+            let mut climb = Climb::new(dir.path(), &files, room);
+            let mut all = Vec::new();
+            for names in &levels {
+                let queries: Vec<Query> = names.iter().map(|n| Query::parse(n).unwrap()).collect();
+                for found in climb.find(&queries) {
+                    all.push(found.into_iter().map(|f| (f.path, f.site.line)).collect());
+                }
+            }
+            all
+        };
+        let at = |path: &str, line: usize| (path.to_string(), line);
+        let expected = [
+            vec![at("a.rs", 2), at("b.rs", 3)],
+            vec![at("a.rs", 5)],
+            vec![at("c.rs", 2), at("c.rs", 3)],
+            vec![at("b.rs", 2)],
+            vec![at("c.rs", 3)],
+        ];
+        for room in [0, 2, 100] {
+            assert_eq!(climb(room), expected, "{room}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callers --depth` parses a file once and looks for all the names of a level in one pass over its text, where every level parsed the files again and searched each for one name after the other: in a repository of 2,672 files `--depth 2` of a common Go method takes 3.4 s where it took 6.2 s and `--depth 4` 4.2 s where it took 15.4 s, with the same calls.
 - `callers type`, `callers match` and `callers go` find the Rust calls `r#type()`, `r#match()` and `r#go()`, and `callers 'r#type'` is taken as a name, where such calls were left out and the name was refused as not a function name; `callees` leads `r#go()` to `fn go`.
 - `callers` and `callees` take a name written with its empty parentheses, `ripsem callers 'verify_password()'`, where they refused it as not a function name; the parentheses of a C++ `operator()` are still its name.
 - `callees --depth` parses a file once however many of its declarations the tree opens, where each one it opened read and parsed the whole file again: the tree of 8 levels under one function of a Rust parser takes 0.4 s where it took 5.4 s, with the same calls.
