@@ -59,12 +59,14 @@ const LANGS: &[Lang] = &[
     Lang {
         name: "cpp",
         aliases: &["c++"],
-        exts: &["cc", "cpp", "cxx", "hpp", "hh", "hxx", "ipp", "tpp"],
+        exts: &[
+            "cc", "cpp", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "tpp", "inl",
+        ],
     },
     Lang {
         name: "ruby",
         aliases: &["rb"],
-        exts: &["rb", "rake", "gemspec", "ru", "rbw"],
+        exts: &["rb", "rake", "gemspec", "podspec", "ru", "rbw"],
     },
     Lang {
         name: "csharp",
@@ -79,7 +81,7 @@ const LANGS: &[Lang] = &[
     Lang {
         name: "scala",
         aliases: &[],
-        exts: &["scala", "sc"],
+        exts: &["scala", "sc", "sbt"],
     },
     Lang {
         name: "kotlin",
@@ -89,7 +91,7 @@ const LANGS: &[Lang] = &[
     Lang {
         name: "bash",
         aliases: &["sh", "shell"],
-        exts: &["sh", "bash", "zsh"],
+        exts: &["sh", "bash", "zsh", "ksh"],
     },
     Lang {
         name: "json",
@@ -176,13 +178,19 @@ pub fn admits(path: &Path, exts: &[String], loose: bool) -> bool {
     })
 }
 
-/// Files that name their language by their whole name, as Ruby's build files do.
+/// Files that name their language by their whole name, as Ruby's build files and
+/// an Arch Linux package recipe do.
 const NAMED_FILES: &[(&str, &str)] = &[
     ("rakefile", "ruby"),
     ("gemfile", "ruby"),
     ("guardfile", "ruby"),
     ("vagrantfile", "ruby"),
     ("podfile", "ruby"),
+    ("dangerfile", "ruby"),
+    ("brewfile", "ruby"),
+    ("fastfile", "ruby"),
+    ("capfile", "ruby"),
+    ("pkgbuild", "bash"),
 ];
 
 #[cfg(feature = "treesitter")]
@@ -467,7 +475,7 @@ mod tests {
         assert_eq!(extensions("tsx"), ["tsx"]);
         assert_eq!(extensions("c++"), extensions("cpp"));
         assert_eq!(extensions("c#"), ["cs", "csx"]);
-        assert_eq!(extensions("shell"), ["sh", "bash", "zsh"]);
+        assert_eq!(extensions("shell"), ["sh", "bash", "zsh", "ksh"]);
         assert_eq!(extensions("kt"), ["kt", "kts"]);
         assert_eq!(extensions("md"), ["md", "markdown", "mdx"]);
         assert_eq!(extensions("markdown"), extensions("md"));
@@ -530,6 +538,14 @@ mod tests {
             ("config.ru", "ruby"),
             ("view.phtml", "php"),
             ("script.csx", "csharp"),
+            ("Brewfile", "ruby"),
+            ("ios/fastlane/Fastfile", "ruby"),
+            ("Kit.podspec", "ruby"),
+            ("pkg/PKGBUILD", "bash"),
+            ("tool.ksh", "bash"),
+            ("build.sbt", "scala"),
+            ("main.c++", "cpp"),
+            ("vec.inl", "cpp"),
         ] {
             assert_eq!(
                 detect(Path::new(file)).map(|s| s.name),
