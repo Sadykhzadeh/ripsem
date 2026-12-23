@@ -1596,7 +1596,19 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     // dereference in them.
     while node.kind() == "parenthesized_expression" {
         let mut cursor = node.walk();
-        let inner = node.named_children(&mut cursor).next()?;
+        let mut inner = node.named_children(&mut cursor).next()?;
+        // `(0, util.load)(1)`, as a bundler writes a call of an import, calls the last of the list,
+        // and `(load as any)(1)` and `(<any>load)(1)` in TypeScript what they cast.
+        loop {
+            inner = match inner.kind() {
+                "sequence_expression" | "type_assertion" => {
+                    let mut cursor = inner.walk();
+                    inner.named_children(&mut cursor).last()?
+                }
+                "as_expression" | "satisfies_expression" => inner.named_child(0)?,
+                _ => break,
+            };
+        }
         let deref = matches!(inner.kind(), "unary_expression" | "pointer_expression")
             && text[inner.start_byte()..].starts_with('*');
         let target = match deref {
@@ -4438,6 +4450,17 @@ mod tests {
                 "fn f() { (o as Store).load(1); (o as &db::Store).load(2); }\n"
             ),
             ["Store::load", "db::Store::load"]
+        );
+    }
+
+    #[test]
+    fn a_javascript_call_through_a_comma_or_a_cast_is_a_call_of_the_name() {
+        let js = "(0, util.load)(1);\n(1, a, b)(2);\n";
+        assert_eq!(sites("a.js", js), ["util::load 1:10 in -", "b 2:8 in -"]);
+        let ts = "(p as any)(1);\n(<any>q)(2);\n(r.s satisfies T as any)(3);\n";
+        assert_eq!(
+            sites("a.ts", ts),
+            ["p 1:2 in -", "q 2:7 in -", "r::s 3:4 in -"]
         );
     }
 }
