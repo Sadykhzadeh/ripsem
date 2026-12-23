@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C++ call on `this`, `this->f()` or `(*this).f()`, is a call of the class it sits in, both in the body of the class and in a method defined outside it, so `callers Widget::f` finds `this->f()` in `void Widget::draw() {..}`; a constructor defined outside its class that delegates, `Stack::Stack() : Stack(16)`, is a call of the constructor as one inside the class is.
 - `this.load()` in a method of a Java or Kotlin `enum` or a Scala 3 `enum`, and in the body of one of its constants, is a call of the enum, as in a class, and `this(1)` in a constructor of a Java or Kotlin enum is one of its constructor.
 - A PHP call on `$this` is a call of the class, trait or enum it sits in, as one on `self` and `static` is: `callers A::g` finds `$this->g()` inside `A`, where it said that nothing calls `A::g`, and `callees` leads it to the `g` of `A` where it said `2 declarations`.
 - `this.go()` in a class with no name, Java's `new Runnable() { .. }`, Kotlin's `object : B { .. }`, Scala's `new B(1) { .. }`, `return class { .. }` in JavaScript and `self::go()` in PHP's `new class { .. }`, and in a method of an object literal, is no longer a call of the class around it: `callers A::go` listed calls of a method `A` does not have.

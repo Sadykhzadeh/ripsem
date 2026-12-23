@@ -36,7 +36,7 @@ pub struct CallSite {
 /// method name the innermost enclosing type, which `owner` holds; a function
 /// nested in a method keeps the type of the method, and one at module level has
 /// none, so the keyword stays. A call on `self` in Python and on `this` in
-/// JavaScript, TypeScript, Java, C#, Kotlin, Scala and PHP is a call of the type too.
+/// JavaScript, TypeScript, Java, C#, Kotlin, Scala, PHP and C++ is a call of the type too.
 /// `self::` is left alone in Rust, which names the
 /// current module there.
 fn qualify_by_enclosing_type(
@@ -49,7 +49,7 @@ fn qualify_by_enclosing_type(
         ("php", [word]) => word == "self" || word == "static" || word == "this",
         ("python", [word]) => word == "cls" || word == "self",
         ("javascript" | "typescript" | "tsx", [word]) => word == "this",
-        ("java" | "csharp" | "kotlin" | "scala", [word]) => word == "this",
+        ("java" | "csharp" | "kotlin" | "scala" | "cpp", [word]) => word == "this",
         _ => false,
     };
     match owner {
@@ -200,6 +200,15 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 declared.clone()
             }
             _ if is_unnamed_type(&node, parent.as_ref(), text) => None,
+            // `void Widget::draw() {..}` is a method of `Widget`, defined outside the class.
+            Some(symbol) if spec.name == "cpp" && is_defined_outside_its_class(&node, text) => {
+                symbol.name.rsplit_once("::").map(|(class, _)| {
+                    Rc::new(Symbol {
+                        kind: "class".into(),
+                        name: class.to_string(),
+                    })
+                })
+            }
             _ => owner,
         };
         let inner = declared.or(scope);
@@ -224,6 +233,13 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     }
     sites.sort_by_key(|site| (site.line, site.column));
     sites
+}
+
+/// Whether a C++ function is defined with its class in front of its name, `void Widget::draw() {..}`.
+fn is_defined_outside_its_class(node: &Node, text: &str) -> bool {
+    node.kind() == "function_definition"
+        && symbol::raw_declaration(node, text)
+            .is_some_and(|(_, (start, end))| text[start..end].contains("::"))
 }
 
 /// Whether a node declares an enum. A constant of the enum is no type of its own: `this` in the body
@@ -1117,6 +1133,14 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
         let (name, mut segments) = qualified_name(&node, text)?;
         segments.push(name_text(&name, text));
         return Some(segments);
+    }
+    // C++'s `(*this).f()` is `this->f()`.
+    if node.kind() == "pointer_expression"
+        && let Some(this) = node
+            .child_by_field_name("argument")
+            .filter(|a| a.kind() == "this" && text[node.start_byte()..].starts_with('*'))
+    {
+        return Some(vec![name_text(&this, text)]);
     }
     // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
     let built = match node.kind() {
@@ -3400,5 +3424,34 @@ mod tests {
             sites("Color.scala", scala),
             ["Color::ap 3:18 in fn Color::z"]
         );
+    }
+
+    #[test]
+    fn a_cpp_call_on_this_is_a_call_of_the_class_inside_and_outside_its_body() {
+        let src = "struct M { void z() { this->f(); (*this).g(); this->a->h(); } };\n\
+                   void Widget::onX() { this->f(); each([this] { this->template q<int>(); }); }\n\
+                   namespace ui { template <class T> void Box<T>::onY() { this->f(); } }\n\
+                   Widget::operator int() { return this->f(); }\n\
+                   void free() { f(); }\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "M::f 1:29 in fn M::z",
+                "M::g 1:42 in fn M::z",
+                "this::a::h 1:56 in fn M::z",
+                "Widget::f 2:28 in fn Widget::onX",
+                "each 2:33 in fn Widget::onX",
+                "Widget::q 2:62 in fn Widget::onX",
+                "ui::Box::f 3:62 in fn ui::Box::onY",
+                "Widget::f 4:39 in fn Widget::operator int",
+                "f 5:15 in fn free",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cpp_constructor_defined_outside_its_class_delegates_to_the_class() {
+        let src = "Stack::Stack() : Stack(16), items_(1) {}\n";
+        assert_eq!(sites("a.cpp", src), ["Stack 1:18 in fn Stack::Stack"]);
     }
 }
