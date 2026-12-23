@@ -838,7 +838,8 @@ fn anonymous_given_name(source: &str) -> Option<String> {
 
 /// A C++ qualifier with template arguments, as in `Box<T>::put` where a member
 /// is defined outside its class, names the class as its declaration does:
-/// `Box`. The last part is kept whole, so `operator<` stays as it is.
+/// `Box`. So does the last part of a specialization, `Box::put<int>`, and an operator keeps its
+/// name, `operator<`.
 #[cfg(feature = "treesitter")]
 fn without_template_arguments(name: &str) -> std::borrow::Cow<'_, str> {
     if !name.contains('<') {
@@ -863,6 +864,10 @@ fn without_template_arguments(name: &str) -> std::borrow::Cow<'_, str> {
     let Some(end) = last_scope else {
         return std::borrow::Cow::Borrowed(name);
     };
+    let last = match name[end..].split_once('<') {
+        Some((member, _)) if name.ends_with('>') && !member.contains("operator") => member,
+        _ => &name[end..],
+    };
     let mut prefix = String::with_capacity(end);
     let mut depth = 0usize;
     for c in name[..end].chars() {
@@ -873,7 +878,7 @@ fn without_template_arguments(name: &str) -> std::borrow::Cow<'_, str> {
             _ => {}
         }
     }
-    prefix.push_str(&name[end..]);
+    prefix.push_str(last);
     std::borrow::Cow::Owned(prefix)
 }
 
