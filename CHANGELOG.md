@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A bare word in an attribute is no call: `callers any` listed every `#[cfg(any(unix, windows))]` of a Rust project beside `iter.any(..)`, and `callers format` a C `__attribute__((format(printf, 1, 2)))`. In the 13,387 Rust files of a crate registry about 62,500 sites were such words. What an attribute holds as code, `#[case(Day::from(1))]` or `#[arg(value_parser = port(1))]`, is still a call.
 - A construct the grammar cannot read no longer hides the calls of the rest of the file from `callers` and `callees`: when it leaves an error at the top level, the declarations it touches are read one by one, as `outline` reads them. A Go template file of circl gives 88 calls where it gave 12.
 - A Bash command or script started through more than one other, `sudo timeout 5 go`, `nohup env A=1 go` or `sudo bash run.sh`, is found, where only the first command after `sudo` was.
 - `callers` and `callees` find a Bash command run through `timeout 5 go`, `doas go`, `setsid go`, `stdbuf -oL go`, `coproc go`, `coproc { go; }` and `find . -exec go {} \;`, as they do one after `sudo` or `env`. The word after a separate option, `timeout -s KILL 5 go`, is still not read as a command.

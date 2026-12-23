@@ -253,6 +253,13 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
             }
             continue;
         }
+        if is_attribute_text(&node, parent.as_ref(), text) {
+            for (code, group) in attribute_code(&node, text) {
+                let place = (scope.clone(), owner.clone(), receiver.clone());
+                pending.push((code, Some(group), place.0, place.1, place.2));
+            }
+            continue;
+        }
         // The grammar leaves the substitutions of a heredoc body out when a line starts with a
         // blank, so the body is read for them here, and only when its delimiter is unquoted.
         if spec.name == "bash" && node.kind() == "heredoc_body" {
@@ -421,6 +428,63 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
         }
     }
     sites
+}
+
+/// Whether a node is what an attribute says of the code below it, Rust's `#[cfg(any(unix))]`, also
+/// inside a macro, or C's `__attribute__((aligned(16)))`.
+fn is_attribute_text(node: &Node, parent: Option<&Node>, text: &str) -> bool {
+    match node.kind() {
+        "attribute_specifier" => true,
+        "token_tree" => {
+            parent.is_some_and(|p| p.kind() == "attribute")
+                || (text.as_bytes().get(node.start_byte()) == Some(&b'[')
+                    && text[..node.start_byte()].ends_with(['#', '!'])
+                    && text[..node.start_byte()]
+                        .trim_end_matches('!')
+                        .ends_with('#'))
+        }
+        _ => false,
+    }
+}
+
+/// The names an attribute calls and what it calls them with, each with the group it is in. A word of
+/// its own, as `any` in `#[cfg(any(unix))]`, calls nothing, but `#[case(Date::from(1))]` and
+/// `#[arg(value_parser = port(1))]` hold code: a name with a path, a receiver, a `!` or a capital, or
+/// one after `=`.
+fn attribute_code<'t>(attribute: &Node<'t>, text: &str) -> Vec<(Node<'t>, Node<'t>)> {
+    let mut code = Vec::new();
+    let mut words = vec![*attribute];
+    while let Some(group) = words.pop() {
+        if group.kind() != "token_tree" {
+            continue;
+        }
+        // In a macro the brackets are read too: up to a `=` they hold the attribute's own name.
+        let mut own_name =
+            group.id() == attribute.id() && text[group.byte_range()].starts_with('[');
+        let (mut before, mut in_code) = ("", false);
+        let mut cursor = group.walk();
+        for node in group.children(&mut cursor) {
+            match node.kind() {
+                "token_tree" if in_code => code.push((node, group)),
+                "token_tree" => words.push(node),
+                "identifier" => {
+                    in_code = !own_name
+                        && (matches!(before, "." | "::" | "=")
+                            || text[node.byte_range()].starts_with(char::is_uppercase)
+                            || node.next_sibling().is_some_and(|n| n.kind() == "!"));
+                    if in_code {
+                        code.push((node, group));
+                    }
+                }
+                "=" => own_name = false,
+                // `name!(..)` and `name::<T>(..)`
+                "!" | "::" | "<" | ">" | "primitive_type" => {}
+                _ => in_code = false,
+            }
+            before = node.kind();
+        }
+    }
+    code
 }
 
 /// Whether a C++ function is defined with its class in front of its name, `void Widget::draw() {..}`.
@@ -4145,5 +4209,43 @@ mod tests {
             found.iter().any(|s| s == "B::h 7:25 in fn B::g"),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn what_an_attribute_is_given_is_no_call() {
+        let rust = "#![allow(all(x))]\n#[cfg(all(unix, not(test)))]\n#[doc = include_str!(\"a.md\")]\nfn f() {\n    #[cfg(any(unix))]\n    go(1);\n    items! {\n        #[cfg(any(unix))]\n        #![doc(hidden(1))]\n        const A: u8 = go(2);\n        vec![go(3)]\n    }\n}\n";
+        assert_eq!(
+            sites("a.rs", rust),
+            [
+                "include_str 3:9 in -",
+                "go 6:5 in fn f",
+                "items 7:5 in fn f",
+                "go 10:23 in fn f",
+                "vec 11:9 in fn f",
+                "go 11:14 in fn f",
+            ]
+        );
+        let code = "#[case(date!(1), Day::from(two(2)), Some(3), \"4\".parse::<u8>(four(4)).unwrap(), any(5))]\nfn f() {}\nstruct A {\n    #[arg(value_parser = port(6), long(x))]\n    a: u8,\n}\nitems! {\n    #[doc = concat!(\"a\")]\n    #[rstest::case(day::from(7))]\n    struct B;\n}\n";
+        let found = sites("a.rs", code);
+        let calls: Vec<&str> = found.iter().map(|s| &s[..s.find(' ').unwrap()]).collect();
+        assert_eq!(
+            calls,
+            [
+                "date",
+                "Day::from",
+                "two",
+                "Some",
+                "parse",
+                "four",
+                "unwrap",
+                "port",
+                "items",
+                "concat",
+                "day::from",
+            ]
+        );
+        let c = "int f(const char *s, ...) __attribute__((format(printf, 1, 2)));\nstruct S { int x; } __attribute__((aligned(16)));\nint g(void) { return f(\"a\"); }\n";
+        assert_eq!(sites("a.c", c), ["f 3:22 in fn g"]);
+        assert_eq!(sites("a.cpp", c), ["f 3:22 in fn g"]);
     }
 }
