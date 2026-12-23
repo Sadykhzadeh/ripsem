@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A PHP call on `$this` is a call of the class, trait or enum it sits in, as one on `self` and `static` is: `callers A::g` finds `$this->g()` inside `A`, where it said that nothing calls `A::g`, and `callees` leads it to the `g` of `A` where it said `2 declarations`.
 - `this.go()` in a class with no name, Java's `new Runnable() { .. }`, Kotlin's `object : B { .. }`, Scala's `new B(1) { .. }`, `return class { .. }` in JavaScript and `self::go()` in PHP's `new class { .. }`, and in a method of an object literal, is no longer a call of the class around it: `callers A::go` listed calls of a method `A` does not have.
 - `ripsem model set potion-code-16M-v2` picks a static code model (MIT licence, 32 MB): a text is embedded as the mean of one learned vector per token, so a chunk costs a tokenisation and a few hundred additions and the ONNX runtime is not used. The files are fetched at a pinned revision and checked against a pinned size and SHA-256 before they are read, and a file that does not match is removed. The default model is unchanged.
 - A C or C++ `#define` with a blank after its name and no body, `#define E ` then `#define F()`, no longer lists the calls of the next line as made in the macro `E`.

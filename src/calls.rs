@@ -36,7 +36,7 @@ pub struct CallSite {
 /// method name the innermost enclosing type, which `owner` holds; a function
 /// nested in a method keeps the type of the method, and one at module level has
 /// none, so the keyword stays. A call on `self` in Python and on `this` in
-/// JavaScript, TypeScript, Java, C#, Kotlin and Scala is a call of the type too.
+/// JavaScript, TypeScript, Java, C#, Kotlin, Scala and PHP is a call of the type too.
 /// `self::` is left alone in Rust, which names the
 /// current module there.
 fn qualify_by_enclosing_type(
@@ -46,7 +46,7 @@ fn qualify_by_enclosing_type(
 ) -> Vec<String> {
     let names_own_type = match (lang, qualifier.as_slice()) {
         ("rust", [word]) => word == "Self",
-        ("php", [word]) => word == "self" || word == "static",
+        ("php", [word]) => word == "self" || word == "static" || word == "this",
         ("python", [word]) => word == "cls" || word == "self",
         ("javascript" | "typescript" | "tsx", [word]) => word == "this",
         ("java" | "csharp" | "kotlin" | "scala", [word]) => word == "this",
@@ -3337,6 +3337,28 @@ mod tests {
                 "A::go 3:45 in fn A::f",
                 "this::go 4:31 in fn A::f::m",
                 "C::go 7:30 in fn C::m",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_php_call_on_this_is_a_call_of_the_class_trait_or_enum_it_sits_in() {
+        let src = "<?php\nnamespace App;\nclass A { function f() { $this->g(); $this?->g(); $this->b->g(); $this::h(); } }\n\
+                   trait T { function f() { $this->g(); } }\n\
+                   enum E { function f() { $this->g(); } }\n\
+                   class B { function f() { return new class { function k() { $this->g(); } }; } }\n\
+                   $this->g();\n";
+        assert_eq!(
+            sites("a.php", src),
+            [
+                "App::A::g 3:33 in fn App::A::f",
+                "App::A::g 3:46 in fn App::A::f",
+                "this::b::g 3:61 in fn App::A::f",
+                "App::A::h 3:73 in fn App::A::f",
+                "App::T::g 4:33 in fn App::T::f",
+                "App::E::g 5:32 in fn App::E::f",
+                "this::g 6:67 in fn App::B::f::k",
+                "this::g 7:8 in mod App",
             ]
         );
     }
