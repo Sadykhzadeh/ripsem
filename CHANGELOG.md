@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Qt class with an export macro before its name, `class API_EXPORT Panel : public QObject { public slots: .. signals: .. };`, is declared as `class Panel` with its methods, where it was `fn QObject` with `fn QObject::onClick`: the section words `slots` and `signals` are read as blank when the file does not parse. The chunking revision moves from 146 to 147, so an index built before this change reads such files again.
 - A C++ conversion operator with no body in its class, `operator int();`, is declared as `fn S::operator int`, as one defined there already was. The chunking revision moves from 145 to 146, so an index built before this change reads such files again.
 - A C++ specialization of a member, `template <> void Box::put<int>(int v) {}`, is declared as `fn Box::put`, where it was `fn Box::put<int>` and `symbol Box::put` did not find it. The chunking revision moves from 144 to 145, so an index built before this change reads such files again.
 - A C++ `concept Num = ..` is declared as `concept Num`, where it was listed as a function. The chunking revision moves from 143 to 144, so an index built before this change reads such files again.

@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 146;
+const REVISION: u32 = 147;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (146, expected),
+            (147, expected),
             "{seen}"
         );
     }
@@ -1034,6 +1034,20 @@ mod cutting {
                 "class N::C",
                 "type N::C::Pick",
                 "fn N::C::F"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_qt_class_with_an_export_macro_and_slots_and_signals_is_declared() {
+        let cpp = "class API_EXPORT Panel : public QObject {\n    Q_OBJECT\npublic slots:\n    void onClick();\nsignals:\n    void changed();\nprivate:\n    int size;\n};\nvoid Panel::onClick() {}\n";
+        assert_eq!(
+            declared_labels("panel.cpp", cpp),
+            [
+                "class Panel",
+                "fn Panel::onClick",
+                "fn Panel::changed",
+                "fn Panel::onClick",
             ]
         );
     }

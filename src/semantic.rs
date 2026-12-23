@@ -86,6 +86,16 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         return Some(open_item_macros(text, tree, &mut parser));
     }
     if tree.root_node().has_error() && matches!(spec.name, "c" | "cpp") {
+        let sections = (spec.name == "cpp")
+            .then(|| blank_qt_sections(text))
+            .flatten();
+        if let Some(sections) = &sections
+            && let Some(again) = parser.parse(sections.as_bytes(), None)
+            && !again.root_node().has_error()
+        {
+            return Some(again);
+        }
+        let text = sections.as_deref().unwrap_or(text);
         let blanked = blank_conditionals(text);
         if blanked != text
             && let Some(again) = parser.parse(blanked.as_bytes(), None)
@@ -789,6 +799,36 @@ fn blank_bare_macros(text: &str) -> String {
         }
     }
     out
+}
+
+/// `text` with the section words Qt adds to a class replaced by spaces, `slots` in `public slots:`
+/// and the whole of `signals:`, which leave the class an error, or `None` when it has none.
+fn blank_qt_sections(text: &str) -> Option<String> {
+    let mut out = text.as_bytes().to_vec();
+    let mut changed = false;
+    for word in ["slots", "Q_SLOTS", "signals", "Q_SIGNALS"] {
+        for (at, _) in text.match_indices(word) {
+            let end = at + word.len();
+            let before = text[..at].trim_end();
+            let after = &text[end..];
+            if !after.starts_with(':') || after.starts_with("::") {
+                continue;
+            }
+            let opens = match word {
+                "slots" | "Q_SLOTS" => ["public", "protected", "private"]
+                    .iter()
+                    .any(|access| before.ends_with(access) && before.len() < at),
+                _ => before.ends_with(['{', ';', '}', ':', ')']),
+            };
+            if opens {
+                // The colon of `public slots:` stays, that of `signals:` goes with the word.
+                let colon = usize::from(!word.ends_with("slots") && !word.ends_with("SLOTS"));
+                out[at..end + colon].fill(b' ');
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| String::from_utf8(out).ok()).flatten()
 }
 
 /// Whether `word` reads as a macro: upper case with an underscore, such as `SPDLOG_API` or
