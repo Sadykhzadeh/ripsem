@@ -169,6 +169,9 @@ pub fn raw_declaration(
     {
         return Some(("fn", span));
     }
+    if node_kind == "function_definition" && is_macro_block(node, text) {
+        return None;
+    }
     if let Some((kind, names)) = several_names(node, node_kind, text) {
         return names.first().map(|&name| (kind, name));
     }
@@ -353,6 +356,22 @@ impl MacroDefinition {
 fn is_plain_name(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a C++ function definition is a block that a macro heads inside a function, as in
+/// `FOREACH(item, all) { .. }`: C++ has no function in a function, and this one no return type.
+#[cfg(feature = "treesitter")]
+fn is_macro_block(node: &tree_sitter::Node, text: &str) -> bool {
+    node.child_by_field_name("type").is_none()
+        && declared_name(node).is_some_and(|(start, end)| {
+            text[start..end].len() > 2
+                && text[start..end]
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        })
+        && node
+            .parent()
+            .is_some_and(|p| p.kind() == "compound_statement")
 }
 
 /// The names a node declares after the one [`raw_declaration`] gives, which are of the same kind:

@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 150;
+const REVISION: u32 = 151;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (150, expected),
+            (151, expected),
             "{seen}"
         );
     }
@@ -2402,6 +2402,16 @@ mod cutting {
                 "fn FPDF_Save",
             ]
         );
+    }
+
+    #[test]
+    fn a_block_headed_by_a_macro_in_a_cpp_function_is_no_function() {
+        let cpp = "void run() {\n    FOREACH(x, all) {\n        d();\n    }\n}\n";
+        assert_eq!(declared_labels("a.cpp", cpp), ["fn run"]);
+        let spec = crate::lang::detect(Path::new("a.cpp")).unwrap();
+        let calls = crate::calls::call_sites(cpp, &spec);
+        let within = calls.iter().find(|c| c.callee == "d").unwrap();
+        assert_eq!(within.enclosing.as_ref().unwrap().label(), "fn run");
     }
 
     #[test]
