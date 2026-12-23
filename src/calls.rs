@@ -724,6 +724,25 @@ fn call_of<'t>(
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("csharp", "invocation_expression") => callee(node.child_by_field_name("function")?, text),
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
+        // `Foo x = new(1);` builds the type it declares.
+        ("csharp", "variable_declaration") => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .any(|declared| {
+                    let mut cursor = declared.walk();
+                    declared.kind() == "variable_declarator"
+                        && declared
+                            .named_children(&mut cursor)
+                            .any(|c| c.kind() == "implicit_object_creation_expression")
+                })
+                .then(|| csharp_built_type(node, text))
+                .flatten()
+        }
+        ("csharp", "implicit_object_creation_expression")
+            if parent_kind == Some("property_declaration") =>
+        {
+            csharp_built_type(&parent?, text)
+        }
         ("cpp", "call_expression") => {
             let function = node.child_by_field_name("function")?;
             // `static_cast<int>(x)` converts, it calls nothing.
@@ -996,6 +1015,16 @@ fn cpp_bases(class: &Node, text: &str) -> Vec<String> {
         .filter_map(|base| callee(base, text))
         .map(|(name, _)| name_text(&name, text))
         .collect()
+}
+
+/// The type a C# variable or property is declared with, which a `new(1)` it holds builds.
+fn csharp_built_type<'t>(declaration: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let ty = declaration.child_by_field_name("type")?;
+    let ty = match ty.kind() {
+        "nullable_type" => ty.child_by_field_name("type")?,
+        _ => ty,
+    };
+    callee(ty, text)
 }
 
 /// The class a Scala `new Store(1)` builds.
@@ -3831,6 +3860,28 @@ mod tests {
         assert_eq!(
             sites("a.cs", csharp),
             ["Base 1:18 in class B", "ui::Base 2:22 in record R"]
+        );
+    }
+
+    #[test]
+    fn a_csharp_new_without_a_type_is_a_call_of_the_type_declared() {
+        let src = "class C {\n  Foo a = new(1), b = new(2);\n  static readonly Foo c = new() { A = 1 };\n  Foo D { get; } = new(3);\n  void M() {\n    ns.Foo? e = new(G());\n    List<int> h = new();\n    var i = new();\n    Foo[] j = { new(4) };\n    Foo k = null;\n    Foo l = Make();\n  }\n}\n";
+        let found = sites("C.cs", src);
+        let names: Vec<&str> = found
+            .iter()
+            .map(|s| &s[..s.find(" in ").unwrap()])
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Foo 2:3",
+                "Foo 3:19",
+                "Foo 4:3",
+                "ns::Foo 6:8",
+                "G 6:21",
+                "List 7:5",
+                "Make 11:13",
+            ]
         );
     }
 }
