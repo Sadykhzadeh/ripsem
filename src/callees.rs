@@ -92,11 +92,12 @@ pub struct Tree {
     pub capped: bool,
 }
 
-/// What a call can lead to: a function, a macro, or a type built by calling it.
+/// What a call can lead to: a function, a macro, a type built by calling it,
+/// or a variant of a Rust enum.
 fn is_callable(symbol: &Symbol) -> bool {
     matches!(
         symbol.kind.as_str(),
-        "fn" | "macro" | "class" | "struct" | "record"
+        "fn" | "macro" | "class" | "struct" | "record" | "enum"
     )
 }
 
@@ -597,6 +598,15 @@ impl<'a> Known<'a> {
             .copied()
             .filter(|c| c.family.is_none() || family.is_none() || c.family == family)
             .filter(|c| family != Some("rust") || bang == (c.declaration.symbol.kind == "macro"))
+            // `Shape::Sq(1)` builds a variant; a bare `Ok(1)` is not one of `Status`.
+            .filter(|c| {
+                let symbol = &c.declaration.symbol;
+                symbol.kind != "enum"
+                    || family == Some("rust")
+                        && qualifier
+                            .last()
+                            .is_some_and(|within| is_member_of(symbol, within))
+            })
             .filter(|c| seen.insert((c.path, c.declaration.start_line, c.declaration.end_line)))
             .collect();
         let pool = all.clone();
@@ -963,6 +973,26 @@ mod tests {
         );
         let c = "#define TWICE(x) ((x) * 2)\nint main(void) {\n  return TWICE(1);\n}\n";
         assert_eq!(leads(&[("a.c", c)], "main"), ["TWICE -> a.c:1"]);
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn building_an_enum_variant_leads_to_it_when_the_enum_is_named() {
+        let text = "pub enum Shape {\n    Sq(u32),\n    Ok(u32),\n}\nimpl Shape {\n    \
+                    fn all() {\n        Shape::Sq(1);\n        Self::Sq(1);\n        \
+                    crate::Shape::Sq(1);\n        Ok(1);\n        Other::Sq(1);\n        \
+                    Shape(1);\n    }\n}\n";
+        assert_eq!(
+            leads(&[("a.rs", text)], "Shape::all"),
+            [
+                "Shape::Sq -> a.rs:2",
+                "Self::Sq -> a.rs:2",
+                "crate::Shape::Sq -> a.rs:2",
+                "Ok -> external",
+                "Other::Sq -> external",
+                "Shape -> external",
+            ]
+        );
     }
 
     /// In each language: a call through the abstract type leads to the one type
