@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- An associated type of a Rust trait, `type Item: Clone;`, is declared as `type Load::Item`, as `type Item = X;` in an `impl` and a constant in the trait already were. The chunking revision moves from 124 to 125, so an index built before this change reads such files again.
 - A property test in a Rust `proptest! { #[test] fn p(a in 0..3) { load(a); } }` is declared as `fn p`, and `callers load` names it, where the call was listed in no function. The chunking revision moves from 123 to 124, so an index built before this change reads such files again.
 - A struct in a Rust `bitflags! { struct Mode: u32 { const READ = 1; } }` is declared with its flags, `struct Mode` and `const Mode::READ`, and so is `impl Mode: u32 { .. }`. The chunking revision moves from 122 to 123, so an index built before this change reads such files again.
 - A static in a Rust `lazy_static! { static ref TABLE: Map = load(); }` is declared as `static TABLE`, as a plain `static` is, and a call in its value names it. The chunking revision moves from 121 to 122, so an index built before this change reads such files again.

@@ -813,7 +813,8 @@ fn is_use(node_kind: &str) -> bool {
         "parameter_types",
         "construct_signature",
     ];
-    USES.iter().any(|suffix| node_kind.ends_with(suffix))
+    // `type Out;` in a Rust trait declares a name, unlike the types that end the same way.
+    node_kind != "associated_type" && USES.iter().any(|suffix| node_kind.ends_with(suffix))
 }
 
 /// JavaScript and TypeScript mostly declare a function by binding one to a

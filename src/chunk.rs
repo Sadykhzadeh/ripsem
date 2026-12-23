@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 124;
+const REVISION: u32 = 125;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (124, expected),
+            (125, expected),
             "{seen}"
         );
     }
@@ -1717,6 +1717,22 @@ mod cutting {
         assert_eq!(
             declared_labels("a.go", go),
             ["type Set", "fn Set::Add", "fn Set::Len"]
+        );
+    }
+
+    #[test]
+    fn a_rust_associated_type_is_declared_in_its_trait_as_in_an_impl() {
+        let rs = "trait Load {\n    type Out;\n    type Item: Clone;\n    fn load(x: &Self::Out) -> Self::Item;\n}\nimpl Load for S {\n    type Out = u8;\n}\n";
+        assert_eq!(
+            declared_labels("a.rs", rs),
+            [
+                "trait Load",
+                "type Load::Out",
+                "type Load::Item",
+                "fn Load::load",
+                "impl S",
+                "type S::Out",
+            ]
         );
     }
 
