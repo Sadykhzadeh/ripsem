@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 133;
+const REVISION: u32 = 134;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (133, expected),
+            (134, expected),
             "{seen}"
         );
     }
@@ -1528,6 +1528,12 @@ mod cutting {
                 "fn App::A::m",
             ]
         );
+    }
+
+    #[test]
+    fn a_python_type_alias_is_declared() {
+        let py = "type Vec[T] = list[T]\ntype Id = int\ntype(x)\ntype(x).cache = 1\n";
+        assert_eq!(declared_labels("a.py", py), ["type Vec", "type Id"]);
     }
 
     #[test]

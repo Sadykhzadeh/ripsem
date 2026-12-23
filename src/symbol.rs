@@ -1136,6 +1136,12 @@ fn declared_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
             let ty = node.child_by_field_name("type")?;
             Some((ty.start_byte(), ty.end_byte()))
         }
+        // Python's `type Vec[T] = list[T]` is named by its left side. The grammar reads the
+        // assignment `type(self).cache = {}` as one too.
+        "type_alias_statement" => node
+            .child_by_field_name("left")
+            .filter(|left| left.start_byte() > node.start_byte() + "type".len())
+            .and_then(|left| identifier_span(&left)),
         // An anonymous Scala given has no name: `given Show[Int] with` is named from its type
         // by `named`, so its name is the source from `given` to the end of the type.
         "given_definition" => Some((
