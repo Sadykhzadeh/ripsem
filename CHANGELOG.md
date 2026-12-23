@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A PHP property, `public string $name;`, is declared as `property A::name`, and `define('MAX', 1)` outside a function as `const MAX`. The chunking revision moves from 132 to 133, so an index built before this change reads such files again.
 - A member of a TypeScript enum is declared whether it has a value or not: `enum Color { Red, Green = 2 }` lists `Color::Red`, where it listed only `Color::Green`. The chunking revision moves from 131 to 132, so an index built before this change reads such files again.
 - A class or function assigned to `module.exports` is declared by its own name: `module.exports = class Store { load() {} }` is `class Store` with `fn Store::load`, where it was listed as `class exports` and again as `class exports::Store`, and `module.exports = function createApp() {}` is `fn createApp`. So is one assigned to `exports.default`. One with no name is still `exports`. The chunking revision moves from 130 to 131, so an index built before this change reads such files again.
 - A JavaScript or TypeScript function given to `memo`, `forwardRef`, `useCallback`, `observer`, `debounce`, `throttle` or the like is declared under the name it is bound to, `fn Btn` for `const Btn = React.memo(function () {..})`: `callees Btn` said there was no declaration of that name and a call inside was made in no function. The result of any other call, `list.map((x) => ..)`, is still no function. The chunking revision moves from 129 to 130, so an index built before this change reads such files again.

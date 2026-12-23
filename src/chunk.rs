@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 132;
+const REVISION: u32 = 133;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (132, expected),
+            (133, expected),
             "{seen}"
         );
     }
@@ -1508,6 +1508,24 @@ mod cutting {
                 "interface I",
                 "const I::V",
                 "fn I::o"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_php_property_and_a_defined_constant_are_declared() {
+        let php = "<?php\nnamespace App;\ndefine('MAX', 1);\nif (!defined('MIN')) {\n    \\define(\"MIN\", 0);\n}\nclass A {\n    public string $name;\n    private static ?int $a = null, $b;\n    function m() {\n        $local = 1;\n        define('INNER', 2);\n    }\n}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "mod App",
+                "const MAX",
+                "const MIN",
+                "class App::A",
+                "property App::A::name",
+                "property App::A::a",
+                "property App::A::b",
+                "fn App::A::m",
             ]
         );
     }

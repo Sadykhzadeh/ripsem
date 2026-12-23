@@ -173,6 +173,12 @@ pub fn raw_declaration(
     if let Some(span) = ruby_dsl_method(node, node_kind, text) {
         return Some(("fn", span));
     }
+    if node_kind == "property_element" {
+        return Some(("property", declared_name(node)?));
+    }
+    if let Some(span) = php_define(node, node_kind, text) {
+        return Some(("const", span));
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
@@ -372,6 +378,32 @@ fn ruby_dsl_method(
     Some((node.start_byte() + 1, node.end_byte()))
 }
 
+/// The constant that a PHP `define('MAX', 1)` outside a function makes.
+#[cfg(feature = "treesitter")]
+fn php_define(node: &tree_sitter::Node, node_kind: &str, text: &str) -> Option<(usize, usize)> {
+    if node_kind != "function_call_expression" {
+        return None;
+    }
+    let function = node.child_by_field_name("function")?;
+    let called = &text[function.start_byte()..function.end_byte()];
+    if called.trim_start_matches('\\') != "define" {
+        return None;
+    }
+    let first = node.child_by_field_name("arguments")?.named_child(0)?;
+    let name = only_content(&first.named_child(0)?)?;
+    (!inside_body(node, &PHP_BODIES)).then_some(name)
+}
+
+/// The text of a string literal that holds nothing but text, without its quotes.
+#[cfg(feature = "treesitter")]
+fn only_content(string: &tree_sitter::Node) -> Option<(usize, usize)> {
+    let content = string.named_child(0)?;
+    (string.kind().ends_with("string")
+        && string.named_child_count() == 1
+        && content.kind() == "string_content")
+        .then(|| (content.start_byte(), content.end_byte()))
+}
+
 /// A C# operator has no name field: its name is the `operator` keyword and the
 /// symbol after it, as in `operator +`. A conversion is named by its
 /// `implicit` or `explicit` keyword and its type, as in `implicit operator int`.
@@ -460,6 +492,14 @@ const GO_BODIES: [&str; 3] = ["function_declaration", "method_declaration", "fun
 #[cfg(feature = "treesitter")]
 const RUST_BODIES: [&str; 1] = ["function_item"];
 
+#[cfg(feature = "treesitter")]
+const PHP_BODIES: [&str; 4] = [
+    "function_definition",
+    "method_declaration",
+    "anonymous_function",
+    "arrow_function",
+];
+
 /// Whether a node sits inside one of the function bodies `bodies` before the
 /// file's top level. A constant or static there is local, and is not declared,
 /// as a local variable is not.
@@ -470,7 +510,7 @@ fn inside_body(node: &tree_sitter::Node, bodies: &[&str]) -> bool {
         if bodies.contains(&at.kind()) {
             return true;
         }
-        if at.kind() == "source_file" {
+        if matches!(at.kind(), "source_file" | "program") {
             return false;
         }
         above = at.parent();

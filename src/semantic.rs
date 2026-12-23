@@ -1393,6 +1393,8 @@ impl Emitter<'_> {
 
     fn declared(&self, node: &Node, enclosing: Option<&Symbol>) -> Option<Symbol> {
         let (kind, (start, end)) = self.raw_of(node)?;
+        // PHP's `define('MAX', 1)` makes a global constant in any namespace.
+        let enclosing = enclosing.filter(|_| node.kind() != "function_call_expression");
         let owner = symbol::receiver_type(node, self.text).map(|name| Symbol {
             kind: "type".into(),
             name,
