@@ -352,6 +352,36 @@ fn has_no_code(node: &Node, parent: Option<Node>, text: &str, lang: &str) -> boo
     }
 }
 
+/// Where a call is to a declaration that shares its line, by the names of the
+/// declarations the call sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Inside,
+    /// In what the declaration sits in, or in nothing: next to the declaration,
+    /// or in one that the whole file, cut in parts for a syntax error when it
+    /// was indexed, does not show.
+    Around,
+    /// In another declaration.
+    Beside,
+}
+
+fn place_in(site: &CallSite, symbol: &Symbol) -> Place {
+    let Some(within) = &site.enclosing else {
+        return Place::Around;
+    };
+    let mut around = Some(within.name.as_str());
+    while let Some(name) = around {
+        if is_same_function(&symbol.name, name) {
+            return Place::Inside;
+        }
+        around = name.rsplit_once("::").map(|(outer, _)| outer);
+    }
+    match symbol.name.starts_with(&format!("{}::", within.name)) {
+        true => Place::Around,
+        false => Place::Beside,
+    }
+}
+
 /// The files a call tree has read, each parsed once however many of its
 /// declarations the tree opens.
 struct Sources<'a> {
@@ -448,7 +478,7 @@ impl<'a> Sources<'a> {
     /// class `one` sits in.
     fn answers(&mut self, other: &Candidate, one: &Candidate) -> bool {
         let (symbol, by) = (&one.declaration.symbol, &other.declaration.symbol);
-        if is_same_function(symbol, by) {
+        if is_same_function(&symbol.name, &by.name) {
             return !self.gives_way(other);
         }
         let Some(owner) = symbol.name.rsplit("::").nth(1) else {
@@ -511,16 +541,31 @@ impl<'a> Sources<'a> {
 
     /// The calls whose name sits within the lines of `declaration` in the file
     /// `rel`, in source order, those of a function nested in it included, each
-    /// with the callee as the line wrote it.
+    /// with the callee as the line wrote it. On its first and last line another
+    /// declaration can sit beside it, whose calls are left out.
     fn calls_in(&mut self, rel: &str, declaration: &Declaration) -> Vec<(Found, String)> {
         let Some(source) = self.get(rel) else {
             return Vec::new();
         };
         let sites = source.sites();
         let from = sites.partition_point(|site| site.line < declaration.start_line);
-        sites[from..]
+        let to = sites.partition_point(|site| site.line <= declaration.end_line);
+        let sites = sites.get(from..to).unwrap_or_default();
+        let symbol = &declaration.symbol;
+        let named = sites
             .iter()
-            .take_while(|site| site.line <= declaration.end_line)
+            .any(|site| place_in(site, symbol) == Place::Inside);
+        let edges = [declaration.start_line, declaration.end_line];
+        sites
+            .iter()
+            .filter(|site| {
+                !edges.contains(&site.line)
+                    || match place_in(site, symbol) {
+                        Place::Inside => true,
+                        Place::Around => !named,
+                        Place::Beside => false,
+                    }
+            })
             .map(|site| {
                 let whole = source.line(site.line);
                 let written = written_in(whole, site.column, &site.callee);
@@ -545,10 +590,14 @@ pub fn calls_in(root: &Path, rel: &str, declaration: &Declaration) -> Vec<(Found
 /// Whether two declarations name one function: by the whole name, or one by the
 /// last parts of the other, as `Store::load` defined under `using namespace db`
 /// is `db::Store::load`. A bare `load` is not `Store::load`.
-fn is_same_function(a: &Symbol, b: &Symbol) -> bool {
-    a.name == b.name
-        || (a.name.contains("::") && b.name.contains("::"))
-            && (a.is_named(&b.name) || b.is_named(&a.name))
+fn is_same_function(a: &str, b: &str) -> bool {
+    a == b || (a.contains("::") && b.contains("::")) && (ends_in(a, b) || ends_in(b, a))
+}
+
+/// Whether the last parts of `path` are `end`, or all of it is.
+fn ends_in(path: &str, end: &str) -> bool {
+    path.strip_suffix(end)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
 }
 
 fn same_place(a: &Candidate, b: &Candidate) -> bool {
@@ -562,12 +611,10 @@ const SETTLED: usize = 100;
 /// Whether a declaration sits in one that `owner` names, whole or by its last
 /// parts: `auth::Session::refresh` is a member of `Session`.
 fn is_member_of(symbol: &Symbol, owner: &str) -> bool {
-    let Some((within, _)) = symbol.name.rsplit_once("::") else {
-        return false;
-    };
-    within
-        .strip_suffix(owner)
-        .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
+    symbol
+        .name
+        .rsplit_once("::")
+        .is_some_and(|(within, _)| ends_in(within, owner))
 }
 
 /// What stands before the name of a call.
@@ -673,7 +720,7 @@ impl<'a> Known<'a> {
                             .last()
                             .is_some_and(|within| is_member_of(symbol, within))
             })
-            .filter(|c| seen.insert((c.path, c.declaration.start_line, c.declaration.end_line)))
+            .filter(|c| seen.insert((c.path, c.declaration.start_line, &c.declaration.symbol.name)))
             .collect();
         let pool = all.clone();
         // In Rust `s.load()` is a method, never the `load` of a module.
@@ -752,7 +799,7 @@ pub const TREE_CAP_NOTE: &str = "the call tree stops at 10000 calls; ask with fe
 /// [`TREE_CAP`] calls.
 pub fn tree(root: &Path, known: &Known, start: &Declared, walk: Walk) -> Tree {
     let mut seen = std::collections::HashSet::new();
-    seen.insert((start.0.clone(), start.1.start_line));
+    seen.insert((start.0.clone(), start.1.start_line, start.1.symbol.clone()));
     let mut all = Tree {
         calls: Vec::new(),
         opened: vec![start.0.clone()],
@@ -779,7 +826,7 @@ fn open(
     from: &Declared,
     (level, via): (usize, Option<String>),
     walk: Walk,
-    seen: &mut std::collections::HashSet<(String, usize)>,
+    seen: &mut std::collections::HashSet<(String, usize, Symbol)>,
     out: &mut Tree,
     kept: &mut usize,
 ) {
@@ -813,7 +860,11 @@ fn open(
             });
         }
         if let Some(target) = next
-            && seen.insert((target.0.clone(), target.1.start_line))
+            && seen.insert((
+                target.0.clone(),
+                target.1.start_line,
+                target.1.symbol.clone(),
+            ))
         {
             out.opened.push(target.0.clone());
             open(
@@ -1147,6 +1198,33 @@ mod tests {
                 "Shape -> external",
             ]
         );
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn declarations_on_one_line_each_list_their_own_calls() {
+        let text = "fn a() { b(); } fn b() { c(); } fn c() {} fn d() {\n    x();\n} fn e() { y(); }\n\
+                    impl S { fn f() { x(); } } impl T { fn f() { y(); } }\n\
+                    mod m { fn g() { x(); fn h() { y(); } } }\n";
+        let (dir, all) = indexed(&[("a.rs", text)]);
+        let known = Known::new(all.iter().map(|(p, d)| (p.as_str(), d)));
+        let written = |name: &str, depth: usize| -> Vec<String> {
+            let start = all.iter().find(|(_, d)| d.symbol.name == name).unwrap();
+            let only = Only::All;
+            let tree = tree(dir.path(), &known, start, Walk { depth, only });
+            tree.calls.into_iter().map(|call| call.written).collect()
+        };
+        assert_eq!(written("a", 1), ["b"]);
+        assert_eq!(written("a", 3), ["b", "c"], "b on the same line is opened");
+        assert!(written("c", 1).is_empty());
+        assert_eq!(written("d", 1), ["x"]);
+        assert_eq!(written("e", 1), ["y"]);
+        assert_eq!(written("S::f", 1), ["x"]);
+        assert_eq!(written("T::f", 1), ["y"]);
+        assert_eq!(written("m::g", 1), ["x", "y"]);
+        assert_eq!(written("m", 1), ["x", "y"]);
+        let to = |callee: &str| resolve(&known, callee, &[], "b.rs").candidates();
+        assert_eq!((to("f"), to("a")), (2, 1));
     }
 
     #[cfg(feature = "treesitter")]
