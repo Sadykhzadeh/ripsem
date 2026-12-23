@@ -575,7 +575,8 @@ fn kotlin_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
     let variable = node
         .named_children(&mut cursor)
         .find(|child| child.kind() == "variable_declaration")?;
-    identifier_span(&variable)
+    let (start, end) = identifier_span(&variable)?;
+    Some((kotlin_receiver_before(node, start).unwrap_or(start), end))
 }
 
 /// A member of a TypeScript enum with no value, `Red` in `enum Color { Red, Green = 2 }`, is only a
@@ -620,10 +621,16 @@ fn kotlin_receiver(node: &tree_sitter::Node) -> Option<usize> {
     if node.kind() != "function_declaration" {
         return None;
     }
-    let name = node.child_by_field_name("name")?;
+    kotlin_receiver_before(node, node.child_by_field_name("name")?.start_byte())
+}
+
+/// Where the receiver type of a Kotlin function or property whose name starts at `name` does, if it
+/// has one: `String` in `val String.initial: Char`.
+#[cfg(feature = "treesitter")]
+fn kotlin_receiver_before(node: &tree_sitter::Node, name: usize) -> Option<usize> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
-        .take_while(|child| child.start_byte() < name.start_byte())
+        .take_while(|child| child.start_byte() < name)
         .find(|child| matches!(child.kind(), "user_type" | "nullable_type"))
         .map(|receiver| receiver.start_byte())
 }

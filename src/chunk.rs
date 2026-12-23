@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 135;
+const REVISION: u32 = 136;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (135, expected),
+            (136, expected),
             "{seen}"
         );
     }
@@ -2077,6 +2077,15 @@ mod cutting {
         let annotated =
             "@file:JvmName(\"Utils\")\n\npackage demo\n\nfun main() {\n    println(1)\n}\n";
         assert_eq!(declared_labels("Utils.kt", annotated), ["fn main"]);
+    }
+
+    #[test]
+    fn a_kotlin_extension_property_is_named_with_its_receiver_as_a_function_is() {
+        let kt = "val String.initial: Char get() = this[0]\nfun String.shout() = uppercase()\nval plain: String = \"\"\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["val String.initial", "fn String.shout", "val plain"]
+        );
     }
 
     #[test]
