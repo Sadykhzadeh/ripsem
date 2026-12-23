@@ -252,7 +252,7 @@ fn opened_macro(source: &str, call: &Node, parser: &mut Parser) -> Option<(usize
     let tokens = call
         .named_children(&mut cursor)
         .find(|c| c.kind() == "token_tree")?;
-    let (open, close) = (tokens.start_byte(), tokens.end_byte() - 1);
+    let open = tokens.start_byte();
     // The parser puts in a closing bracket that a file still being written has not.
     if tokens
         .child(tokens.child_count().saturating_sub(1))?
@@ -261,14 +261,46 @@ fn opened_macro(source: &str, call: &Node, parser: &mut Parser) -> Option<(usize
         return None;
     }
     let from = tokens.prev_sibling()?.end_byte();
-    let blank = |at: usize| source[at..].starts_with([' ', '\t', '\r']);
-    let to = match open > from {
-        true if (from..open).all(blank) => open + 1,
-        false if blank(open + 1) => open + 2,
+    let held = held_items(source, &tokens);
+    let is_blank = |b: u8| matches!(b, b' ' | b'\t' | b'\r');
+    let skipped = match open > from {
+        true if source[from..open].bytes().all(is_blank) => 0,
+        false if held.bytes().next().is_some_and(is_blank) => 1,
         _ => return None,
     };
-    let body = item_text(&source[to..close], parser)?;
-    Some((from, format!("{{}}{:1$}{body}", "", to - from - 2)))
+    let body = item_text(&held[skipped..], parser)?;
+    let blanks = open + 1 + skipped - from - 2;
+    Some((from, format!("{{}}{:blanks$}{body}", "")))
+}
+
+/// The text between the brackets of a macro call, byte for byte, with what a few macros write
+/// around their items gone.
+fn held_items(source: &str, tokens: &Node) -> String {
+    let (open, close) = (tokens.start_byte() + 1, tokens.end_byte() - 1);
+    let mut held = source.as_bytes()[open..close].to_vec();
+    let mut cursor = tokens.walk();
+    let children: Vec<Node> = tokens.children(&mut cursor).collect();
+    let mut blank = |from: usize, to: usize| {
+        for b in &mut held[from - open..to - open] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    };
+    // `cfg_if! { if #[cfg(unix)] { .. } else { .. } }` holds the items of every branch.
+    if children.get(1).is_some_and(|c| c.kind() == "if")
+        && children.get(2).is_some_and(|c| c.kind() == "#")
+    {
+        let mut from = open;
+        for branch in &children[1..] {
+            if source[branch.start_byte()..].starts_with('{') {
+                blank(from, branch.start_byte() + 1);
+                from = branch.end_byte() - 1;
+            }
+        }
+        blank(from, close);
+    }
+    String::from_utf8(held).unwrap_or_default()
 }
 
 /// What a macro holds and its closing bracket, written as items that parse, or None when they do
@@ -2503,6 +2535,20 @@ mod tests {
                 "cfg_io 11:5 impl S",
                 "thread_local 16:1 ",
                 "make 16:34 static CUR",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_items_in_every_branch_of_a_rust_cfg_if_are_declared() {
+        let rs = "cfg_if::cfg_if! {\n    if #[cfg(unix)] {\n        fn open() { a(); }\n    } else if #[cfg(windows)] {\n        fn open() { b(); }\n    } else {\n        mod other { fn open() {} }\n    }\n}\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("fn open".to_string(), 3, 3),
+                ("fn open".to_string(), 5, 5),
+                ("fn other::open".to_string(), 7, 7),
+                ("mod other".to_string(), 7, 7),
             ]
         );
     }
