@@ -58,6 +58,7 @@ fn names_own_type(lang: &str, qualifier: &[String]) -> bool {
         ("rust", [word]) => word == "Self",
         ("php", [word]) => word == "self" || word == "static" || word == "this",
         ("python", [word]) => word == "cls" || word == "self",
+        ("python", [word, class]) => word == "self" && class == "__class__",
         ("javascript" | "typescript" | "tsx", [word]) => word == "this",
         ("java" | "csharp" | "kotlin" | "scala" | "cpp", [word]) => word == "this",
         ("ruby", [word]) => word == "self",
@@ -1172,6 +1173,15 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
             .filter(|a| a.kind() == "this" && text[node.start_byte()..].starts_with('*'))
     {
         return Some(vec![name_text(&this, text)]);
+    }
+    // Python's `type(self)` is `self.__class__`.
+    if node.kind() == "call"
+        && let Some(called) = node.child_by_field_name("function")
+        && &text[called.start_byte()..called.end_byte()] == "type"
+        && let Some(given) = node.child_by_field_name("arguments")
+        && text[given.start_byte()..given.end_byte()].trim_matches(['(', ')', ' ']) == "self"
+    {
+        return Some(vec!["self".to_string(), "__class__".to_string()]);
     }
     // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
     let built = match node.kind() {
@@ -3537,6 +3547,23 @@ mod tests {
                 "save 9:23 in fn Order::of",
                 "Order 11:21 in fn Order::copy",
                 "cls 14:12 in fn free",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_call_on_the_class_of_self_is_a_call_of_the_class() {
+        let src = "class A:\n    def m(self):\n        type(self).ap()\n        self.__class__.ap()\n        type(x).ap()\n        type(self).x.ap()\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "type 3:9 in fn A::m",
+                "A::ap 3:20 in fn A::m",
+                "A::ap 4:24 in fn A::m",
+                "type 5:9 in fn A::m",
+                "ap 5:17 in fn A::m",
+                "type 6:9 in fn A::m",
+                "self::__class__::x::ap 6:22 in fn A::m",
             ]
         );
     }
