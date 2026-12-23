@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use crate::callers::{Found, without_raw_prefix};
+use crate::callers::{Found, family_of, without_raw_prefix};
 use crate::calls::{self, CallSite};
 use crate::symbol::{Declaration, Symbol};
 use crate::walk;
@@ -241,61 +241,82 @@ fn is_member_of(symbol: &Symbol, owner: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
 }
 
+/// A callable declaration of the index, with the family of languages its file
+/// is in when the path tells.
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
+    path: &'a str,
+    declaration: &'a Declaration,
+    family: Option<&'static str>,
+}
+
 /// The callable declarations of the index by the last part of their name.
 pub struct Known<'a> {
-    by_leaf: HashMap<&'a str, Vec<(&'a str, &'a Declaration)>>,
+    by_leaf: HashMap<&'a str, Vec<Candidate<'a>>>,
 }
 
 impl<'a> Known<'a> {
     pub fn new(declared: impl Iterator<Item = (&'a str, &'a Declaration)>) -> Self {
-        let mut by_leaf: HashMap<&str, Vec<(&str, &Declaration)>> = HashMap::new();
-        for (path, d) in declared.filter(|(_, d)| is_callable(&d.symbol)) {
-            let leaf = without_raw_prefix(d.symbol.leaf());
-            by_leaf.entry(leaf).or_default().push((path, d));
+        let mut by_leaf: HashMap<&str, Vec<Candidate>> = HashMap::new();
+        // The declarations of a file come together, so its family is read once.
+        let mut last: Option<(&str, Option<&'static str>)> = None;
+        for (path, declaration) in declared.filter(|(_, d)| is_callable(&d.symbol)) {
+            let family = match last {
+                Some((of, family)) if of == path => family,
+                _ => family_of(path),
+            };
+            last = Some((path, family));
+            let leaf = without_raw_prefix(declaration.symbol.leaf());
+            by_leaf.entry(leaf).or_default().push(Candidate {
+                path,
+                declaration,
+                family,
+            });
         }
         Known { by_leaf }
     }
 
-    /// Where a call of `callee`, written with `qualifier`, leads. A qualifier
-    /// narrows the declarations when some are named under it; otherwise the
-    /// name alone decides, since the type of a receiver is not known. Of
-    /// several that remain, those in the file `from` the call is in are kept
-    /// when it holds any.
+    /// Where a call of `callee`, written with `qualifier`, leads. Only what is
+    /// written in the language of the file `from` the call is in, or in one
+    /// that is called by name from it, answers. A qualifier narrows the
+    /// declarations when some are named under it; otherwise the name alone
+    /// decides, since the type of a receiver is not known. Of several that
+    /// remain, those in `from` are kept when it holds any.
     pub fn resolve(&self, callee: &str, qualifier: &[String], from: &str) -> Resolved {
         let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
             return Resolved::External;
         };
+        let family = match family_of(from) {
+            // Go calls a C function as a member of the package `C`.
+            Some("go") if matches!(qualifier, [package] if package == "C") => Some("c"),
+            family => family,
+        };
         let mut seen = std::collections::HashSet::new();
-        let mut all: Vec<&(&str, &Declaration)> = all
+        let mut all: Vec<Candidate> = all
             .iter()
-            .filter(|(path, d)| seen.insert((*path, d.start_line, d.end_line)))
+            .copied()
+            .filter(|c| c.family.is_none() || family.is_none() || c.family == family)
+            .filter(|c| seen.insert((c.path, c.declaration.start_line, c.declaration.end_line)))
             .collect();
         if !qualifier.is_empty() {
-            let wanted = qualifier.join("::");
-            let named: Vec<&(&str, &Declaration)> = all
-                .iter()
-                .copied()
-                .filter(|(_, d)| is_member_of(&d.symbol, &wanted))
-                .collect();
-            if !named.is_empty() {
-                all = named;
-            }
+            let owner = qualifier.join("::");
+            narrow(&mut all, |c| is_member_of(&c.declaration.symbol, &owner));
         }
         if all.len() > 1 {
-            let here: Vec<&(&str, &Declaration)> = all
-                .iter()
-                .copied()
-                .filter(|(path, _)| *path == from)
-                .collect();
-            if !here.is_empty() {
-                all = here;
-            }
+            narrow(&mut all, |c| c.path == from);
         }
         match all.as_slice() {
             [] => Resolved::External,
-            [(path, d)] => Resolved::One((path.to_string(), (*d).clone())),
+            [one] => Resolved::One((one.path.to_string(), one.declaration.clone())),
             many => Resolved::Many(many.len()),
         }
+    }
+}
+
+/// Keeps those `wanted` picks, or all of them when it picks none.
+fn narrow(all: &mut Vec<Candidate>, wanted: impl Fn(&Candidate) -> bool) {
+    if all.iter().any(&wanted) {
+        all.retain(wanted);
     }
 }
 
@@ -453,6 +474,28 @@ mod tests {
             panic!("a call in a.rs reads the load in a.rs");
         };
         assert_eq!(path, "a.rs");
+    }
+
+    #[test]
+    fn a_call_leads_only_to_what_its_language_can_call_by_name() {
+        let all = [
+            ("a.rs", declaration("fn", "build", 1, 2)),
+            ("b.py", declaration("fn", "parse", 1, 2)),
+            ("c.h", declaration("fn", "crc", 1, 2)),
+            ("tool", declaration("fn", "deploy", 1, 2)),
+        ];
+        let index = Known::new(all.iter().map(|(p, d)| (*p, d)));
+        let leads = |name: &str, from: &str| index.resolve(name, &[], from).candidates();
+        assert_eq!(leads("build", "z.rs"), 1);
+        assert_eq!(leads("build", "z.py"), 0);
+        assert_eq!(leads("parse", "z.rs"), 0);
+        assert_eq!(leads("crc", "z.cpp"), 1);
+        assert_eq!(leads("crc", "z.go"), 0);
+        let package = ["C".to_string()];
+        assert_eq!(index.resolve("crc", &package, "z.go").candidates(), 1);
+        // The path of a script with no extension does not say its language.
+        assert_eq!(leads("deploy", "z.sh"), 1);
+        assert_eq!(leads("build", "tool"), 1);
     }
 
     #[cfg(feature = "treesitter")]

@@ -209,6 +209,12 @@ pub(crate) fn family(lang: &'static str) -> &'static str {
     }
 }
 
+/// The [`family`] a path is in by its name, None for a script with no
+/// extension and a file in no language with a grammar.
+pub(crate) fn family_of(path: &str) -> Option<&'static str> {
+    crate::lang::detect(Path::new(path)).map(|spec| family(spec.name))
+}
+
 /// One name a level of a climb asks for.
 struct Asked {
     query: Query,
