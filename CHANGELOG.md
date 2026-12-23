@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Ruby call on `self` or `self.class`, `self.save` or `self.class.find(1)`, is a call of the class or module it sits in, so `callers Order::save` finds `self.save` inside `Order`, where it said nothing calls it.
 - A C++ call on `this`, `this->f()` or `(*this).f()`, is a call of the class it sits in, both in the body of the class and in a method defined outside it, so `callers Widget::f` finds `this->f()` in `void Widget::draw() {..}`; a constructor defined outside its class that delegates, `Stack::Stack() : Stack(16)`, is a call of the constructor as one inside the class is.
 - `this.load()` in a method of a Java or Kotlin `enum` or a Scala 3 `enum`, and in the body of one of its constants, is a call of the enum, as in a class, and `this(1)` in a constructor of a Java or Kotlin enum is one of its constructor.
 - A PHP call on `$this` is a call of the class, trait or enum it sits in, as one on `self` and `static` is: `callers A::g` finds `$this->g()` inside `A`, where it said that nothing calls `A::g`, and `callees` leads it to the `g` of `A` where it said `2 declarations`.

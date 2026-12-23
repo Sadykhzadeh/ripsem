@@ -37,7 +37,7 @@ pub struct CallSite {
 /// nested in a method keeps the type of the method, and one at module level has
 /// none, so the keyword stays. A call on `self` in Python and on `this` in
 /// JavaScript, TypeScript, Java, C#, Kotlin, Scala, PHP and C++ is a call of the type too.
-/// `self::` is left alone in Rust, which names the
+/// So is one on `self` and `self.class` in Ruby. `self::` is left alone in Rust, which names the
 /// current module there.
 fn qualify_by_enclosing_type(
     qualifier: Vec<String>,
@@ -50,6 +50,8 @@ fn qualify_by_enclosing_type(
         ("python", [word]) => word == "cls" || word == "self",
         ("javascript" | "typescript" | "tsx", [word]) => word == "this",
         ("java" | "csharp" | "kotlin" | "scala" | "cpp", [word]) => word == "this",
+        ("ruby", [word]) => word == "self",
+        ("ruby", [word, class]) => word == "self" && class == "class",
         _ => false,
     };
     match owner {
@@ -196,7 +198,11 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             _ => receiver.clone(),
         };
         let within_type = match declared.as_deref() {
-            Some(symbol) if (symbol.is_container() && symbol.kind != "mod") || is_enum(&node) => {
+            Some(symbol)
+                // A Ruby module has methods of its own, called on `self` as a class's are.
+                if (symbol.is_container() && (symbol.kind != "mod" || spec.name == "ruby"))
+                    || is_enum(&node) =>
+            {
                 declared.clone()
             }
             _ if is_unnamed_type(&node, parent.as_ref(), text) => None,
@@ -3453,5 +3459,24 @@ mod tests {
     fn a_cpp_constructor_defined_outside_its_class_delegates_to_the_class() {
         let src = "Stack::Stack() : Stack(16), items_(1) {}\n";
         assert_eq!(sites("a.cpp", src), ["Stack 1:18 in fn Stack::Stack"]);
+    }
+
+    #[test]
+    fn a_ruby_call_on_self_is_a_call_of_the_class_or_module_it_sits_in() {
+        let src = "module Shop\n  class A\n    def f\n      self.g(1)\n      self.class.h(2)\n      self.b.g(3)\n    end\n    def self.s = self.h(4)\n    class << self\n      def t = self.h(5)\n    end\n  end\n  def self.q\n    self.r(6)\n  end\nend\nself.top(7)\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Shop::A::g 4:12 in fn Shop::A::f",
+                "Shop::A::class 5:12 in fn Shop::A::f",
+                "Shop::A::h 5:18 in fn Shop::A::f",
+                "Shop::A::b 6:12 in fn Shop::A::f",
+                "self::b::g 6:14 in fn Shop::A::f",
+                "Shop::A::h 8:23 in fn Shop::A::s",
+                "Shop::A::h 10:20 in fn Shop::A::t",
+                "Shop::r 14:10 in fn Shop::q",
+                "self::top 17:6 in -",
+            ]
+        );
     }
 }
