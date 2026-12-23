@@ -152,6 +152,9 @@ pub fn raw_declaration(
     if let Some(span) = kotlin_property(node, node_kind) {
         return Some(("val", span));
     }
+    if let Some(span) = typescript_enum_member(node, node_kind, text) {
+        return Some(("enum", span));
+    }
     if let Some(span) = kotlin_enum_entry(node, node_kind) {
         return Some(("enum", span));
     }
@@ -533,6 +536,25 @@ fn kotlin_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
         .named_children(&mut cursor)
         .find(|child| child.kind() == "variable_declaration")?;
     identifier_span(&variable)
+}
+
+/// A member of a TypeScript enum with no value, `Red` in `enum Color { Red, Green = 2 }`, is only a
+/// name in the enum's body. Any property a file reads is a node of that kind, and finding a parent
+/// is a walk from the root, so only a name that a comma, a brace or a comment follows asks for it.
+#[cfg(feature = "treesitter")]
+fn typescript_enum_member(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+    text: &str,
+) -> Option<(usize, usize)> {
+    let (start, end) = (node.start_byte(), node.end_byte());
+    if node_kind != "property_identifier"
+        || !text[end..].trim_start().starts_with([',', '}', '/'])
+        || text[..start].ends_with('.')
+    {
+        return None;
+    }
+    (node.parent()?.kind() == "enum_body").then_some((start, end))
 }
 
 /// A Kotlin enum entry names itself in an `identifier` child, with no
