@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The properties, indexers, events, `const` and `static readonly` fields of a C# class, struct, record or interface are declared, `property A::Size`, `property A::this[int i]`, `event A::Opened`, `const A::Max`, and `callers go` names the property for `int Size => go();`, where it named the class. The chunking revision moves from 139 to 140, so an index built before this change reads such files again.
 - A Ruby `alias size length` or `alias_method :size, :length` declares `fn A::size`, and `define_method("open")` with a string declares `fn A::open`, as one with a symbol already did. The chunking revision moves from 138 to 139, so an index built before this change reads such files again.
 - A Ruby class built by a call and named by a constant, `Point = Struct.new(:x) do .. end`, `NotFound = Class.new(StandardError)`, `Data.define` or `Module.new`, is declared, and its methods are named under it, `fn Shop::Point::far`, where they were listed as methods of the class around it. The chunking revision moves from 137 to 138, so an index built before this change reads such files again.
 - A Kotlin class with several members on one line, `class C { init { open() } companion object { fun make() = 1 } }`, is declared with its members, where the file failed to parse and the class was lost. The chunking revision moves from 136 to 137, so an index built before this change reads such files again.

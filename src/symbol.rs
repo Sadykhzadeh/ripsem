@@ -185,6 +185,9 @@ pub fn raw_declaration(
     if let Some(found) = ruby_built_class(node, node_kind, text) {
         return Some(found);
     }
+    if let Some(found) = csharp_property(node, node_kind) {
+        return Some(found);
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
@@ -261,10 +264,44 @@ fn several_names(
         "type_definition" if node.child_by_field_name("declarator").is_some() => {
             Some(("type", declarator_names(node)))
         }
+        "variable_declaration" => csharp_field(node, text),
         "constant_declaration" => Some(("const", declarator_names(node))),
         "field_declaration" if is_java_constant(node) => Some(("const", declarator_names(node))),
         _ => None,
     }
+}
+
+/// What a C# field or event declares: a `const`, a `static readonly` field, which is a constant of
+/// any type, and an event. The names sit in the `variable_declaration` below it. None for any other
+/// field and for a local variable.
+#[cfg(feature = "treesitter")]
+fn csharp_field(
+    node: &tree_sitter::Node,
+    text: &str,
+) -> Option<(&'static str, Vec<(usize, usize)>)> {
+    // The node of a JavaScript `var` has the same name and no type.
+    node.child_by_field_name("type")?;
+    let field = node.parent()?;
+    let mut cursor = field.walk();
+    let words: Vec<&str> = field
+        .children(&mut cursor)
+        .filter(|c| c.kind() == "modifier")
+        .map(|c| &text[c.start_byte()..c.end_byte()])
+        .collect();
+    let kind = match field.kind() {
+        "event_field_declaration" => "event",
+        "field_declaration" if words.contains(&"const") => "const",
+        "field_declaration" if words.contains(&"static") && words.contains(&"readonly") => "static",
+        _ => return None,
+    };
+    let mut cursor = node.walk();
+    let names = node
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() == "variable_declarator")
+        .filter_map(|c| c.child_by_field_name("name"))
+        .map(|name| (name.start_byte(), name.end_byte()))
+        .collect();
+    Some((kind, names))
 }
 
 /// The name in each declarator of a node: `A` and `B` in `A = 1, B = 2`.
@@ -466,6 +503,29 @@ fn ruby_built_class(
         _ => return None,
     };
     Some((kind, (name.start_byte(), name.end_byte())))
+}
+
+/// A C# property, an event with accessors, and an indexer, which is named by `this` and its
+/// parameters, `this[int index]`.
+#[cfg(feature = "treesitter")]
+fn csharp_property(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+) -> Option<(&'static str, (usize, usize))> {
+    let named = |kind| {
+        let name = node.child_by_field_name("name")?;
+        Some((kind, (name.start_byte(), name.end_byte())))
+    };
+    match node_kind {
+        "property_declaration" => named("property"),
+        "event_declaration" => named("event"),
+        "indexer_declaration" => {
+            let parameters = node.child_by_field_name("parameters")?;
+            let this = parameters.prev_sibling()?;
+            Some(("property", (this.start_byte(), parameters.end_byte())))
+        }
+        _ => None,
+    }
 }
 
 /// A C# operator has no name field: its name is the `operator` keyword and the

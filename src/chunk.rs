@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 139;
+const REVISION: u32 = 140;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (139, expected),
+            (140, expected),
             "{seen}"
         );
     }
@@ -973,6 +973,42 @@ mod cutting {
         assert_eq!(
             declared_labels("a.kt", kt),
             ["class R", "class R::Options", "fn R::Options::a", "fn R::z"]
+        );
+    }
+
+    #[test]
+    fn the_properties_events_and_constants_of_a_csharp_class_are_declared() {
+        let cs = "class A {\n    public int Size => go();\n    public string Name { get; set; } = \"x\";\n    public event EventHandler Opened, Closed;\n    public event EventHandler Both { add { } remove { } }\n    public int this[int i] => at(i);\n    const int Max = 1, Min = 0;\n    static readonly Regex Word = new Regex(\"w\");\n    private int count;\n    void Run() {\n        const int local = 1;\n        int other = 2;\n    }\n}\ninterface I {\n    int Id { get; }\n}\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            [
+                "class A",
+                "property A::Size",
+                "property A::Name",
+                "event A::Opened",
+                "event A::Closed",
+                "event A::Both",
+                "property A::this[int i]",
+                "const A::Max",
+                "const A::Min",
+                "static A::Word",
+                "fn A::Run",
+                "interface I",
+                "property I::Id",
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.cs")).unwrap();
+        let within: Vec<String> = crate::calls::call_sites(cs, &spec)
+            .into_iter()
+            .map(|c| format!("{} in {}", c.callee, c.enclosing.unwrap().label()))
+            .collect();
+        assert_eq!(
+            within,
+            [
+                "go in property A::Size",
+                "at in property A::this[int i]",
+                "Regex in static A::Word",
+            ]
         );
     }
 
