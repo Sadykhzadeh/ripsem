@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 138;
+const REVISION: u32 = 139;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (138, expected),
+            (139, expected),
             "{seen}"
         );
     }
@@ -1238,6 +1238,22 @@ mod cutting {
                 "fn Shop::Point::far",
                 "class Shop::NotFound",
                 "class Shop::Pair",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ruby_method_alias_and_a_method_defined_by_a_string_are_declared() {
+        let rb = "class A\n  alias size length\n  alias :== :eql?\n  alias $new $old\n  alias_method :empty?, :blank?\n  alias_method \"full\", \"any?\"\n  define_method(\"open\") { 1 }\n  define_method(\"#{x}_at\") { 1 }\n  puts \"plain\"\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", rb),
+            [
+                "class A",
+                "fn A::size",
+                "fn A::==",
+                "fn A::empty?",
+                "fn A::full",
+                "fn A::open",
             ]
         );
     }

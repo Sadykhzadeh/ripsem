@@ -179,6 +179,9 @@ pub fn raw_declaration(
     if let Some(span) = php_define(node, node_kind, text) {
         return Some(("const", span));
     }
+    if let Some(span) = ruby_alias(node, node_kind) {
+        return Some(("fn", span));
+    }
     if let Some(found) = ruby_built_class(node, node_kind, text) {
         return Some(found);
     }
@@ -351,18 +354,46 @@ fn go_names(node: &tree_sitter::Node, text: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The name a Ruby `alias size length` gives a method. An alias of a global variable, `$a`, is none.
+#[cfg(feature = "treesitter")]
+fn ruby_alias(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "alias" {
+        return None;
+    }
+    let name = node.child_by_field_name("name")?;
+    match name.kind() {
+        "simple_symbol" => Some((name.start_byte() + 1, name.end_byte())),
+        "identifier" | "constant" | "setter" | "operator" => {
+            Some((name.start_byte(), name.end_byte()))
+        }
+        _ => None,
+    }
+}
+
 /// A Ruby method that a class declares by a call, with no receiver: each symbol of
-/// `attr_reader :a, :b`, `attr_writer` and `attr_accessor`, and the symbol of `define_method :x`.
-/// The name is the symbol without its colon.
+/// `attr_reader :a, :b`, `attr_writer` and `attr_accessor`, and the first argument of
+/// `define_method :x` and `alias_method :x, :y`, a symbol or a string. The name is the symbol
+/// without its colon or the string without its quotes.
 #[cfg(feature = "treesitter")]
 fn ruby_dsl_method(
     node: &tree_sitter::Node,
     node_kind: &str,
     text: &str,
 ) -> Option<(usize, usize)> {
-    if node_kind != "simple_symbol" {
-        return None;
-    }
+    let name = match node_kind {
+        "simple_symbol" => (node.start_byte() + 1, node.end_byte()),
+        // A file has many strings, and finding a parent is a walk from the root.
+        "string"
+            if ["define_method", "alias_method"].iter().any(|method| {
+                text[..node.start_byte()]
+                    .trim_end_matches([' ', '('])
+                    .ends_with(method)
+            }) =>
+        {
+            only_content(node)?
+        }
+        _ => return None,
+    };
     let arguments = node.parent().filter(|p| p.kind() == "argument_list")?;
     let call = arguments.parent().filter(|p| p.kind() == "call")?;
     let method = call.child_by_field_name("method")?;
@@ -371,14 +402,14 @@ fn ruby_dsl_method(
     }
     match &text[method.start_byte()..method.end_byte()] {
         "attr_reader" | "attr_writer" | "attr_accessor" => {}
-        // Only the first argument of define_method names the method.
-        "define_method"
+        // Only the first argument of these names the method they make.
+        "define_method" | "alias_method"
             if arguments
                 .named_child(0)
                 .is_some_and(|f| f.id() == node.id()) => {}
         _ => return None,
     }
-    Some((node.start_byte() + 1, node.end_byte()))
+    Some(name)
 }
 
 /// The constant that a PHP `define('MAX', 1)` outside a function makes.
