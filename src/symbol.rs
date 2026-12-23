@@ -182,7 +182,7 @@ pub fn raw_declaration(
     }
     match is_binding(node_kind) {
         true => {
-            let name = bound_function_name(node)?;
+            let name = bound_function_name(node, text)?;
             // `var Writer = class {}` declares a class, as a bundler writes one.
             let bound_class = node
                 .child_by_field_name("value")
@@ -956,18 +956,52 @@ pub fn receiver_name(node: &tree_sitter::Node, text: &str) -> Option<String> {
     (name != "_").then(|| name.to_string())
 }
 
+/// The function or class a value is, or the function a wrapper is given first, as in
+/// `memo(forwardRef((props, ref) => ..))` and `debounce(() => .., 100)`: the name bound to the
+/// call is the one the function is called by. Other calls give a result, as `list.map((x) => ..)`
+/// does, so the wrappers are listed: those of React and MobX, of lodash, and of Express handlers.
+#[cfg(feature = "treesitter")]
+pub fn held_function<'t>(
+    value: tree_sitter::Node<'t>,
+    text: &str,
+) -> Option<tree_sitter::Node<'t>> {
+    const WRAPPERS: [&str; 12] = [
+        "memo",
+        "forwardRef",
+        "useCallback",
+        "useEffectEvent",
+        "observer",
+        "cache",
+        "debounce",
+        "throttle",
+        "once",
+        "memoize",
+        "curry",
+        "asyncHandler",
+    ];
+    let mut value = value;
+    while value.kind() == "call_expression" {
+        let callee = value.child_by_field_name("function")?;
+        let name = callee.child_by_field_name("property").unwrap_or(callee);
+        if !WRAPPERS.contains(&&text[name.start_byte()..name.end_byte()]) {
+            return None;
+        }
+        value = value.child_by_field_name("arguments")?.named_child(0)?;
+    }
+    (value.kind().contains("function") || matches!(value.kind(), "lambda" | "class"))
+        .then_some(value)
+}
+
 /// The name has to be a plain identifier: a destructuring pattern, a string or
 /// a computed key does not name one function. A variable inside a function
 /// body holds a closure, which belongs to the function around it as a Rust
 /// closure or a Python lambda does.
 #[cfg(feature = "treesitter")]
-fn bound_function_name(node: &tree_sitter::Node) -> Option<(usize, usize)> {
+fn bound_function_name(node: &tree_sitter::Node, text: &str) -> Option<(usize, usize)> {
     let value = node
         .child_by_field_name("value")
         .or_else(|| node.child_by_field_name("right"))?;
-    if !(value.kind().contains("function") || matches!(value.kind(), "lambda" | "class")) {
-        return None;
-    }
+    held_function(value, text)?;
     let statement = node.parent()?;
     // A Python class body is a `block` too, and a lambda bound there is a method.
     if statement.parent().is_some_and(|block| {

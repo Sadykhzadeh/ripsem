@@ -1327,12 +1327,13 @@ fn unnamed_body<'t>(node: &Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
 
 /// A function with a body is code to read; a signature in a trait, an interface
 /// or an overload list only names one.
-fn has_body(node: &Node) -> bool {
+fn has_body(node: &Node, text: &str) -> bool {
     node.child_by_field_name("body").is_some()
         || unnamed_body(node, &["function_body"]).is_some()
         || node
             .child_by_field_name("value")
-            .is_some_and(|value| value.child_by_field_name("body").is_some())
+            .and_then(|value| symbol::held_function(value, text))
+            .is_some_and(|function| function.child_by_field_name("body").is_some())
 }
 
 /// What the declarations inside a node are named under. A C or C++ typedef
@@ -1481,7 +1482,7 @@ impl Emitter<'_> {
     /// constant or an alias is one only from a few lines on.
     fn stands_alone(&self, unit: &Unit) -> bool {
         match unit.symbol.kind.as_str() {
-            "fn" if has_body(&unit.node) => true,
+            "fn" if has_body(&unit.node, self.text) => true,
             _ => node_lines(&unit.node, self.text) >= STANDALONE_FLOOR,
         }
     }
@@ -1512,7 +1513,7 @@ impl Emitter<'_> {
             .filter_map(|member| self.unit(member, Some(&unit.symbol)))
             .find(|u| match u.symbol.is_container() {
                 true => self.carves(u),
-                false => u.symbol.kind == "fn" && has_body(&u.node),
+                false => u.symbol.kind == "fn" && has_body(&u.node, self.text),
             })
             .is_some_and(|u| u.node.start_position().row > unit.node.start_position().row)
     }

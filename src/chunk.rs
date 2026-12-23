@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 129;
+const REVISION: u32 = 130;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (129, expected),
+            (130, expected),
             "{seen}"
         );
     }
@@ -723,6 +723,22 @@ mod cutting {
                 .collect()
         };
         assert_eq!(ranges(&as_struct), ranges(&as_class));
+    }
+
+    #[test]
+    fn a_javascript_function_given_to_a_wrapper_is_named_by_the_variable_it_is_bound_to() {
+        let js = "const Btn = React.memo(function () { a(); });\nexport const Row = memo(forwardRef((props, ref) => {\n  b();\n}));\nconst save = _.debounce(() => c(), 100);\nclass Form {\n  onKey = throttle(() => {}, 5);\n}\nconst names = list.map((x) => x.name);\nconst timer = setTimeout(() => {}, 5);\n";
+        assert_eq!(
+            declared_labels("a.js", js),
+            [
+                "fn Btn",
+                "fn Row",
+                "fn save",
+                "class Form",
+                "fn Form::onKey"
+            ]
+        );
+        assert!(has(&cut_code("a.js", js), 2, 4, "fn Row"));
     }
 
     #[test]
