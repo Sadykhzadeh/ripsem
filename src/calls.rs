@@ -691,6 +691,32 @@ fn call_of<'t>(
             let names_own_class = qualifier.is_empty() || path.ends_with(&written);
             (names_own_class && name_text(&name, text) == own).then_some((name, qualifier))
         }
+        // `class A : Base(1)` builds the `Base` in it, as `new Base(1)` does. An annotation, which the
+        // grammar gives the same node, is no call.
+        ("kotlin", "constructor_invocation") if parent_kind == Some("delegation_specifier") => {
+            let class = node.named_child(0).filter(|c| c.kind() == "user_type")?;
+            let mut cursor = class.walk();
+            let mut names: Vec<Node> = class
+                .named_children(&mut cursor)
+                .filter(|n| n.kind() == "identifier")
+                .collect();
+            let name = names.pop()?;
+            Some((name, names.iter().map(|n| name_text(n, text)).collect()))
+        }
+        ("scala", "extends_clause") => {
+            node.child_by_field_name("arguments")?;
+            callee(node.child_by_field_name("type")?, text)
+        }
+        ("csharp", "primary_constructor_base_type") => {
+            callee(node.child_by_field_name("type")?, text)
+        }
+        ("csharp", "base_list") => {
+            let base = node.named_child(0)?;
+            let given = base.next_named_sibling()?;
+            (given.kind() == "argument_list")
+                .then(|| callee(base, text))
+                .flatten()
+        }
         ("kotlin", "constructor_delegation_call") => {
             let keyword = node.child(0).filter(|k| k.kind() == "this")?;
             Some((keyword, Vec::new()))
@@ -3532,6 +3558,7 @@ mod tests {
             sites("A.kt", kotlin),
             [
                 "use 3:5 in fn A::f",
+                "B 3:18 in fn A::f",
                 "A::id 3:25 in fn A::f",
                 "this::go 4:31 in fn A::f::m",
                 "A::go 6:10 in fn A::f",
@@ -3777,6 +3804,33 @@ mod tests {
                 "ui::Base 7:42 in fn View::View",
                 "List 7:51 in fn View::View",
             ]
+        );
+    }
+
+    #[test]
+    fn a_base_class_built_in_a_class_header_is_a_call_of_it() {
+        let kotlin = "@Ann(1)\nclass A : ui.Base<Int>(2), I, J by k\nobject O : Base(3)\nval x = object : Base(4) {}\nclass B : Base {\n  constructor() : super(5)\n}\n";
+        assert_eq!(
+            sites("a.kt", kotlin),
+            [
+                "ui::Base 2:14 in class A",
+                "Base 3:12 in object O",
+                "Base 4:18 in val x",
+            ]
+        );
+        let scala = "class A extends Base(1) with T\nobject O extends ui.Base[Int](2)\nclass C extends Base\nenum E(n: Int) {\n  case One extends E(1)\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            [
+                "Base 1:17 in class A",
+                "ui::Base 2:21 in object O",
+                "E 5:20 in enum E::One",
+            ]
+        );
+        let csharp = "class B(int x) : Base(x), I { }\nrecord R(int x) : ui.Base<int>(x);\nclass C : Base, I { }\nclass D : Base { D() : base(1) { } }\n";
+        assert_eq!(
+            sites("a.cs", csharp),
+            ["Base 1:18 in class B", "ui::Base 2:22 in record R"]
         );
     }
 }
