@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callers` and `callees` find a Bash command run through `timeout 5 go`, `doas go`, `setsid go`, `stdbuf -oL go`, `coproc go`, `coproc { go; }` and `find . -exec go {} \;`, as they do one after `sudo` or `env`. The word after a separate option, `timeout -s KILL 5 go`, is still not read as a command.
 - A C# `new(1)` with no type in a variable, a field or a property that is declared with one, `Foo x = new(1);`, is a call of `Foo`, as `new Foo(1)` is.
 - The base class a class header builds, `class A : Base(1)` in Kotlin, `class A extends Base(1)` in Scala and `class B(int x) : Base(x)` in C#, is a call of `Base`, so `callers Base` finds it as it does `new Base(1)`. `super(..)` in Java and Kotlin and `base(..)` in C#, which do not name the class, are still left out.
 - A C++ constructor that builds a base class in its initializers, `D() : Bar(1), size_(2)` in `struct D : Bar`, is a call of `Bar`, and `size_` is still none. When the class is declared in another file only a name that no member can have, `ns::Bar(1)` or `Bar<T>(1)`, is read as a base.

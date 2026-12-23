@@ -790,6 +790,10 @@ fn call_of<'t>(
         // variable, a quoted string or a substitution names nothing here.
         ("bash", "command") => {
             let name = node.child_by_field_name("name")?;
+            // The closing brace of `coproc { go; }`, which the grammar does not know, is no command.
+            if &text[name.start_byte()..name.end_byte()] == "}" {
+                return None;
+            }
             // `A=$B:$C,d` reads `C,d` as a command: a name just after a `$` is part of an expansion.
             if name.start_byte() > 0 && text.as_bytes()[name.start_byte() - 1] == b'$' {
                 return None;
@@ -801,54 +805,17 @@ fn call_of<'t>(
         ("bash", "word") => {
             let command = parent.filter(|p| p.kind() == "command")?;
             let runner = command.child_by_field_name("name")?;
-            let runner = &text[runner.start_byte()..runner.end_byte()];
-            let runner = runner.rsplit('/').next().unwrap_or(runner);
-            let runner = runner.strip_prefix('\\').unwrap_or(runner);
-            // `sudo teardown` runs `teardown`: after a command that only starts
-            // another, the first argument is the call, if it is no option.
-            let starts_another = matches!(
-                runner,
-                "command"
-                    | "sudo"
-                    | "nohup"
-                    | "exec"
-                    | "nice"
-                    | "time"
-                    | "builtin"
-                    | "env"
-                    | "trap"
-                    | "xargs"
-            );
-            if !starts_another
-                && !matches!(
-                    runner,
-                    "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "."
-                )
-            {
+            let runner = program_name(&text[runner.start_byte()..runner.end_byte()]);
+            if !starts_another(runner) {
                 return None;
             }
             let mut cursor = command.walk();
-            let mut arguments = command.children_by_field_name("argument", &mut cursor);
-            let is_option = |a: &Node| {
-                a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-')
-            };
-            // `sudo FOO=1 run` runs `run` with `FOO` set: the assignment is no call.
-            let is_assignment = |a: &Node| {
-                let word = &text[a.start_byte()..a.end_byte()];
-                a.kind() == "word"
-                    && word.split_once('=').is_some_and(|(name, _)| {
-                        !name.is_empty()
-                            && !name.starts_with(|c: char| c.is_ascii_digit())
-                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    })
-            };
-            let first = match starts_another {
-                true => arguments
-                    .find(|a| !is_assignment(a))
-                    .filter(|a| !is_option(a))?,
-                false => arguments.find(|a| !is_option(a))?,
-            };
-            (first.id() == node.id()).then_some((*node, Vec::new()))
+            let arguments: Vec<Node> = command
+                .children_by_field_name("argument", &mut cursor)
+                .take_while(|a| a.start_byte() <= node.start_byte())
+                .collect();
+            let started = started_argument(runner, &arguments, text)?;
+            (started + 1 == arguments.len()).then_some((*node, Vec::new()))
         }
         // `a max b`: an operator that is a name is a method called on the left.
         ("scala", "infix_expression") => {
@@ -1025,6 +992,90 @@ fn csharp_built_type<'t>(declaration: &Node<'t>, text: &str) -> Option<(Node<'t>
         _ => ty,
     };
     callee(ty, text)
+}
+
+/// A command by its own name, without its path or the backslash that skips an alias.
+fn program_name(word: &str) -> &str {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    name.strip_prefix('\\').unwrap_or(name)
+}
+
+/// Whether a command runs another one, or a script, that it is given as an argument.
+fn starts_another(runner: &str) -> bool {
+    matches!(
+        runner,
+        "command"
+            | "sudo"
+            | "doas"
+            | "nohup"
+            | "setsid"
+            | "exec"
+            | "nice"
+            | "time"
+            | "builtin"
+            | "env"
+            | "trap"
+            | "xargs"
+            | "timeout"
+            | "stdbuf"
+            | "coproc"
+            | "find"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "dash"
+            | "ksh"
+            | "source"
+            | "."
+    )
+}
+
+/// Which of the arguments of `runner` it runs. The arguments may stop at the one asked about.
+fn started_argument(runner: &str, arguments: &[Node], text: &str) -> Option<usize> {
+    let word = |a: &Node| &text[a.start_byte()..a.end_byte()];
+    let is_option = |a: &Node| a.kind() == "word" && word(a).starts_with('-');
+    // `sudo FOO=1 run` runs `run` with `FOO` set: the assignment is no call.
+    let is_assignment = |a: &Node| {
+        a.kind() == "word"
+            && word(a).split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty()
+                    && !name.starts_with(|c: char| c.is_ascii_digit())
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+    };
+    // An option may take the word after it, so no command is read behind one.
+    let first_word = |at: usize| (!is_option(arguments.get(at)?)).then_some(at);
+    let started = match runner {
+        "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "." => {
+            arguments.iter().position(|a| !is_option(a))
+        }
+        // `timeout 5 run`
+        "timeout" => first_word(0).and_then(|_| first_word(1)),
+        // `stdbuf -oL run`: an option with its value in it takes no other word.
+        "stdbuf" => {
+            let attached = |a: &Node| is_option(a) && word(a).len() > 2;
+            first_word(arguments.iter().position(|a| !attached(a))?)
+        }
+        // `coproc run`, `coproc { run; }` and `coproc NAME { run; }`
+        "coproc" => {
+            let group = arguments.iter().take(2).position(|a| word(a) == "{");
+            let names_group = || {
+                let after = arguments.first().map_or("", |a| &text[a.end_byte()..]);
+                after.trim_start().starts_with(['{', '('])
+            };
+            match group {
+                Some(at) => Some(at + 1),
+                None => (!names_group()).then_some(0),
+            }
+        }
+        // `find . -name x -exec run {} \;`, where each `-exec` starts one
+        "find" => arguments
+            .iter()
+            .rposition(|a| matches!(word(a), "-exec" | "-execdir" | "-ok" | "-okdir"))
+            .map(|at| at + 1),
+        _ => first_word(arguments.iter().position(|a| !is_assignment(a))?),
+    };
+    started.filter(|&at| at < arguments.len())
 }
 
 /// The class a Scala `new Store(1)` builds.
@@ -3881,6 +3932,49 @@ mod tests {
                 "G 6:21",
                 "List 7:5",
                 "Make 11:13",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bash_command_run_through_timeout_find_and_the_like_is_a_call() {
+        let src = "timeout 5 go one\ntimeout \"$t\" go\ndoas go\nsetsid go\nstdbuf -oL -e0 go\n\
+                   find . -type f -exec go {} \\; -execdir stop {} +\n\
+                   coproc go one\ncoproc { go; }\ncoproc W { go; }\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "timeout 1:1 in -",
+                "go 1:11 in -",
+                "timeout 2:1 in -",
+                "go 2:14 in -",
+                "doas 3:1 in -",
+                "go 3:6 in -",
+                "setsid 4:1 in -",
+                "go 4:8 in -",
+                "stdbuf 5:1 in -",
+                "go 5:16 in -",
+                "find 6:1 in -",
+                "go 6:22 in -",
+                "stop 6:40 in -",
+                "coproc 7:1 in -",
+                "go 7:8 in -",
+                "coproc 8:1 in -",
+                "go 8:10 in -",
+                "coproc 9:1 in -",
+                "go 9:12 in -",
+            ]
+        );
+        // The word after an option may be its value.
+        let options = "timeout -s KILL 5 go\nstdbuf -o L go\nxargs -n1 go\nsudo -u root go\nfind . -name go\n";
+        assert_eq!(
+            sites("a.sh", options),
+            [
+                "timeout 1:1 in -",
+                "stdbuf 2:1 in -",
+                "xargs 3:1 in -",
+                "sudo 4:1 in -",
+                "find 5:1 in -",
             ]
         );
     }
