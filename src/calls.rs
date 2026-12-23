@@ -804,8 +804,8 @@ fn call_of<'t>(
         // The script a shell or `source` runs is called by its file name.
         ("bash", "word") => {
             let command = parent.filter(|p| p.kind() == "command")?;
-            let runner = command.child_by_field_name("name")?;
-            let runner = program_name(&text[runner.start_byte()..runner.end_byte()]);
+            let word = |n: &Node| program_name(&text[n.start_byte()..n.end_byte()]);
+            let mut runner = word(&command.child_by_field_name("name")?);
             if !starts_another(runner) {
                 return None;
             }
@@ -814,8 +814,17 @@ fn call_of<'t>(
                 .children_by_field_name("argument", &mut cursor)
                 .take_while(|a| a.start_byte() <= node.start_byte())
                 .collect();
-            let started = started_argument(runner, &arguments, text)?;
-            (started + 1 == arguments.len()).then_some((*node, Vec::new()))
+            // `sudo timeout 5 go` runs `timeout`, which runs `go`.
+            let mut rest = arguments.as_slice();
+            while starts_another(runner) {
+                let started = started_argument(runner, rest, text)?;
+                if started + 1 == rest.len() {
+                    return Some((*node, Vec::new()));
+                }
+                runner = word(&rest[started]);
+                rest = &rest[started + 1..];
+            }
+            None
         }
         // `a max b`: an operator that is a name is a method called on the left.
         ("scala", "infix_expression") => {
@@ -3975,6 +3984,28 @@ mod tests {
                 "xargs 3:1 in -",
                 "sudo 4:1 in -",
                 "find 5:1 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bash_command_run_through_two_others_is_a_call() {
+        let src = "sudo timeout 5 go now\nnohup env A=1 bash ./x/run.sh one\nfind . -exec sudo go {} \\;\nsudo go timeout 5 x\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "sudo 1:1 in -",
+                "timeout 1:6 in -",
+                "go 1:16 in -",
+                "nohup 2:1 in -",
+                "env 2:7 in -",
+                "bash 2:15 in -",
+                "run::sh 2:24 in -",
+                "find 3:1 in -",
+                "sudo 3:14 in -",
+                "go 3:19 in -",
+                "sudo 4:1 in -",
+                "go 4:6 in -",
             ]
         );
     }
