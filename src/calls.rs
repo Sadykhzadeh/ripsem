@@ -454,6 +454,14 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
                     })
                 })
             }
+            // `this` in `fun Store.load() {..}` is the `Store` it extends.
+            _ if spec.name == "kotlin" => match kotlin_extended_type(&node, text) {
+                Some(extended) => Some(Rc::new(Symbol {
+                    kind: "class".into(),
+                    name: extended,
+                })),
+                None => owner,
+            },
             _ => owner,
         };
         let inner = declared.or(scope);
@@ -1207,6 +1215,26 @@ fn kotlin_type_path<'t>(ty: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<Stri
         .collect();
     let name = names.pop()?;
     Some((name, names.iter().map(|n| name_text(n, text)).collect()))
+}
+
+/// The type a Kotlin extension function or property is written on, `db::Store` for
+/// `fun db.Store.load() {..}`.
+fn kotlin_extended_type(node: &Node, text: &str) -> Option<String> {
+    if !matches!(node.kind(), "function_declaration" | "property_declaration") {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let extended = node
+        .named_children(&mut cursor)
+        .take_while(|c| !matches!(c.kind(), "identifier" | "variable_declaration"))
+        .find(|c| matches!(c.kind(), "user_type" | "nullable_type"))?;
+    let extended = match extended.kind() {
+        "nullable_type" => extended.named_child(0)?,
+        _ => extended,
+    };
+    let (name, mut path) = kotlin_type_path(&extended, text)?;
+    path.push(name_text(&name, text));
+    Some(path.join("::"))
 }
 
 /// The type a cast reads its value as, `Store` in Java's `(Store) o`, `o as Store`, Go's
@@ -4476,6 +4504,24 @@ mod tests {
                 "A::D 1:49 in fn A::F",
                 "Store 1:59 in fn A::F",
                 "Store::E 1:68 in fn A::F",
+            ]
+        );
+    }
+
+    #[test]
+    fn this_in_a_kotlin_extension_is_the_type_it_extends() {
+        let src = "fun Store.a() { this.load(1) }\nfun <T> db.Store<T>?.b() = this.load(2)\nval Store.c: Int get() = this.load(3)\nclass Shop {\n  fun Store.d(): Shop { this.load(4); return this@Shop.make(5) }\n  fun e(): Store = this.make(6)\n}\n";
+        let found = sites("a.kt", src);
+        let calls: Vec<&str> = found.iter().map(|s| &s[..s.find(' ').unwrap()]).collect();
+        assert_eq!(
+            calls,
+            [
+                "Store::load",
+                "db::Store::load",
+                "Store::load",
+                "Store::load",
+                "Shop::make",
+                "Shop::make",
             ]
         );
     }

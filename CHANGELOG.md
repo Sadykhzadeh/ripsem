@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `this.load()` in a Kotlin extension, `fun Store.reload() { this.load() }`, is a call of the type extended, `Store`; in an extension written inside a class it was taken for a call of that class.
 - A C# call after a null-forgiving mark, `store!.Load()`, keeps its receiver `store`, as the same call in TypeScript does.
 - A JavaScript call through a comma, `(0, util.load)(1)`, as a bundler and a transpiler write a call of an import, and a TypeScript one through a cast, `(load as any)(1)`, are calls of `load`; both were left out.
 - A call on a cast is a call of the type the cast names, as one on `new Store()` is: `((Store) o).load()` in Java, C# and C++, `(o as Store).load()` in Kotlin, TypeScript, C# and Rust, `o.(*Store).Load()` in Go and `static_cast<Store *>(p)->load()` in C++ are found by `callers Store::load`.
