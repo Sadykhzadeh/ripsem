@@ -82,6 +82,9 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         .flatten();
     let bash_text = negated.as_deref().unwrap_or(text);
     let tree = parser.parse(bash_text.as_bytes(), None)?;
+    if spec.name == "rust" {
+        return Some(open_item_macros(text, tree, &mut parser));
+    }
     if tree.root_node().has_error() && matches!(spec.name, "c" | "cpp") {
         let blanked = blank_conditionals(text);
         if blanked != text
@@ -182,6 +185,113 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         return Some(again);
     }
     Some(tree)
+}
+
+/// The grammar keeps what a macro is given as tokens, so the functions in
+/// `cfg_rt! { pub fn load() {} }` are none. The tree of `text` with each macro call that holds items
+/// where an item can stand written as an empty call followed by its items, `cfg_rt!{} pub fn load()
+/// {}`, which keeps every byte offset. A macro inside one is opened in the next round.
+fn open_item_macros(
+    text: &str,
+    mut tree: tree_sitter::Tree,
+    parser: &mut Parser,
+) -> tree_sitter::Tree {
+    const NESTED: usize = 4;
+    let mut source = std::borrow::Cow::Borrowed(text);
+    for _ in 0..NESTED {
+        let mut out: Option<Vec<u8>> = None;
+        for call in item_macros(tree.root_node()) {
+            if let Some((from, opened)) = opened_macro(&source, &call, parser) {
+                out.get_or_insert_with(|| source.as_bytes().to_vec())[from..from + opened.len()]
+                    .copy_from_slice(opened.as_bytes());
+            }
+        }
+        let Some(next) = out.and_then(|bytes| String::from_utf8(bytes).ok()) else {
+            break;
+        };
+        match parser.parse(next.as_bytes(), None) {
+            Some(again) if tree.root_node().has_error() || !again.root_node().has_error() => {
+                tree = again;
+            }
+            _ => break,
+        }
+        source = next.into();
+    }
+    tree
+}
+
+/// The macro calls of a Rust file that stand where an item can: at its top level and in the body of
+/// a module, an `impl`, a trait or an `extern` block.
+fn item_macros(root: Node) -> Vec<Node> {
+    let mut found = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "macro_invocation" => found.push(node),
+            "source_file"
+            | "mod_item"
+            | "impl_item"
+            | "trait_item"
+            | "foreign_mod_item"
+            | "declaration_list"
+            | "expression_statement" => {
+                let mut cursor = node.walk();
+                pending.extend(node.named_children(&mut cursor));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The text of a macro call from behind its `!` to its closing bracket, with the call made empty and
+/// its brackets gone, when what it holds reads as items. None for any other call, and for one with
+/// no blank beside its opening bracket, as there is no room for an empty call then.
+fn opened_macro(source: &str, call: &Node, parser: &mut Parser) -> Option<(usize, String)> {
+    let mut cursor = call.walk();
+    let tokens = call
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "token_tree")?;
+    let (open, close) = (tokens.start_byte(), tokens.end_byte() - 1);
+    // The parser puts in a closing bracket that a file still being written has not.
+    if tokens
+        .child(tokens.child_count().saturating_sub(1))?
+        .is_missing()
+    {
+        return None;
+    }
+    let from = tokens.prev_sibling()?.end_byte();
+    let blank = |at: usize| source[at..].starts_with([' ', '\t', '\r']);
+    let to = match open > from {
+        true if (from..open).all(blank) => open + 1,
+        false if blank(open + 1) => open + 2,
+        _ => return None,
+    };
+    let body = item_text(&source[to..close], parser)?;
+    Some((from, format!("{{}}{:1$}{body}", "", to - from - 2)))
+}
+
+/// What a macro holds and its closing bracket, written as items that parse, or None when they do
+/// not. The last item of a `thread_local!` may leave out its semicolon, which the bracket gives way
+/// to then.
+fn item_text(body: &str, parser: &mut Parser) -> Option<String> {
+    const ITEMS: [&str; 10] = [
+        "fn ", "struct ", "enum ", "union ", "trait ", "impl", "mod ", "type ", "static ", "const ",
+    ];
+    if !ITEMS.iter().any(|word| body.contains(word)) {
+        return None;
+    }
+    [' ', ';'].into_iter().find_map(|end| {
+        let items = format!("{body}{end}");
+        let tree = parser.parse(items.as_bytes(), None)?;
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+        let holds_items = root.named_children(&mut cursor).any(|c| {
+            c.kind().ends_with("_item")
+                || matches!(c.kind(), "macro_invocation" | "macro_definition")
+        });
+        (holds_items && !root.has_error()).then_some(items)
+    })
 }
 
 /// The Bash grammar reads the `{` of `! { cmd; }`, a negated group, as a command of its own and
@@ -2361,6 +2471,55 @@ mod tests {
             declared_lines("b.js", &chained),
             [("fn f".to_string(), 2, 2), ("fn y".to_string(), 1, 1)]
         );
+    }
+
+    #[test]
+    fn the_items_inside_a_rust_macro_that_wraps_items_are_declared() {
+        let rs = "cfg_rt! {\n    /// Loads.\n    pub fn load() {\n        go();\n    }\n\n    cfg_net! { struct Net; }\n}\n\nimpl S {\n    cfg_io! {\n        fn m(&self) {}\n    }\n}\n\nthread_local! { static CUR: u8 = make() }\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("fn S::m".to_string(), 12, 12),
+                ("fn load".to_string(), 3, 5),
+                ("impl S".to_string(), 10, 14),
+                ("static CUR".to_string(), 16, 16),
+                ("struct Net".to_string(), 7, 7),
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.rs")).unwrap();
+        let calls: Vec<String> = crate::calls::call_sites(rs, &spec)
+            .into_iter()
+            .map(|c| {
+                let within = c.enclosing.map(|s| s.label()).unwrap_or_default();
+                format!("{} {}:{} {within}", c.callee, c.line, c.column)
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "cfg_rt 1:1 ",
+                "go 4:9 fn load",
+                "cfg_net 7:5 ",
+                "cfg_io 11:5 impl S",
+                "thread_local 16:1 ",
+                "make 16:34 static CUR",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_macro_that_holds_no_items_declares_nothing() {
+        for rs in [
+            "fn f() { select! { fn no() {} } }\n",
+            "table! { users { fn no() {} } }\n",
+            "assert_impl! { fn(u8) -> u8 }\n",
+            "rules! { a => { fn no() {} } }\n",
+            "cfg_rt! {",
+            "cfg_rt! { fn no() {}",
+        ] {
+            let found = declared_lines("a.rs", rs);
+            assert!(found.iter().all(|(l, _, _)| l == "fn f"), "{rs}: {found:?}");
+        }
     }
 
     #[test]
