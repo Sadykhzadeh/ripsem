@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Kotlin class with several members on one line, `class C { init { open() } companion object { fun make() = 1 } }`, is declared with its members, where the file failed to parse and the class was lost. The chunking revision moves from 136 to 137, so an index built before this change reads such files again.
 - A Kotlin extension property is named with its receiver, `val String.initial`, as an extension function is, where it was listed as `val initial`. The chunking revision moves from 135 to 136, so an index built before this change reads such files again.
 - A Scala `package object util { def pad .. }` is declared as `object util` and its members under it, `fn util::pad`, where the object was missing and the method was listed as a bare `pad`. The chunking revision moves from 134 to 135, so an index built before this change reads such files again.
 - A Python 3.12 type alias, `type Vec[T] = list[T]`, is declared as `type Vec`. The chunking revision moves from 133 to 134, so an index built before this change reads such files again.

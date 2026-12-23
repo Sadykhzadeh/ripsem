@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 136;
+const REVISION: u32 = 137;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (136, expected),
+            (137, expected),
             "{seen}"
         );
     }
@@ -903,6 +903,12 @@ mod cutting {
                 "fn Repo::a"
             ]
         );
+    }
+
+    #[test]
+    fn a_kotlin_class_with_several_members_on_one_line_is_declared() {
+        let kt = "class C { init { ini() } companion object { fun make() = 1 } }\n";
+        assert_eq!(declared_labels("a.kt", kt), ["class C", "fn C::make"]);
     }
 
     #[test]

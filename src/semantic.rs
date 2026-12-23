@@ -668,15 +668,32 @@ fn join_constructor_lines(text: &str) -> Option<String> {
 
 /// The grammar loses the class around two nested classes written on a line each, such as
 /// `class B { fun build() = Repo(1) }`, because it wants a separator before the closing brace of a
-/// member it cannot end by a line break. `text` with the space before each such brace written as a
-/// `;`, which keeps every byte offset, or `None` when no line has one.
+/// member it cannot end by a line break, and one between two members on a line, as in
+/// `class C { init { open() } companion object {} }`. `text` with the space before each such brace,
+/// and the one between a brace and a member, written as a `;`, which keeps every byte offset, or
+/// `None` when no line has one.
 fn close_one_line_bodies(text: &str) -> Option<String> {
+    const MEMBERS: [&str; 7] = [
+        "companion ",
+        "fun ",
+        "val ",
+        "var ",
+        "init ",
+        "override ",
+        "private ",
+    ];
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
     for line in text.split_inclusive('\n') {
         let mut bytes = line.as_bytes().to_vec();
         for at in line.match_indices(" }").map(|(at, _)| at) {
             if !line[..at].trim().is_empty() {
+                bytes[at] = b';';
+                changed = true;
+            }
+        }
+        for at in line.match_indices("} ").map(|(at, _)| at + 1) {
+            if MEMBERS.iter().any(|word| line[at + 1..].starts_with(word)) {
                 bytes[at] = b';';
                 changed = true;
             }
