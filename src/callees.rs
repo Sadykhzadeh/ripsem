@@ -2,8 +2,8 @@
 //! MCP `find_callees` tool. The call sites are the ones `callers` reads; each
 //! is then matched with the declarations the index holds.
 
-use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -218,6 +218,8 @@ struct Source {
     stub: bool,
     sites: OnceCell<Vec<CallSite>>,
     standings: OnceCell<HashMap<usize, Vec<(String, Standing)>>>,
+    /// What [`Source::gives_name`] told of each type.
+    names: RefCell<HashMap<String, bool>>,
 }
 
 impl Source {
@@ -234,6 +236,7 @@ impl Source {
             stub: rel.ends_with(".pyi"),
             sites: OnceCell::new(),
             standings: OnceCell::new(),
+            names: RefCell::new(HashMap::new()),
         })
     }
 
@@ -243,6 +246,25 @@ impl Source {
         start
             .and_then(|&at| self.text[at..].lines().next())
             .unwrap_or("")
+    }
+
+    /// Whether the file itself gives something the name `name`: `use a::B as
+    /// Name`, `type Name = B`, `using Name = B` or the type parameter `Name: B`.
+    fn gives_name(&self, name: &str) -> bool {
+        if let Some(&known) = self.names.borrow().get(name) {
+            return known;
+        }
+        let in_word = |c: char| c.is_alphanumeric() || c == '_';
+        let given = self.text.match_indices(name).any(|(at, _)| {
+            let (before, after) = (&self.text[..at], &self.text[at + name.len()..]);
+            !before.ends_with(in_word)
+                && !after.starts_with(in_word)
+                && (before.ends_with(" as ")
+                    || after.trim_start().starts_with('=')
+                    || after.starts_with(':') && !after.starts_with("::"))
+        });
+        self.names.borrow_mut().insert(name.to_string(), given);
+        given
     }
 
     /// Its call sites, in source order.
@@ -437,6 +459,20 @@ impl<'a> Sources<'a> {
             self.read.insert(rel.to_string(), source);
         }
         self.read.get(rel)?.as_ref()
+    }
+
+    /// Whether a path starts in the standard library, as `std::fs::read` does.
+    /// Rust's `core` and `alloc` are also names of modules, so one that holds
+    /// any of `all` is meant before the library.
+    fn is_standard(&mut self, qualifier: &[String], from: &str, all: &[Candidate]) -> bool {
+        let lang = self.get(from).map(|source| source.spec.name);
+        match (lang, qualifier.first().map(String::as_str)) {
+            (Some("rust" | "cpp"), Some("std")) => true,
+            (Some("rust"), Some(library @ ("core" | "alloc"))) => {
+                !all.iter().any(|c| is_under(c, library))
+            }
+            _ => false,
+        }
     }
 
     /// What stands before the name of a call, on its line or the one above.
@@ -724,6 +760,8 @@ struct Candidate<'a> {
 /// The callable declarations of the index by the last part of their name.
 pub struct Known<'a> {
     by_leaf: HashMap<&'a str, Vec<Candidate<'a>>>,
+    /// The names of the types and modules it declares.
+    types: HashSet<&'a str>,
 }
 
 impl<'a> Known<'a> {
@@ -731,7 +769,15 @@ impl<'a> Known<'a> {
         let mut by_leaf: HashMap<&str, Vec<Candidate>> = HashMap::new();
         // The declarations of a file come together, so its family is read once.
         let mut last: Option<(&str, Option<&'static str>)> = None;
-        for (path, declaration) in declared.filter(|(_, d)| is_callable(&d.symbol)) {
+        let mut types: HashSet<&str> = HashSet::new();
+        for (path, declaration) in declared {
+            let symbol = &declaration.symbol;
+            if !symbol.is_heading() && symbol.kind != "fn" {
+                types.insert(symbol.leaf());
+            }
+            if !is_callable(symbol) {
+                continue;
+            }
             let family = match last {
                 Some((of, family)) if of == path => family,
                 _ => family_of(path),
@@ -744,12 +790,30 @@ impl<'a> Known<'a> {
                 family,
             });
         }
-        Known { by_leaf }
+        Known { by_leaf, types }
+    }
+
+    /// Whether `name`, written in the file `from`, is a type that neither the
+    /// index nor that file declares or gives a name to.
+    fn is_foreign_type(&self, sources: &mut Sources, name: &str, from: &str) -> bool {
+        let Some(source) = sources.get(from) else {
+            return false;
+        };
+        // `Vec` is a type; `T` may be a type parameter and `LOG` a constant.
+        matches!(
+            source.spec.name,
+            "rust" | "java" | "kotlin" | "scala" | "csharp"
+        ) && name.starts_with(char::is_uppercase)
+            && name.contains(char::is_lowercase)
+            && !self.types.contains(name)
+            && !source.gives_name(name)
     }
 
     /// Where a call leads. Only what is written in the language of the file
     /// `from` the call is in, or in one that is called by name from it,
-    /// answers, and in Rust a macro only a call with a `!`. A qualifier, or the
+    /// answers, and in Rust a macro only a call with a `!`. A path of the standard
+    /// library leads outside, and so does a type declared nowhere when more than
+    /// one declaration has the name of the function. A qualifier, or the
     /// longest end of it that names something, narrows the declarations when
     /// some are named under it, or are functions of the file it names, as
     /// `config::load` is the `load` of `config.rs`; `self` and `this` are the
@@ -770,12 +834,15 @@ impl<'a> Known<'a> {
         let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
             return Resolved::External;
         };
+        if sources.is_standard(qualifier, from, all) {
+            return Resolved::External;
+        }
         let family = match family_of(from) {
             // Go calls a C function as a member of the package `C`.
             Some("go") if matches!(qualifier, [package] if package == "C") => Some("c"),
             family => family,
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut all: Vec<Candidate> = all
             .iter()
             .copied()
@@ -816,6 +883,11 @@ impl<'a> Known<'a> {
                 (Some(owner), _) => {
                     all.retain(|c| is_member_of(&c.declaration.symbol, &owner));
                 }
+                (None, Some(name))
+                    if all.len() > 1 && self.is_foreign_type(sources, name, from) =>
+                {
+                    return Resolved::External;
+                }
                 (None, Some(module)) => narrow(&mut all, |c| is_in_module(c, module)),
                 (None, None) => {}
             }
@@ -849,6 +921,19 @@ fn is_in_module(candidate: &Candidate, name: &str) -> bool {
         && (by_file || by_directory && is_named(path.parent().and_then(Path::file_name)))
 }
 
+/// Whether a declaration is in the module `name` or in one inside it, by the
+/// files and directories of its path or by its own name.
+fn is_under(candidate: &Candidate, name: &str) -> bool {
+    let path = Path::new(candidate.path).with_extension("");
+    path.iter().any(|part| part == name)
+        || candidate
+            .declaration
+            .symbol
+            .name
+            .split("::")
+            .any(|part| part == name)
+}
+
 /// Keeps those `wanted` picks, or all of them when it picks none.
 fn narrow(all: &mut Vec<Candidate>, wanted: impl Fn(&Candidate) -> bool) {
     if all.iter().any(&wanted) {
@@ -869,7 +954,7 @@ pub const TREE_CAP_NOTE: &str = "the call tree stops at 10000 calls; ask with fe
 /// leads to it, so a cycle ends where it comes back, and the list stops at
 /// [`TREE_CAP`] calls.
 pub fn tree(root: &Path, known: &Known, start: &Declared, walk: Walk) -> Tree {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     seen.insert((start.0.clone(), start.1.start_line, start.1.symbol.clone()));
     let mut all = Tree {
         calls: Vec::new(),
@@ -897,7 +982,7 @@ fn open(
     from: &Declared,
     (level, via): (usize, Option<String>),
     walk: Walk,
-    seen: &mut std::collections::HashSet<(String, usize, Symbol)>,
+    seen: &mut HashSet<(String, usize, Symbol)>,
     out: &mut Tree,
     kept: &mut usize,
 ) {
@@ -1358,6 +1443,57 @@ mod tests {
         assert_eq!(written("m", 1), ["x", "y"]);
         let to = |callee: &str| resolve(&known, callee, &[], "b.rs").candidates();
         assert_eq!((to("f"), to("a")), (2, 1));
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_of_a_type_the_index_does_not_declare_is_external() {
+        let rust = "use lib::Far as Near;\nstruct Disk;\nimpl Disk {\n    fn new() {}\n    \
+                    fn read() {}\n}\nstruct Tape;\nimpl Tape {\n    fn new() {}\n}\nfn run<Kind: Make, T: Make>() {\n    Vec::new();\n    \
+                    std::fs::read(p);\n    Disk::new();\n    Near::new();\n    \
+                    Kind::new();\n    T::new();\n    lib::new();\n}\n";
+        assert_eq!(
+            leads(&[("a.rs", rust)], "run"),
+            [
+                "Vec::new -> external",
+                "std::fs::read -> external",
+                "Disk::new -> a.rs:4",
+                "Near::new -> 2",
+                "Kind::new -> 2",
+                "T::new -> 2",
+                "lib::new -> 2",
+            ]
+        );
+        let own = "use crate::core;\nfn run() {\n    core::load();\n    core::disk::read();\n    \
+                   core::mem::swap();\n    alloc::load();\n}\n";
+        let files = [
+            ("src/a.rs", own),
+            ("src/core/mod.rs", "pub fn load() {}\n"),
+            ("src/core/disk.rs", "pub fn read() {}\n"),
+            ("src/b.rs", "pub fn swap() {}\n"),
+        ];
+        assert_eq!(
+            leads(&files, "run"),
+            [
+                "core::load -> src/core/mod.rs:1",
+                "core::disk::read -> src/core/disk.rs:1",
+                "core::mem::swap -> external",
+                "alloc::load -> external",
+            ],
+            "a module of the repository named as a part of the library"
+        );
+        let java = "class A {\n  int max(int a) { return a; }\n  void run() {\n    \
+                    Math.max(1, 2);\n    LOG.max(1);\n  }\n}\n\
+                    class B {\n  int max(int a) { return a; }\n}\n";
+        assert_eq!(
+            leads(&[("A.java", java)], "A::run"),
+            ["Math.max -> external", "LOG.max -> 2"]
+        );
+        let cpp = "void move(int a) {}\nvoid run(int a) {\n  std::move(a);\n  move(a);\n}\n";
+        assert_eq!(
+            leads(&[("a.cpp", cpp)], "run"),
+            ["std::move -> external", "move -> a.cpp:1"]
+        );
     }
 
     #[cfg(feature = "treesitter")]

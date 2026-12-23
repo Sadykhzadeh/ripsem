@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callees` shows a call written with a path of the standard library, `std::fs::read(p)` in Rust or `std::move(x)` in C++, as `external`, and so a call on a type that neither the index nor the file declares, `Box::new(x)` in Rust or `Math.max(a, b)` in Java, Kotlin, Scala and C#, when several declarations share the name: `Box::new` showed `265 declarations`. A type parameter and a name given by `use ... as` or `type X =` are still looked up by the function alone.
 - `callees` leads `new Store(1)` in Java, C# and C++ to the constructor of the class when it has one, where the class and the constructor were `2 declarations` and `--depth` opened neither; a class with none is still where the call leads.
 - The refusal of a name `callees` finds more than once names a qualifier or a file only when it settles which one is meant, with one of the places as the example, and says so when neither does; `find_callees` no longer answers with the command line `ripsem callees Run src/a.rs`.
 - `callees Session` with a Rust `struct Session` and its one `impl Session` lists the calls of the impl block, where it was refused as declared 2 times with the advice to name the file, which holds both; a type with several impl blocks is still refused.
