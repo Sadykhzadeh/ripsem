@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 125;
+const REVISION: u32 = 126;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (125, expected),
+            (126, expected),
             "{seen}"
         );
     }
@@ -1768,6 +1768,18 @@ mod cutting {
                 "var max",
                 "const Limit",
                 "fn load",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_name_of_a_go_package_variable_or_constant_is_declared() {
+        let go = "package main\n\nvar a, b = 1, 2\n\nconst (\n\tC, D = iota, iota\n\tE, _\n)\n\nvar ErrX, ErrY error\n\nvar _ Reader = (*File)(nil)\n\nfunc run() {\n\tvar x, y int\n}\n";
+        assert_eq!(
+            declared_labels("a.go", go),
+            [
+                "var a", "var b", "const C", "const D", "const E", "var ErrX", "var ErrY",
+                "fn run",
             ]
         );
     }

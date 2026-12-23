@@ -1402,6 +1402,27 @@ impl Emitter<'_> {
         ))
     }
 
+    /// The declarations of a node that declares `first` and other names with it, as Go's
+    /// `var a, b = 1, 2` does. Each has the lines of the node.
+    fn declarations_of(
+        &self,
+        node: &Node,
+        first: &Symbol,
+        enclosing: Option<&Symbol>,
+    ) -> Vec<Declaration> {
+        let further = symbol::further_names(node, self.text)
+            .into_iter()
+            .map(|(start, end)| symbol::named(&first.kind, &self.text[start..end], enclosing));
+        std::iter::once(first.clone())
+            .chain(further)
+            .map(|symbol| Declaration {
+                symbol,
+                start_line: symbol::declaration_row(node) + 1,
+                end_line: last_row(node, self.text) + 1,
+            })
+            .collect()
+    }
+
     /// `enclosing` is the declaration being walked, so every piece of a function
     /// too large for one chunk keeps its name. The piece holding its first line
     /// also declares it, which is where a search for the name should land.
@@ -1423,17 +1444,11 @@ impl Emitter<'_> {
         let scope = scope_below(&node, declared.as_ref(), enclosing);
         let first = self.out.len();
         self.walk_children(node, scope, None);
-        if let Some(symbol) = declared
-            && let Some(head) = self.out.get_mut(first)
-        {
-            head.declarations.insert(
-                0,
-                Declaration {
-                    symbol,
-                    start_line: crate::symbol::declaration_row(&node) + 1,
-                    end_line: last_row(&node, self.text) + 1,
-                },
-            );
+        if let Some(symbol) = declared {
+            let made = self.declarations_of(&node, &symbol, enclosing);
+            if let Some(head) = self.out.get_mut(first) {
+                head.declarations.splice(0..0, made);
+            }
         }
     }
 
@@ -1841,11 +1856,7 @@ impl Emitter<'_> {
         }
         let declared = self.declared(&node, enclosing);
         if let Some(symbol) = &declared {
-            out.push(Declaration {
-                symbol: symbol.clone(),
-                start_line: crate::symbol::declaration_row(&node) + 1,
-                end_line: last_row(&node, self.text) + 1,
-            });
+            out.extend(self.declarations_of(&node, symbol, enclosing));
         }
         let scope = scope_below(&node, declared.as_ref(), enclosing);
         if node.child_count() == 0 || self.is_bottom(&node) {

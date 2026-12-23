@@ -155,11 +155,8 @@ pub fn raw_declaration(
     if let Some(span) = kotlin_enum_entry(node, node_kind) {
         return Some(("enum", span));
     }
-    if let Some(span) = go_package_variable(node, node_kind) {
-        return Some(("var", span));
-    }
-    if node_kind == "const_spec" && inside_body(node, &GO_BODIES) {
-        return None;
+    if let Some((kind, names)) = several_names(node, node_kind, text) {
+        return names.first().map(|&name| (kind, name));
     }
     if matches!(node_kind, "const_item" | "static_item") && inside_body(node, &RUST_BODIES) {
         return None;
@@ -219,6 +216,45 @@ fn rust_flags_kind(node: &tree_sitter::Node, node_kind: &str, text: &str) -> Opt
             .then_some("const"),
         _ => None,
     }
+}
+
+/// The names a node declares after the one [`raw_declaration`] gives, which are of the same kind:
+/// `b` in Go's `var a, b = 1, 2`.
+#[cfg(feature = "treesitter")]
+pub fn further_names(node: &tree_sitter::Node, text: &str) -> Vec<(usize, usize)> {
+    several_names(node, node.kind(), text)
+        .map(|(_, names)| names.into_iter().skip(1).collect())
+        .unwrap_or_default()
+}
+
+/// What a node that can declare several names at once declares, or None for any other node. The
+/// names are empty where it declares none, as in a function body.
+#[cfg(feature = "treesitter")]
+fn several_names(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+    text: &str,
+) -> Option<(&'static str, Vec<(usize, usize)>)> {
+    match node_kind {
+        "var_spec" => Some(("var", go_names(node, text))),
+        "const_spec" => Some(("const", go_names(node, text))),
+        _ => None,
+    }
+}
+
+/// The names of a Go variable or constant at the top of a file. One inside a function is not
+/// declared, as a Rust `let` is not, and neither is `_`, as in `var _ Reader = (*File)(nil)`.
+#[cfg(feature = "treesitter")]
+fn go_names(node: &tree_sitter::Node, text: &str) -> Vec<(usize, usize)> {
+    if inside_body(node, &GO_BODIES) {
+        return Vec::new();
+    }
+    let mut cursor = node.walk();
+    node.children_by_field_name("name", &mut cursor)
+        .filter(|name| name.is_named())
+        .map(|name| (name.start_byte(), name.end_byte()))
+        .filter(|&(start, end)| &text[start..end] != "_")
+        .collect()
 }
 
 /// A Ruby method that a class declares by a call, with no receiver: each symbol of
@@ -355,24 +391,6 @@ fn inside_body(node: &tree_sitter::Node, bodies: &[&str]) -> bool {
         above = at.parent();
     }
     false
-}
-
-/// A Go variable at the top of a file is declared as a package-level constant
-/// is, and a variable inside a function is not, as a Rust `let` is not.
-#[cfg(feature = "treesitter")]
-fn go_package_variable(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
-    if node_kind != "var_spec" {
-        return None;
-    }
-    let mut declaration = node.parent()?;
-    if declaration.kind() == "var_spec_list" {
-        declaration = declaration.parent()?;
-    }
-    if declaration.kind() != "var_declaration" || declaration.parent()?.kind() != "source_file" {
-        return None;
-    }
-    let name = node.child_by_field_name("name")?;
-    Some((name.start_byte(), name.end_byte()))
 }
 
 /// Kotlin declares an `interface`, a `fun interface` and an `enum class` as a
