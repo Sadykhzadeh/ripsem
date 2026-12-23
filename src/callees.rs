@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use crate::callers::Found;
+use crate::callers::{Found, without_raw_prefix};
 use crate::calls::{self, CallSite};
 use crate::symbol::{Declaration, Symbol};
 use crate::walk;
@@ -230,6 +230,17 @@ pub fn calls_in(root: &Path, rel: &str, declaration: &Declaration) -> Vec<(Found
     Sources::new(root).calls_in(rel, declaration)
 }
 
+/// Whether a declaration sits in one that `owner` names, whole or by its last
+/// parts: `auth::Session::refresh` is a member of `Session`.
+fn is_member_of(symbol: &Symbol, owner: &str) -> bool {
+    let Some((within, _)) = symbol.name.rsplit_once("::") else {
+        return false;
+    };
+    within
+        .strip_suffix(owner)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
+}
+
 /// The callable declarations of the index by the last part of their name.
 pub struct Known<'a> {
     by_leaf: HashMap<&'a str, Vec<(&'a str, &'a Declaration)>>,
@@ -239,7 +250,8 @@ impl<'a> Known<'a> {
     pub fn new(declared: impl Iterator<Item = (&'a str, &'a Declaration)>) -> Self {
         let mut by_leaf: HashMap<&str, Vec<(&str, &Declaration)>> = HashMap::new();
         for (path, d) in declared.filter(|(_, d)| is_callable(&d.symbol)) {
-            by_leaf.entry(d.symbol.leaf()).or_default().push((path, d));
+            let leaf = without_raw_prefix(d.symbol.leaf());
+            by_leaf.entry(leaf).or_default().push((path, d));
         }
         Known { by_leaf }
     }
@@ -250,7 +262,7 @@ impl<'a> Known<'a> {
     /// several that remain, those in the file `from` the call is in are kept
     /// when it holds any.
     pub fn resolve(&self, callee: &str, qualifier: &[String], from: &str) -> Resolved {
-        let Some(all) = self.by_leaf.get(callee) else {
+        let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
             return Resolved::External;
         };
         let mut seen = std::collections::HashSet::new();
@@ -259,11 +271,11 @@ impl<'a> Known<'a> {
             .filter(|(path, d)| seen.insert((*path, d.start_line, d.end_line)))
             .collect();
         if !qualifier.is_empty() {
-            let wanted = format!("{}::{callee}", qualifier.join("::"));
+            let wanted = qualifier.join("::");
             let named: Vec<&(&str, &Declaration)> = all
                 .iter()
                 .copied()
-                .filter(|(_, d)| d.symbol.is_named(&wanted))
+                .filter(|(_, d)| is_member_of(&d.symbol, &wanted))
                 .collect();
             if !named.is_empty() {
                 all = named;
@@ -434,6 +446,8 @@ mod tests {
         };
         assert_eq!((path.as_str(), d.start_line), ("b.rs", 4));
         assert_eq!(index.resolve("solo", &[], "z.rs").candidates(), 1);
+        assert_eq!(index.resolve("r#solo", &[], "z.rs").candidates(), 1);
+        assert_eq!(index.resolve("r#load", &q(&["B"]), "z.rs").candidates(), 1);
         assert_eq!(index.resolve("B", &[], "z.rs"), Resolved::External);
         let Resolved::One((path, _)) = index.resolve("load", &[], "a.rs") else {
             panic!("a call in a.rs reads the load in a.rs");

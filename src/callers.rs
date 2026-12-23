@@ -47,6 +47,7 @@ impl Query {
                 true => s.strip_suffix(['?', '!']).unwrap_or(s),
                 false => s,
             };
+            let s = without_raw_prefix(s);
             !s.is_empty()
                 && !s.starts_with('-')
                 && !s.ends_with('-')
@@ -72,8 +73,9 @@ impl Query {
     /// Whether a call site is one the query names. The site's qualifier must
     /// end with the query's, so `crate::index::Index::load` answers
     /// `Index::load`. A query without a qualifier takes every call of the name.
+    /// Rust's `r#type` and `type` are one name, on either side.
     pub fn matches(&self, site: &CallSite) -> bool {
-        if site.callee != self.callee {
+        if without_raw_prefix(&site.callee) != without_raw_prefix(&self.callee) {
             return false;
         }
         // A script named by its file name answers a query that names the file,
@@ -82,8 +84,17 @@ impl Query {
             return false;
         }
         let (have, want) = (&site.qualifier, &self.qualifier);
-        have.len() >= want.len() && have[have.len() - want.len()..] == want[..]
+        have.len() >= want.len()
+            && have[have.len() - want.len()..]
+                .iter()
+                .zip(want)
+                .all(|(have, want)| without_raw_prefix(have) == without_raw_prefix(want))
     }
+}
+
+/// The name of a Rust raw identifier: `type` for `r#type`.
+pub(crate) fn without_raw_prefix(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
 }
 
 /// `load` for `load()`. The parentheses of `operator()` are its name.
@@ -139,7 +150,7 @@ fn in_file(root: &Path, rel: &str, query: &Query) -> Vec<Found> {
     let Some(spec) = crate::lang::detect_text(Path::new(rel), &text) else {
         return Vec::new();
     };
-    if !has_word(&text, query.callee.as_str()) {
+    if !has_word(&text, without_raw_prefix(&query.callee)) {
         return Vec::new();
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -201,7 +212,7 @@ fn in_file_each(root: &Path, rel: &str, queries: &[Query]) -> Vec<(usize, Found)
         return Vec::new();
     };
     let present: Vec<usize> = (0..queries.len())
-        .filter(|&at| has_word(&text, queries[at].callee.as_str()))
+        .filter(|&at| has_word(&text, without_raw_prefix(&queries[at].callee)))
         .collect();
     if present.is_empty() {
         return Vec::new();
@@ -345,6 +356,50 @@ mod tests {
         for raw in ["!valid", "?x", "a?b", "a!!", "Index?::load"] {
             assert!(Query::parse(raw).is_err(), "{raw}");
         }
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_rust_raw_identifier_is_found_with_and_without_its_prefix() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "a.rs",
+            "fn f() {\n    r#type();\n    r#go();\n    go();\n    r#mod::load();\n}\n",
+        );
+        let lines = |raw: &str| -> Vec<usize> {
+            let query = Query::parse(raw).unwrap();
+            find(dir.path(), &["a.rs"], &query)
+                .iter()
+                .map(|f| f.site.line)
+                .collect()
+        };
+        for (raw, found) in [
+            ("type", vec![2]),
+            ("r#type", vec![2]),
+            ("go", vec![3, 4]),
+            ("r#go", vec![3, 4]),
+            ("mod::load", vec![5]),
+            ("r#mod::load", vec![5]),
+            ("other::load", vec![]),
+        ] {
+            assert_eq!(lines(raw), found, "{raw}");
+        }
+        for raw in ["r#", "r#r#go", "x#go", "#go"] {
+            assert!(Query::parse(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_climb_goes_through_a_function_named_by_a_raw_identifier() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write(
+            "a.rs",
+            "fn r#match() {\n    go();\n}\nfn top() {\n    r#match();\n}\n",
+        );
+        let (up, _) = find_up(dir.path(), &["a.rs"], &Query::parse("go").unwrap(), 3);
+        let places: Vec<(usize, usize)> = up.iter().map(|u| (u.depth, u.found.site.line)).collect();
+        assert_eq!(places, [(1, 2), (2, 5)]);
     }
 
     #[cfg(feature = "treesitter")]
