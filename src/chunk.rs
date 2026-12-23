@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 130;
+const REVISION: u32 = 131;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (130, expected),
+            (131, expected),
             "{seen}"
         );
     }
@@ -1859,6 +1859,31 @@ mod cutting {
         assert_eq!(declared_labels("a.js", js), ["fn parse"]);
         let py = "double = lambda x: x * 2\n\ndef run():\n    helper = lambda x: x\n    return helper(1)\n";
         assert_eq!(declared_labels("a.py", py), ["fn double", "fn run"]);
+    }
+
+    #[test]
+    fn a_class_or_function_that_is_the_whole_module_is_declared_once_by_its_own_name() {
+        for (js, expected) in [
+            (
+                "module.exports = class Store {\n  load() {}\n};\n",
+                vec!["class Store", "fn Store::load"],
+            ),
+            (
+                "exports = module.exports = function createApp() {\n};\n",
+                vec!["fn createApp"],
+            ),
+            ("module.exports = function () {};\n", vec!["fn exports"]),
+            (
+                "const Final = exports.default = class NodePath {\n  get() {}\n};\n",
+                vec!["class NodePath", "fn NodePath::get"],
+            ),
+            (
+                "const A = class B {\n  load() {}\n};\n",
+                vec!["class A", "fn A::load"],
+            ),
+        ] {
+            assert_eq!(declared_labels("a.js", js), expected, "{js}");
+        }
     }
 
     #[test]

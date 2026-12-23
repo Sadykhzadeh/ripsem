@@ -180,6 +180,9 @@ pub fn raw_declaration(
         let (start, end) = declared_name(node)?;
         return (&text[start..end] != "_").then_some((kind, (start, end)));
     }
+    if node_kind == "class" && is_bound_class(node, text) {
+        return None;
+    }
     match is_binding(node_kind) {
         true => {
             let name = bound_function_name(node, text)?;
@@ -956,6 +959,16 @@ pub fn receiver_name(node: &tree_sitter::Node, text: &str) -> Option<String> {
     (name != "_").then(|| name.to_string())
 }
 
+/// Whether a class expression is declared by what it is bound to, `const A = class B {}`, so its own
+/// name declares nothing more.
+#[cfg(feature = "treesitter")]
+fn is_bound_class(node: &tree_sitter::Node, text: &str) -> bool {
+    node.child_by_field_name("name").is_some()
+        && node
+            .parent()
+            .is_some_and(|p| is_binding(p.kind()) && bound_function_name(&p, text).is_some())
+}
+
 /// The function or class a value is, or the function a wrapper is given first, as in
 /// `memo(forwardRef((props, ref) => ..))` and `debounce(() => .., 100)`: the name bound to the
 /// call is the one the function is called by. Other calls give a result, as `list.map((x) => ..)`
@@ -1001,7 +1014,7 @@ fn bound_function_name(node: &tree_sitter::Node, text: &str) -> Option<(usize, u
     let value = node
         .child_by_field_name("value")
         .or_else(|| node.child_by_field_name("right"))?;
-    held_function(value, text)?;
+    let held = held_function(value, text)?;
     let statement = node.parent()?;
     // A Python class body is a `block` too, and a lambda bound there is a method.
     if statement.parent().is_some_and(|block| {
@@ -1011,6 +1024,16 @@ fn bound_function_name(node: &tree_sitter::Node, text: &str) -> Option<(usize, u
                 .is_some_and(|owner| owner.kind() == "class_definition")
     }) {
         return None;
+    }
+    // `module.exports = class Store {}` is the class `Store`, not one named `exports`.
+    if let Some(target) = node.child_by_field_name("left")
+        && matches!(
+            &text[target.start_byte()..target.end_byte()],
+            "module.exports" | "exports.default"
+        )
+        && let Some(name) = held.child_by_field_name("name")
+    {
+        return Some((name.start_byte(), name.end_byte()));
     }
     // `module.exports.parse = ...` is named by its last property, `parse`.
     let names: Vec<tree_sitter::Node> = match node.child_by_field_name("left") {
