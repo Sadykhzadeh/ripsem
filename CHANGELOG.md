@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callees --depth` parses a file once however many of its declarations the tree opens, where each one it opened read and parsed the whole file again: the tree of 8 levels under one function of a Rust parser takes 0.4 s where it took 5.4 s, with the same calls.
 - `ripsem model set potion-code-16M-v2` picks a static code model (MIT licence, 32 MB): a text is embedded as the mean of one learned vector per token, so a chunk costs a tokenisation and a few hundred additions and the ONNX runtime is not used. The files are fetched at a pinned revision and checked against a pinned size and SHA-256 before they are read, and a file that does not match is removed. The default model is unchanged.
 - A C or C++ `#define` with a blank after its name and no body, `#define E ` then `#define F()`, no longer lists the calls of the next line as made in the macro `E`.
 - A PHP file with more than one file-scoped namespace, `namespace A;` then functions and classes, then `namespace B;`, declares what comes before the second one under `A`, where a class or function after the first declaration in a chunk was named without it (`class C`, not `class A::C`); an index built before is cut again.

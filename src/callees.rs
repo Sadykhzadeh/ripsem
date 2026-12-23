@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use crate::callers::Found;
-use crate::calls;
+use crate::calls::{self, CallSite};
 use crate::symbol::{Declaration, Symbol};
 use crate::walk;
 
@@ -153,32 +153,81 @@ fn written_in(line: &str, column: usize, callee: &str) -> String {
     }
 }
 
+/// A source file as a call tree reads it.
+struct Source {
+    lines: Vec<String>,
+    /// Its call sites, in source order.
+    sites: Vec<CallSite>,
+}
+
+impl Source {
+    /// None for a file that is gone or in no language with call syntax.
+    fn read(root: &Path, rel: &str) -> Option<Source> {
+        let bytes = std::fs::read(root.join(rel)).ok()?;
+        let text = walk::decode_text(&bytes);
+        let spec = crate::lang::detect_text(Path::new(rel), &text)?;
+        Some(Source {
+            lines: text.lines().map(str::to_string).collect(),
+            sites: calls::call_sites(&text, &spec),
+        })
+    }
+}
+
+/// The files a call tree has read, each parsed once however many of its
+/// declarations the tree opens.
+struct Sources<'a> {
+    root: &'a Path,
+    read: HashMap<String, Option<Source>>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(root: &'a Path) -> Self {
+        Sources {
+            root,
+            read: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, rel: &str) -> Option<&Source> {
+        if !self.read.contains_key(rel) {
+            let source = Source::read(self.root, rel);
+            self.read.insert(rel.to_string(), source);
+        }
+        self.read.get(rel)?.as_ref()
+    }
+
+    /// The calls whose name sits within the lines of `declaration` in the file
+    /// `rel`, in source order, those of a function nested in it included, each
+    /// with the callee as the line wrote it.
+    fn calls_in(&mut self, rel: &str, declaration: &Declaration) -> Vec<(Found, String)> {
+        let Some(source) = self.get(rel) else {
+            return Vec::new();
+        };
+        let from = source
+            .sites
+            .partition_point(|site| site.line < declaration.start_line);
+        source.sites[from..]
+            .iter()
+            .take_while(|site| site.line <= declaration.end_line)
+            .map(|site| {
+                let whole = source.lines.get(site.line - 1).map_or("", String::as_str);
+                let written = written_in(whole, site.column, &site.callee);
+                let found = Found {
+                    path: rel.to_string(),
+                    text: whole.trim().to_string(),
+                    site: site.clone(),
+                };
+                (found, written)
+            })
+            .collect()
+    }
+}
+
 /// The calls whose name sits within the lines of `declaration` in the file
 /// `rel`, in source order, those of a function nested in it included, each
 /// with the callee as the line wrote it.
 pub fn calls_in(root: &Path, rel: &str, declaration: &Declaration) -> Vec<(Found, String)> {
-    let Ok(bytes) = std::fs::read(root.join(rel)) else {
-        return Vec::new();
-    };
-    let text = walk::decode_text(&bytes);
-    let Some(spec) = crate::lang::detect_text(Path::new(rel), &text) else {
-        return Vec::new();
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    calls::call_sites(&text, &spec)
-        .into_iter()
-        .filter(|site| declaration.start_line <= site.line && site.line <= declaration.end_line)
-        .map(|site| {
-            let whole = lines.get(site.line - 1).copied().unwrap_or("");
-            let written = written_in(whole, site.column, &site.callee);
-            let found = Found {
-                path: rel.to_string(),
-                text: whole.trim().to_string(),
-                site,
-            };
-            (found, written)
-        })
-        .collect()
+    Sources::new(root).calls_in(rel, declaration)
 }
 
 /// The callable declarations of the index by the last part of their name.
@@ -260,7 +309,7 @@ pub fn tree(root: &Path, known: &Known, start: &Declared, walk: Walk) -> Tree {
     };
     let mut kept = 0;
     open(
-        root,
+        &mut Sources::new(root),
         known,
         start,
         (1, None),
@@ -274,7 +323,7 @@ pub fn tree(root: &Path, known: &Known, start: &Declared, walk: Walk) -> Tree {
 
 #[allow(clippy::too_many_arguments)]
 fn open(
-    root: &Path,
+    sources: &mut Sources,
     known: &Known,
     from: &Declared,
     (level, via): (usize, Option<String>),
@@ -283,7 +332,7 @@ fn open(
     out: &mut Tree,
     kept: &mut usize,
 ) {
-    for (found, written) in calls_in(root, &from.0, &from.1) {
+    for (found, written) in sources.calls_in(&from.0, &from.1) {
         let resolved = known.resolve(&found.site.callee, &found.site.qualifier, &found.path);
         let place = format!("{}:{}:{}", found.path, found.site.line, found.site.column);
         let next = match &resolved {
@@ -309,7 +358,7 @@ fn open(
         {
             out.opened.push(target.0.clone());
             open(
-                root,
+                sources,
                 known,
                 &target,
                 (level + 1, Some(place)),
