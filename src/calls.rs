@@ -313,7 +313,9 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
                 _ => qualifier,
             };
             let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
-                ("php", "self" | "static", Some(owner)) if qualifier.is_empty() => {
+                ("php", "self" | "static", Some(owner)) | ("rust", "Self", Some(owner))
+                    if qualifier.is_empty() =>
+                {
                     split_path(owner)
                 }
                 // `new` in a module is a method of the class the module is mixed into.
@@ -4247,5 +4249,19 @@ mod tests {
         let c = "int f(const char *s, ...) __attribute__((format(printf, 1, 2)));\nstruct S { int x; } __attribute__((aligned(16)));\nint g(void) { return f(\"a\"); }\n";
         assert_eq!(sites("a.c", c), ["f 3:22 in fn g"]);
         assert_eq!(sites("a.cpp", c), ["f 3:22 in fn g"]);
+    }
+
+    #[test]
+    fn rust_self_built_in_an_impl_is_a_call_of_its_type() {
+        let src = "struct P(u8);\nimpl P {\n    fn new() -> Self {\n        Self(1)\n    }\n}\nimpl Tr for S {\n    fn new() -> Self {\n        check!(Self(2));\n        Self { x: 1 }\n    }\n}\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "P 4:9 in fn P::new",
+                "check 9:9 in fn S::new",
+                "S 9:16 in fn S::new",
+                "S 10:9 in fn S::new",
+            ]
+        );
     }
 }
