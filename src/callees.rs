@@ -103,8 +103,9 @@ fn is_callable(symbol: &Symbol) -> bool {
 
 /// The one declaration a name asks about among `found`. A function is
 /// preferred to the type and impl blocks of the same name, so `load` is
-/// `Index::load` and not also `impl Index`; more than one of the same sort is
-/// a refusal that lists them.
+/// `Index::load` and not also `impl Index`, and the one impl block of a type to
+/// the type, whose own lines call nothing; more than one of the same sort is a
+/// refusal that lists them.
 pub fn choose(name: &str, found: Vec<Declared>) -> Result<Option<Declared>> {
     let functions = found.iter().filter(|(_, d)| d.symbol.kind == "fn").count();
     let mut pool: Vec<Declared> = match functions {
@@ -114,6 +115,14 @@ pub fn choose(name: &str, found: Vec<Declared>) -> Result<Option<Declared>> {
             .filter(|(_, d)| d.symbol.kind == "fn")
             .collect(),
     };
+    let impls = pool.iter().filter(|(_, d)| d.is_extension()).count();
+    let one_type = pool.iter().all(|(_, d)| {
+        (d.is_extension() || matches!(d.symbol.kind.as_str(), "struct" | "enum" | "union"))
+            && d.symbol.name == pool[0].1.symbol.name
+    });
+    if impls == 1 && one_type {
+        pool.retain(|(_, d)| d.is_extension());
+    }
     match pool.len() {
         0 => Ok(None),
         1 => Ok(pool.pop()),
@@ -924,6 +933,21 @@ mod tests {
         ]);
         let (path, d) = choose("load", found).unwrap().unwrap();
         assert_eq!((path.as_str(), d.start_line), ("a.rs", 5));
+    }
+
+    #[test]
+    fn the_one_impl_block_of_a_type_is_chosen_over_the_type() {
+        let mut found = known(&[
+            ("a.rs", declaration("struct", "Session", 1, 3)),
+            ("a.rs", declaration("impl", "Session", 5, 9)),
+        ]);
+        let (_, d) = choose("Session", found.clone()).unwrap().unwrap();
+        assert_eq!((d.symbol.kind.as_str(), d.start_line), ("impl", 5));
+        found.push(("b.rs".into(), declaration("impl", "Session", 1, 4)));
+        assert!(choose("Session", found.clone()).is_err(), "two impl blocks");
+        found.pop();
+        found.push(("b.rs".into(), declaration("struct", "web::Session", 1, 4)));
+        assert!(choose("Session", found).is_err(), "two types");
     }
 
     #[test]
