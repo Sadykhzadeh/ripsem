@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 147;
+const REVISION: u32 = 148;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (147, expected),
+            (148, expected),
             "{seen}"
         );
     }
@@ -2344,6 +2344,37 @@ mod cutting {
                 "class app::W",
                 "var app::W::total",
                 "var pi",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_c_function_headed_by_a_macro_is_named_by_what_the_macro_is_given() {
+        let c = "SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf,\n\t\tsize_t, count)\n{\n\treturn g(fd);\n}\nMODULE_LICENSE(\"GPL\");\nLIST_HEAD(all);\n";
+        assert_eq!(declared_labels("a.c", c), ["fn read"]);
+        let read = &chunk_source(Path::new("a.c"), c, &Config::default())[0].declarations[0];
+        assert_eq!((read.start_line, read.end_line), (1, 5));
+        let spec = crate::lang::detect(Path::new("a.c")).unwrap();
+        let call = &crate::calls::call_sites(c, &spec)[0];
+        assert_eq!(
+            (
+                call.callee.as_str(),
+                call.enclosing.as_ref().map(Symbol::label)
+            ),
+            ("g", Some("fn read".to_string()))
+        );
+        let cpp = "TEST(Suite, First) {\n  a();\n}\nTEST_F(Fix, Second) {\n  b();\n}\nTEST_CASE(\"adds (two)\", \"[math]\") {\n  c();\n}\nBENCHMARK_F(Fix, Run)(State& s) {\n}\nBOOST_AUTO_TEST_CASE(boosted) {\n}\nstruct RGB {\n  RGB(Color) {}\n};\nvoid run() {\n  TEST(A, b);\n}\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "fn Suite::First",
+                "fn Fix::Second",
+                "fn adds (two)",
+                "fn Fix::Run",
+                "fn boosted",
+                "struct RGB",
+                "fn RGB::RGB",
+                "fn run",
             ]
         );
     }

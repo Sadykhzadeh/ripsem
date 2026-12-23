@@ -81,6 +81,11 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         .then(|| blank_negated_groups(text))
         .flatten();
     let bash_text = negated.as_deref().unwrap_or(text);
+    let defined = matches!(spec.name, "c" | "cpp")
+        .then(|| read_macro_definitions(text))
+        .flatten();
+    let text = defined.as_deref().unwrap_or(text);
+    let bash_text = defined.as_deref().unwrap_or(bash_text);
     let tree = parser.parse(bash_text.as_bytes(), None)?;
     if spec.name == "rust" {
         return Some(open_item_macros(text, tree, &mut parser));
@@ -829,6 +834,27 @@ fn blank_qt_sections(text: &str) -> Option<String> {
         }
     }
     changed.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+/// The grammar reads `SYSCALL_DEFINE3(read, unsigned int, fd) {..}` and `TEST_CASE("adds") {..}` as
+/// a call and a block. `text` with the second letter of such a macro and its arguments written as
+/// spaces, `S SCALL_DEFINE3( ) {..}`, a function with a return type, which keeps every byte offset;
+/// [`symbol::raw_declaration`] names the function by the source. `None` when it has none.
+fn read_macro_definitions(text: &str) -> Option<String> {
+    let mut out: Option<Vec<u8>> = None;
+    let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
+    for at in starts {
+        if let Some(made) = symbol::macro_definition(text, at).filter(|m| m.direct) {
+            let bytes = out.get_or_insert_with(|| text.as_bytes().to_vec());
+            bytes[at + 1] = b' ';
+            for b in &mut bytes[made.arguments.0..made.arguments.1] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+        }
+    }
+    out.and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// Whether `word` reads as a macro: upper case with an underscore, such as `SPDLOG_API` or

@@ -162,6 +162,13 @@ pub fn raw_declaration(
     if let Some(span) = kotlin_enum_entry(node, node_kind) {
         return Some(("enum", span));
     }
+    if node_kind == "function_definition"
+        && node.start_position().column == 0
+        && let Some(span) = macro_definition(text, node.start_byte())
+            .and_then(|made| made.name(text, node.start_byte()))
+    {
+        return Some(("fn", span));
+    }
     if let Some((kind, names)) = several_names(node, node_kind, text) {
         return names.first().map(|&name| (kind, name));
     }
@@ -241,6 +248,111 @@ fn rust_flags_kind(node: &tree_sitter::Node, node_kind: &str, text: &str) -> Opt
             .then_some("const"),
         _ => None,
     }
+}
+
+/// A C or C++ function whose head is a macro call: `TEST(Suite, First) {` or
+/// `SYSCALL_DEFINE3(read, unsigned int, fd) {`.
+#[cfg(feature = "treesitter")]
+pub struct MacroDefinition {
+    /// The bytes between the parentheses.
+    pub arguments: (usize, usize),
+    /// Whether the body comes right after them, and not after parameters of its own as in
+    /// `BENCHMARK_F(Fixture, Run)(State& s) {`.
+    pub direct: bool,
+}
+
+/// The macro that heads a function at `at`, the start of a line: a name in upper case, its
+/// arguments and a brace. None for any other text.
+#[cfg(feature = "treesitter")]
+pub fn macro_definition(text: &str, at: usize) -> Option<MacroDefinition> {
+    let bytes = text.as_bytes();
+    let word = bytes[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || **b == b'_')
+        .count();
+    let open = at + word;
+    if word < 3 || bytes.get(open) != Some(&b'(') || bytes[at..open].iter().all(|b| *b == b'_') {
+        return None;
+    }
+    let past_blanks = |from: usize| {
+        let skipped = bytes[from..].iter().take_while(|b| b.is_ascii_whitespace());
+        from + skipped.count()
+    };
+    let close = closing_parenthesis(bytes, open)?;
+    let mut next = past_blanks(close + 1);
+    let direct = bytes.get(next) != Some(&b'(');
+    if !direct {
+        next = past_blanks(closing_parenthesis(bytes, next)? + 1);
+    }
+    (bytes.get(next) == Some(&b'{')).then_some(MacroDefinition {
+        arguments: (open + 1, close),
+        direct,
+    })
+}
+
+/// Where the parenthesis opened at `open` closes, past the ones in string and character constants.
+#[cfg(feature = "treesitter")]
+fn closing_parenthesis(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut at = open;
+    while at < bytes.len() {
+        match (quote, bytes[at]) {
+            (Some(_), b'\\') => at += 1,
+            (Some(q), b) if b == q => quote = None,
+            (Some(_), b'\n') => return None,
+            (Some(_), _) => {}
+            (None, b @ (b'"' | b'\'')) => quote = Some(b),
+            (None, b'(') => depth += 1,
+            (None, b')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            // A statement ends before the call does: this is no macro call.
+            (None, b';' | b'{' | b'}') => return None,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+#[cfg(feature = "treesitter")]
+impl MacroDefinition {
+    /// The bytes of the name the macro, written at `at`, gives its function: the text of a string,
+    /// as in `TEST_CASE("adds")`, both names of a test in a suite or a method of a class, `Suite,
+    /// First`, which [`named`] joins, and else the first argument.
+    fn name(&self, text: &str, at: usize) -> Option<(usize, usize)> {
+        let (from, to) = self.arguments;
+        let span = |part: &str| {
+            let start = part.as_ptr() as usize - text.as_ptr() as usize;
+            (start, start + part.len())
+        };
+        let arguments = text[from..to].trim();
+        if let Some(string) = arguments.strip_prefix('"') {
+            let name = &string[..string.find('"')?];
+            return (!name.is_empty()).then(|| span(name));
+        }
+        let mut parts = arguments.split(',').map(str::trim);
+        let first = parts.next().filter(|p| is_plain_name(p))?;
+        let macro_name = &text[at..from - 1];
+        let pairs = macro_name.ends_with("_F")
+            || macro_name.ends_with("_P")
+            || macro_name.contains("METHOD")
+            || (macro_name.contains("TEST") && !macro_name.contains("TEST_CASE"));
+        match (parts.next().filter(|p| is_plain_name(p)), parts.next()) {
+            (Some(_), None) if pairs => Some(span(arguments)),
+            _ => Some(span(first)),
+        }
+    }
+}
+
+#[cfg(feature = "treesitter")]
+fn is_plain_name(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The names a node declares after the one [`raw_declaration`] gives, which are of the same kind:
@@ -768,6 +880,13 @@ pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
     let name = match anonymous_given_name(name) {
         Some(given) => std::borrow::Cow::Owned(given),
         None => without_template_arguments(name),
+    };
+    // `TEST(Suite, First)` makes the test `First` of `Suite`.
+    let name = match name.split_once(',') {
+        Some((suite, test)) if is_plain_name(suite.trim()) && is_plain_name(test.trim()) => {
+            format!("{}::{}", suite.trim(), test.trim()).into()
+        }
+        _ => name,
     };
     // Scala's auxiliary constructor is declared as `def this(...)`; it is the
     // constructor of the class it sits in, named as Java's and Kotlin's are.
