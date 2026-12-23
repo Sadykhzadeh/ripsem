@@ -531,6 +531,8 @@ struct Called<'a> {
     qualifier: &'a [String],
     /// The file the call is in.
     from: &'a str,
+    /// The declaration the call is in.
+    within: Option<&'a Symbol>,
     /// It is written `callee!`, so in Rust it is a call of a macro.
     bang: bool,
 }
@@ -575,7 +577,8 @@ impl<'a> Known<'a> {
     /// answers, and in Rust a macro only a call with a `!`. A qualifier, or the
     /// longest end of it that names something, narrows the declarations when
     /// some are named under it, or are functions of the file it names, as
-    /// `config::load` is the `load` of `config.rs`; otherwise the name alone
+    /// `config::load` is the `load` of `config.rs`; `self` and `this` are the
+    /// type the call sits in, when that has the method; otherwise the name alone
     /// decides, since the type of a receiver is not known. Of several that
     /// remain, those in `from` are kept when it holds any, and a declaration
     /// with no body gives way to the one with it, see [`Sources::settle`].
@@ -584,6 +587,7 @@ impl<'a> Known<'a> {
             callee,
             qualifier,
             from,
+            within,
             bang,
         } = call;
         let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
@@ -612,7 +616,13 @@ impl<'a> Known<'a> {
             .filter(|c| seen.insert((c.path, c.declaration.start_line, c.declaration.end_line)))
             .collect();
         let pool = all.clone();
-        if !qualifier.is_empty() {
+        let own_type = within
+            .and_then(|within| within.name.rsplit_once("::"))
+            .map(|(owner, _)| owner)
+            .filter(|_| matches!(qualifier, [word] if word == "self" || word == "this"));
+        if let Some(owner) = own_type {
+            narrow(&mut all, |c| is_member_of(&c.declaration.symbol, owner));
+        } else if !qualifier.is_empty() {
             // Of `crate::index::Index` a declaration may name `Index` alone, so the
             // qualifier is cut from its front until something sits in it.
             let owner = (0..qualifier.len())
@@ -712,6 +722,7 @@ fn open(
             callee: &found.site.callee,
             qualifier: &found.site.qualifier,
             from: &found.path,
+            within: found.site.enclosing.as_ref(),
             bang: sources.has_bang(&found),
         };
         let resolved = known.resolve(sources, call);
@@ -780,6 +791,7 @@ mod tests {
             callee,
             qualifier,
             from,
+            within: None,
             bang: false,
         };
         index.resolve(&mut sources, call)
@@ -986,8 +998,7 @@ mod tests {
                       void Store::idle() {\n}\nvoid idle() {\n}\n";
         assert_eq!(
             leads(&[("s.hpp", header), ("s.cpp", source)], "Store::load"),
-            ["this->idle -> 2"],
-            "the name alone also names the free function in the file"
+            ["this->idle -> s.cpp:5"]
         );
         let one = "class A {\n  void f();\n  void g();\n};\nvoid A::f() {\n  A::g();\n}\n\
                    void A::g() {\n}\n";
@@ -1068,6 +1079,48 @@ mod tests {
                 "Shape -> external",
             ]
         );
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_on_the_own_type_leads_to_its_method_when_it_has_one() {
+        const CASES: &[(&str, &str, &str)] = &[
+            (
+                "a.rs",
+                "impl A {\n    fn f(&self) {\n        self.g();\n        self.h();\n    }\n    \
+                 fn g(&self) {}\n}\nimpl B {\n    fn g(&self) {}\n    fn h(&self) {}\n}\n\
+                 impl C {\n    fn h(&self) {}\n}\n",
+                "a.rs:6",
+            ),
+            (
+                "a.php",
+                "<?php\nclass A {\n    function f() {\n        $this->g();\n        $this->h();\n    }\n    \
+                 function g() {}\n}\nclass B {\n    function g() {}\n    function h() {}\n}\n\
+                 class C {\n    function h() {}\n}\n",
+                "a.php:7",
+            ),
+            (
+                "a.rb",
+                "class A\n  def f\n    self.g\n    self.h\n  end\n  def g\n  end\nend\n\
+                 class B\n  def g\n  end\n  def h\n  end\nend\nclass C\n  def h\n  end\nend\n",
+                "a.rb:6",
+            ),
+            (
+                "a.cpp",
+                "class A {\n  void f();\n  void g();\n};\nvoid A::f() {\n  this->g();\n  \
+                 this->h();\n}\nvoid A::g() {\n}\nclass B {\n  void g() {}\n  void h() {}\n};\n\
+                 class C {\n  void h() {}\n};\n",
+                "a.cpp:9",
+            ),
+        ];
+        for (path, text, own) in CASES {
+            let calls = leads(&[(path, text)], "A::f");
+            let to: Vec<&str> = calls
+                .iter()
+                .map(|call| call.split(" -> ").nth(1).unwrap())
+                .collect();
+            assert_eq!(to, [*own, "2"], "{path}: {calls:?}");
+        }
     }
 
     /// In each language: a call through the abstract type leads to the one type

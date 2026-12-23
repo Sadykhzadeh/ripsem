@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A call on the object itself in `callees`, `self.load()` in Rust and Ruby, `this->load()` in C++ and `$this->load()` in PHP, leads to the `load` of the type it sits in when that has one, where it showed `2 declarations` for two classes in one file; Python, JavaScript, Java and the like already did.
 - A call in `callees` through a module, `config::load()` in Rust, `config.load()` in Python or `config.Load()` in Go, leads to the function of that file, or of that package in Go, when no declaration is named under the qualifier; it showed `3 declarations` when three files declare a `load`.
 - A call in `callees` written with a longer path than the index names, `crate::index::Index::load(x)`, leads to `Index::load`, where the whole path was looked for, not found, and every `load` counted.
 - `callees` leads `Shape::Sq(1)`, also written `Self::Sq(1)`, to the variant `Sq` of the Rust `enum Shape`, where it was `external`; a variant written without its enum, `Ok(1)`, is not looked for, as it is most often the one of the standard library.
