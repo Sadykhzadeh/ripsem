@@ -1805,17 +1805,18 @@ fn unwrap(node: Node) -> Node {
     // A loop and not a recursion: thousands of assertions in a row would overflow the stack.
     let mut node = node;
     loop {
-        // `a!.b()` in TypeScript, `a?.b()` after a Rust `?` and `a!!.b()` in Kotlin read the
-        // value they follow, as parentheses do.
+        // `a!.b()` in TypeScript and C#, `a?.b()` after a Rust `?` and `a!!.b()` in Kotlin read
+        // the value they follow, as parentheses do.
         let asserts = match node.kind() {
             "non_null_expression" | "try_expression" => true,
-            "unary_expression" => node
+            "unary_expression" | "postfix_unary_expression" => node
                 .child(node.child_count().saturating_sub(1))
-                .is_some_and(|c| c.kind() == "!!"),
+                .is_some_and(|c| matches!(c.kind(), "!!" | "!")),
             _ => false,
         };
         let inner = if asserts {
-            node.named_child(0)
+            // `this` is a word and no named node in C#
+            node.child(0)
         } else if WRAPPERS.contains(&node.kind()) {
             node.child_by_field_name("function")
                 .or_else(|| node.child_by_field_name("name"))
@@ -4461,6 +4462,21 @@ mod tests {
         assert_eq!(
             sites("a.ts", ts),
             ["p 1:2 in -", "q 2:7 in -", "r::s 3:4 in -"]
+        );
+    }
+
+    #[test]
+    fn a_csharp_call_after_a_null_forgiving_mark_keeps_its_receiver() {
+        let src = "class A { void F() { a!.B(1); a!.b!.C(2); this!.D(3); new Store()!.E(4); } }\n";
+        assert_eq!(
+            sites("a.cs", src),
+            [
+                "a::B 1:25 in fn A::F",
+                "a::b::C 1:37 in fn A::F",
+                "A::D 1:49 in fn A::F",
+                "Store 1:59 in fn A::F",
+                "Store::E 1:68 in fn A::F",
+            ]
         );
     }
 }
