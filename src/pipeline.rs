@@ -1594,7 +1594,7 @@ impl Searcher {
         if !prefixes.is_empty() {
             found.retain(|(path, _)| prefixes.iter().any(|p| path_in_scope(path, p)));
         }
-        let Some(declaration) = crate::callees::choose(name, found)? else {
+        let Some(declaration) = crate::callees::choose(&self.root, name, found)? else {
             return Ok(CalleePage::default());
         };
         let stale = stale_files(

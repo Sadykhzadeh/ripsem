@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callees` and `find_callees` read the declaration that has the code when others of the name have none: `callees top` with `int top(int);` in a header and its definition in `f.c`, a C++ member function declared in its class and defined below it, TypeScript overload signatures, Python `@overload` stubs and a `@property` with its setter were refused as declared 2 or 3 times, and within one file no qualifier or path could settle it.
 - `callees` shows a call written with a path of the standard library, `std::fs::read(p)` in Rust or `std::move(x)` in C++, as `external`, and so a call on a type that neither the index nor the file declares, `Box::new(x)` in Rust or `Math.max(a, b)` in Java, Kotlin, Scala and C#, when several declarations share the name: `Box::new` showed `265 declarations`. A type parameter and a name given by `use ... as` or `type X =` are still looked up by the function alone.
 - `callees` leads `new Store(1)` in Java, C# and C++ to the constructor of the class when it has one, where the class and the constructor were `2 declarations` and `--depth` opened neither; a class with none is still where the call leads.
 - The refusal of a name `callees` finds more than once names a qualifier or a file only when it settles which one is meant, with one of the places as the example, and says so when neither does; `find_callees` no longer answers with the command line `ripsem callees Run src/a.rs`.

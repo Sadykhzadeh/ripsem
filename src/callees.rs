@@ -104,17 +104,31 @@ fn is_callable(symbol: &Symbol) -> bool {
 /// The one declaration a name asks about among `found`. A function is
 /// preferred to the type and impl blocks of the same name, so `load` is
 /// `Index::load` and not also `impl Index`, and the one impl block of a type to
-/// the type, whose own lines call nothing; more than one of the same sort is a
-/// refusal that lists them.
-pub fn choose(name: &str, found: Vec<Declared>) -> Result<Option<Declared>> {
+/// the type, whose own lines call nothing. A function with no code of its own
+/// gives way to the one that has it, as for a call; more than one of the same
+/// sort is a refusal that lists them.
+pub fn choose(root: &Path, name: &str, found: Vec<Declared>) -> Result<Option<Declared>> {
     let functions = found.iter().filter(|(_, d)| d.symbol.kind == "fn").count();
-    let mut pool: Vec<Declared> = match functions {
+    let pool: Vec<Declared> = match functions {
         0 => found,
         _ => found
             .into_iter()
             .filter(|(_, d)| d.symbol.kind == "fn")
             .collect(),
     };
+    let mut settled: Vec<Candidate> = pool
+        .iter()
+        .map(|(path, declaration)| Candidate {
+            path,
+            declaration,
+            family: family_of(path),
+        })
+        .collect();
+    Sources::new(root).settle(&mut settled, &[]);
+    let mut pool: Vec<Declared> = settled
+        .iter()
+        .map(|c| (c.path.to_string(), c.declaration.clone()))
+        .collect();
     let impls = pool.iter().filter(|(_, d)| d.is_extension()).count();
     let one_type = pool.iter().all(|(_, d)| {
         (d.is_extension() || matches!(d.symbol.kind.as_str(), "struct" | "enum" | "union"))
@@ -583,6 +597,9 @@ impl<'a> Sources<'a> {
     /// function, or a method of a type that names the trait, the interface or the
     /// class `one` sits in.
     fn answers(&mut self, other: &Candidate, one: &Candidate) -> bool {
+        if other.family != one.family {
+            return false;
+        }
         let (symbol, by) = (&one.declaration.symbol, &other.declaration.symbol);
         if is_same_function(&symbol.name, &by.name) {
             return !self.gives_way(other);
@@ -1072,13 +1089,18 @@ mod tests {
         index.resolve(&mut sources, call)
     }
 
+    /// What is chosen in files that are not there, so by the index alone.
+    fn chosen(name: &str, found: Vec<Declared>) -> Result<Option<Declared>> {
+        choose(Path::new("no such directory"), name, found)
+    }
+
     #[test]
     fn a_function_is_chosen_over_the_type_and_impl_of_its_name() {
         let found = known(&[
             ("a.rs", declaration("struct", "load", 1, 3)),
             ("a.rs", declaration("fn", "Index::load", 5, 9)),
         ]);
-        let (path, d) = choose("load", found).unwrap().unwrap();
+        let (path, d) = chosen("load", found).unwrap().unwrap();
         assert_eq!((path.as_str(), d.start_line), ("a.rs", 5));
     }
 
@@ -1088,23 +1110,23 @@ mod tests {
             ("a.rs", declaration("struct", "Session", 1, 3)),
             ("a.rs", declaration("impl", "Session", 5, 9)),
         ]);
-        let (_, d) = choose("Session", found.clone()).unwrap().unwrap();
+        let (_, d) = chosen("Session", found.clone()).unwrap().unwrap();
         assert_eq!((d.symbol.kind.as_str(), d.start_line), ("impl", 5));
         found.push(("b.rs".into(), declaration("impl", "Session", 1, 4)));
-        assert!(choose("Session", found.clone()).is_err(), "two impl blocks");
+        assert!(chosen("Session", found.clone()).is_err(), "two impl blocks");
         found.pop();
         found.push(("b.rs".into(), declaration("struct", "web::Session", 1, 4)));
-        assert!(choose("Session", found).is_err(), "two types");
+        assert!(chosen("Session", found).is_err(), "two types");
     }
 
     #[test]
     fn nothing_found_is_no_choice_and_two_functions_are_refused_with_their_places() {
-        assert!(choose("x", Vec::new()).unwrap().is_none());
+        assert!(chosen("x", Vec::new()).unwrap().is_none());
         let found = known(&[
             ("a.rs", declaration("fn", "A::load", 1, 3)),
             ("b.rs", declaration("fn", "B::load", 4, 6)),
         ]);
-        let err = choose("load", found).unwrap_err().to_string();
+        let err = chosen("load", found).unwrap_err().to_string();
         assert!(err.contains("declared 2 times"), "{err}");
         assert!(err.contains("a.rs:1  fn A::load"), "{err}");
         assert!(err.contains("b.rs:4  fn B::load"), "{err}");
@@ -1113,7 +1135,7 @@ mod tests {
     #[test]
     fn a_refusal_advises_only_what_tells_the_declarations_apart() {
         let refused = |name: &str, list: &[(&'static str, Declaration)]| -> String {
-            let err = choose(name, known(list)).unwrap_err().to_string();
+            let err = chosen(name, known(list)).unwrap_err().to_string();
             err.lines().next().unwrap().to_string()
         };
         assert_eq!(
@@ -1300,6 +1322,59 @@ mod tests {
                 format!("{} -> {to}", call.written)
             })
             .collect()
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn the_declaration_with_the_code_is_chosen_over_those_with_none() {
+        let files = [
+            ("f.h", "int top(int a);\n"),
+            (
+                "f.c",
+                "int in(void);\nint top(int a) {\n  return in();\n}\n",
+            ),
+            (
+                "a.cpp",
+                "class A {\n  void f();\n};\nvoid A::f() {\n  g();\n}\n",
+            ),
+            (
+                "o.ts",
+                "function over(a: string): void;\nfunction over(a: any) {\n  g(a);\n}\n",
+            ),
+            (
+                "p.py",
+                "@overload\ndef ov(a: int): ...\ndef ov(a):\n    g()\n\n\
+                 class P:\n    @property\n    def v(self):\n        return g()\n    \
+                 @v.setter\n    def v(self, x):\n        h(x)\n",
+            ),
+            (
+                "r.rs",
+                "fn both() {\n    a();\n}\nfn both() {\n    b();\n}\n",
+            ),
+            ("s.rs", "extern \"C\" {\n    fn top(a: i32);\n}\n"),
+        ];
+        let (dir, all) = indexed(&files);
+        let pick = |name: &str, path: &str| -> Result<usize> {
+            let found = all
+                .iter()
+                .filter(|(at, d)| d.symbol.is_named(name) && at.starts_with(path))
+                .cloned()
+                .collect();
+            Ok(choose(dir.path(), name, found)?.unwrap().1.start_line)
+        };
+        assert_eq!(pick("top", "f.").unwrap(), 2);
+        assert_eq!(pick("A::f", "").unwrap(), 4);
+        assert_eq!(pick("over", "").unwrap(), 2);
+        assert_eq!(pick("ov", "").unwrap(), 3);
+        assert_eq!(pick("P::v", "").unwrap(), 8);
+        assert!(pick("both", "").is_err());
+        assert!(pick("top", "").is_err(), "one in C and one in Rust");
+
+        // What a file no longer shows is not told, so the name stays refused.
+        std::fs::write(dir.path().join("o.ts"), "\n\n\n").unwrap();
+        assert!(pick("over", "").is_err(), "a file changed since the index");
+        std::fs::remove_file(dir.path().join("f.h")).unwrap();
+        assert!(pick("top", "f.").is_err(), "a file that is gone");
     }
 
     #[cfg(feature = "treesitter")]
