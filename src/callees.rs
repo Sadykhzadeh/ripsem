@@ -574,7 +574,8 @@ impl<'a> Known<'a> {
     /// `from` the call is in, or in one that is called by name from it,
     /// answers, and in Rust a macro only a call with a `!`. A qualifier, or the
     /// longest end of it that names something, narrows the declarations when
-    /// some are named under it; otherwise the name alone
+    /// some are named under it, or are functions of the file it names, as
+    /// `config::load` is the `load` of `config.rs`; otherwise the name alone
     /// decides, since the type of a receiver is not known. Of several that
     /// remain, those in `from` are kept when it holds any, and a declaration
     /// with no body gives way to the one with it, see [`Sources::settle`].
@@ -620,8 +621,12 @@ impl<'a> Known<'a> {
                     all.iter()
                         .any(|c| is_member_of(&c.declaration.symbol, owner))
                 });
-            if let Some(owner) = owner {
-                all.retain(|c| is_member_of(&c.declaration.symbol, &owner));
+            match (owner, qualifier.last()) {
+                (Some(owner), _) => {
+                    all.retain(|c| is_member_of(&c.declaration.symbol, &owner));
+                }
+                (None, Some(module)) => narrow(&mut all, |c| is_in_module(c, module)),
+                (None, None) => {}
             }
         }
         if all.len() > 1 {
@@ -634,6 +639,20 @@ impl<'a> Known<'a> {
             many => Resolved::Many(many.len()),
         }
     }
+}
+
+/// Whether a declaration that sits in no other is at the top of the module
+/// `name`: the file of that name, or the directory for `name/mod.rs` and its
+/// like and for a Go package.
+fn is_in_module(candidate: &Candidate, name: &str) -> bool {
+    let path = Path::new(candidate.path);
+    let is_named = |part: Option<&std::ffi::OsStr>| part.is_some_and(|part| part == name);
+    let stem = path.file_stem();
+    let by_directory = candidate.family == Some("go")
+        || stem.is_some_and(|stem| stem == "mod" || stem == "index" || stem == "__init__");
+    let by_file = candidate.family != Some("go") && is_named(stem);
+    !candidate.declaration.symbol.name.contains("::")
+        && (by_file || by_directory && is_named(path.parent().and_then(Path::file_name)))
 }
 
 /// Keeps those `wanted` picks, or all of them when it picks none.
@@ -840,6 +859,33 @@ mod tests {
         assert_eq!(leads(&["crate", "old", "Store"]), to("c.rs", 2));
         assert_eq!(leads(&["crate", "Store"]), Resolved::Many(2));
         assert_eq!(leads(&["crate", "other"]), Resolved::Many(3));
+    }
+
+    #[test]
+    fn a_call_through_a_module_leads_to_the_function_of_its_file() {
+        let all = [
+            ("src/config.rs", declaration("fn", "load", 1, 3)),
+            ("src/store/mod.rs", declaration("fn", "load", 1, 3)),
+            ("src/store/disk.rs", declaration("fn", "load", 1, 3)),
+            ("src/cache.rs", declaration("fn", "Cache::load", 1, 3)),
+            ("src/index.rs", declaration("fn", "load", 1, 3)),
+            ("pkg/auth/token.go", declaration("fn", "Load", 1, 3)),
+            ("pkg/token/auth.go", declaration("fn", "Load", 1, 3)),
+        ];
+        let index = Known::new(all.iter().map(|(p, d)| (*p, d)));
+        let leads = |name: &str, path: &[&str], from: &str| {
+            let qualifier: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+            resolve(&index, name, &qualifier, from)
+        };
+        let to = |at: usize| Resolved::One((all[at].0.to_string(), all[at].1.clone()));
+        assert_eq!(leads("load", &["crate", "config"], "z.rs"), to(0));
+        assert_eq!(leads("load", &["store"], "z.rs"), to(1));
+        assert_eq!(leads("Load", &["auth"], "z.go"), to(5));
+        assert_eq!(leads("load", &["index"], "z.rs"), to(4));
+        // A method is no function of its file, and `cache` may be a value.
+        assert_eq!(leads("load", &["cache"], "z.rs"), Resolved::Many(5));
+        // The module is told before the file the call is in.
+        assert_eq!(leads("load", &["config"], "src/store/mod.rs"), to(0));
     }
 
     #[test]

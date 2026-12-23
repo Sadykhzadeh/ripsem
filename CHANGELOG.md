@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A call in `callees` through a module, `config::load()` in Rust, `config.load()` in Python or `config.Load()` in Go, leads to the function of that file, or of that package in Go, when no declaration is named under the qualifier; it showed `3 declarations` when three files declare a `load`.
 - A call in `callees` written with a longer path than the index names, `crate::index::Index::load(x)`, leads to `Index::load`, where the whole path was looked for, not found, and every `load` counted.
 - `callees` leads `Shape::Sq(1)`, also written `Self::Sq(1)`, to the variant `Sq` of the Rust `enum Shape`, where it was `external`; a variant written without its enum, `Ok(1)`, is not looked for, as it is most often the one of the standard library.
 - `callees` leads a macro call to its declaration, Rust `mk!(1)` to `macro mk` and C `TWICE(a)` to its `#define`, where both were `external`; in Rust `info!(...)` leads only to a macro and `info()` only to a function.
