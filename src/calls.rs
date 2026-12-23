@@ -84,6 +84,123 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     let Some(tree) = crate::semantic::parse(text, spec) else {
         return Vec::new();
     };
+    let whole = tree_calls(text, spec, &tree);
+    let mut read_again = Vec::new();
+    let mut sites = Vec::new();
+    // One construct the grammar cannot read can leave the rest of the file without a call, so each
+    // top-level part it touches is read on its own, as `outline` reads it.
+    for (row, part) in unread_parts(text, tree.root_node()) {
+        // PHP outside `<?php` is a page, not code.
+        let opening = match spec.name == "php" && !part.contains("<?") {
+            true => "<?php\n",
+            false => "",
+        };
+        let part = format!("{opening}{part}");
+        let Some(tree) = crate::semantic::parse(&part, spec) else {
+            continue;
+        };
+        let above = row - usize::from(!opening.is_empty());
+        read_again.push(row + 1..=above + part.lines().count());
+        sites.extend(tree_calls(&part, spec, &tree).into_iter().map(|mut site| {
+            site.line += above;
+            site
+        }));
+    }
+    sites.extend(whole.into_iter().filter(|site| {
+        let before = read_again.partition_point(|rows| *rows.end() < site.line);
+        !read_again
+            .get(before)
+            .is_some_and(|rows| rows.contains(&site.line))
+    }));
+    sites.sort_by_key(|site| (site.line, site.column));
+    sites
+}
+
+/// The top-level parts of a file that hold something the grammar could not read, each with the row it
+/// starts on. None when the file is read, or has only one part.
+fn unread_parts<'t>(text: &'t str, root: Node) -> Vec<(usize, &'t str)> {
+    // In a root that is an error itself, a bare token is what is left of a declaration.
+    let torn = root.is_error();
+    let mut cursor = root.walk();
+    let lost: Vec<std::ops::Range<usize>> = root
+        .children(&mut cursor)
+        .filter(|c| c.is_error() || (torn && c.child_count() == 0 && !c.is_extra()))
+        .map(|c| c.byte_range())
+        .collect();
+    if lost.is_empty() {
+        return Vec::new();
+    }
+    let starts = top_level_starts(text, root);
+    if starts.len() < 2 {
+        return Vec::new();
+    }
+    let ends = starts[1..].iter().map(|(_, at)| *at);
+    starts
+        .iter()
+        .zip(ends.chain([text.len()]))
+        .filter(|((_, from), to)| {
+            let before = lost.partition_point(|l| l.end <= *from);
+            lost.get(before).is_some_and(|l| l.start < *to)
+        })
+        .map(|(&(row, from), to)| (row, &text[from..to]))
+        .collect()
+}
+
+/// The row and the byte each top-level part of a file starts at: a line that starts in the first
+/// column, after a blank line or one that closes something, with the comments and annotations right
+/// above it.
+fn top_level_starts(text: &str, root: Node) -> Vec<(usize, usize)> {
+    const CLOSING: [char; 3] = ['}', ')', ']'];
+    let tokens = tokens_over_lines(root);
+    let in_token = |at: usize| {
+        let after = tokens.partition_point(|t| t.start < at);
+        after > 0 && tokens[after - 1].end > at
+    };
+    let mut starts = vec![(0, 0)];
+    let mut lead = None;
+    let mut closed = true;
+    let mut end = 0;
+    for (row, line) in text.split_inclusive('\n').enumerate() {
+        let here = (row, end, closed);
+        end += line.len();
+        let written = line.trim_end();
+        closed = written.is_empty() || line.starts_with(CLOSING) || written.ends_with('}');
+        if written.is_empty() || line.starts_with(CLOSING) || line.starts_with([' ', '\t']) {
+            lead = None;
+        } else if ["//", "/*", "@", "#"].iter().any(|l| line.starts_with(l)) {
+            lead = lead.or(Some(here));
+        } else {
+            let (row, at, after_close) = lead.take().unwrap_or(here);
+            if after_close && at > 0 && !in_token(at) {
+                starts.push((row, at));
+            }
+        }
+    }
+    starts
+}
+
+/// The bytes of each token that runs over a line break, such as a raw string or a comment, in order.
+fn tokens_over_lines(root: Node) -> Vec<std::ops::Range<usize>> {
+    let mut tokens = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        if cursor.goto_first_child() {
+            continue;
+        }
+        if !node.is_error() && node.end_position().row > node.start_position().row {
+            tokens.push(node.byte_range());
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return tokens;
+            }
+        }
+    }
+}
+
+/// The calls in one tree of `text`.
+fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<CallSite> {
     let mut sites = Vec::new();
     // An explicit stack rather than recursion, so a deeply nested file cannot
     // overflow the stack of a worker thread.
@@ -303,7 +420,6 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             });
         }
     }
-    sites.sort_by_key(|site| (site.line, site.column));
     sites
 }
 
@@ -4007,6 +4123,27 @@ mod tests {
                 "sudo 4:1 in -",
                 "go 4:6 in -",
             ]
+        );
+    }
+
+    #[test]
+    fn a_construct_the_grammar_cannot_read_hides_no_call_of_the_other_declarations() {
+        let go = "package p\n\nfunc a() {\n\tone(1)\n}\n\nfunc {{.Name}}() {\n\ttwo(2)\n}\n\nfunc b() {\n\tif x {\n\t\tthree(3)\n\t}\n\tfour(`\nfunc c() { no(1) }\n`)\n}\n";
+        let found = sites("a.go", go);
+        for call in ["one 4:2 in fn a", "three 13:3 in fn b", "four 15:2 in fn b"] {
+            assert!(found.iter().any(|s| s == call), "{call}: {found:?}");
+        }
+        assert!(!found.iter().any(|s| s.starts_with("no ")), "{found:?}");
+        let kotlin = "class A { fun x() {} fun y() = } }\ninterface I {\n  fun def() { im() }\n}\nfun top() {\n  this.g(1)\n}\n";
+        let found = sites("a.kt", kotlin);
+        for call in ["im 3:15 in fn I::def", "this::g 6:8 in fn top"] {
+            assert!(found.iter().any(|s| s == call), "{call}: {found:?}");
+        }
+        let php = "<?php\nclass A {\n  function f( { one(1); }\n}\n\nclass B {\n  function g() { $this->h(2); }\n}\n";
+        let found = sites("a.php", php);
+        assert!(
+            found.iter().any(|s| s == "B::h 7:25 in fn B::g"),
+            "{found:?}"
         );
     }
 }
