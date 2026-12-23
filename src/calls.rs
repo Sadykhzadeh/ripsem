@@ -168,8 +168,19 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 _ => false,
             };
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
-            let qualifier = match (qualifier.as_slice(), receiver.as_deref()) {
-                ([word], Some((var, ty))) if spec.name == "go" && word == var => vec![ty.clone()],
+            let qualifier = match (spec.name, qualifier.as_slice(), receiver.as_deref()) {
+                ("go", [word], Some((var, ty))) if word == var => vec![ty.clone()],
+                // `Outer.this.f()` in Java and Scala and `this@Outer.f()` in Kotlin name the type.
+                ("java" | "scala", [class @ .., word], _)
+                    if word == "this" && !class.is_empty() =>
+                {
+                    class.to_vec()
+                }
+                ("kotlin", [word], _) => match word.strip_prefix("this@") {
+                    // A label of a function, `this@apply`, names no type.
+                    Some(class) if class.starts_with(char::is_uppercase) => vec![class.to_string()],
+                    _ => qualifier,
+                },
                 _ => qualifier,
             };
             let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
@@ -3566,5 +3577,30 @@ mod tests {
                 "self::__class__::x::ap 6:22 in fn A::m",
             ]
         );
+    }
+
+    #[test]
+    fn a_call_on_the_this_of_an_outer_class_is_a_call_of_that_class() {
+        let java = "class A {\n  class B { void f() { A.this.go(); } }\n  void m() { run(new C() { void f() { A.this.go(); } }); }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            [
+                "A::go 2:31 in fn A::B::f",
+                "run 3:14 in fn A::m",
+                "C 3:22 in fn A::m",
+                "A::go 3:46 in fn A::m::f",
+            ]
+        );
+        let kotlin = "class A {\n  inner class B {\n    fun f() { this@A.go(); x.apply { this@apply.go() } }\n  }\n}\n";
+        assert_eq!(
+            sites("A.kt", kotlin),
+            [
+                "A::go 3:22 in fn A::B::f",
+                "x::apply 3:30 in fn A::B::f",
+                "this@apply::go 3:49 in fn A::B::f",
+            ]
+        );
+        let scala = "class A {\n  class B { def f() = A.this.go() }\n}\n";
+        assert_eq!(sites("A.scala", scala), ["A::go 2:30 in fn A::B::f"]);
     }
 }

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A call on the `this` of an outer class, `Outer.this.load()` in Java and Scala and `this@Outer.load()` in Kotlin, is a call of that class.
 - A Python call on `type(self)` or `self.__class__` is a call of the class it sits in, as one on `self` and `cls` is.
 - `cls(1)` and `self.__class__(1)` in a Python class, and `new(1)`, `self.new(1)` and `self.class.new(1)` in a Ruby class, are calls of the class they sit in, as `new self(1)` is in PHP: `callers Order` left out the factory methods of `Order` itself.
 - A Ruby call on `self` or `self.class`, `self.save` or `self.class.find(1)`, is a call of the class or module it sits in, so `callers Order::save` finds `self.save` inside `Order`, where it said nothing calls it.
