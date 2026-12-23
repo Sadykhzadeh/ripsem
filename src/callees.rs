@@ -507,6 +507,42 @@ impl<'a> Sources<'a> {
         }
     }
 
+    /// Puts the constructors of a class in its place where `new Store(1)` can run
+    /// no other code: in Java, C# and C++. A Kotlin or Scala class is a
+    /// constructor itself, and so is a record.
+    fn construct<'k>(&mut self, all: &mut Vec<Candidate<'k>>, pool: &[Candidate<'k>]) {
+        let classes: Vec<Candidate> = all
+            .iter()
+            .copied()
+            .filter(|c| matches!(c.declaration.symbol.kind.as_str(), "class" | "struct"))
+            .collect();
+        for class in classes {
+            let lang = self.get(class.path).map(|source| source.spec.name);
+            if !matches!(lang, Some("java" | "csharp" | "cpp")) {
+                continue;
+            }
+            let name = class.declaration.symbol.name.as_str();
+            let built: Vec<Candidate> = pool
+                .iter()
+                .copied()
+                .filter(|c| {
+                    let within = c.declaration.symbol.name.rsplit_once("::");
+                    within.is_some_and(|(owner, _)| ends_in(owner, name) || ends_in(name, owner))
+                })
+                .filter(|c| c.declaration.symbol.kind == "fn" && !self.gives_way(c))
+                .collect();
+            if built.is_empty() {
+                continue;
+            }
+            all.retain(|c| !same_place(c, &class));
+            for one in built {
+                if !all.iter().any(|c| same_place(c, &one)) {
+                    all.push(one);
+                }
+            }
+        }
+    }
+
     /// Whether `other` answers `one`, which gives way: it is the code of the same
     /// function, or a method of a type that names the trait, the interface or the
     /// class `one` sits in.
@@ -789,6 +825,7 @@ impl<'a> Known<'a> {
         if all.len() > 1 {
             narrow(&mut all, |c| c.path == from);
         }
+        sources.construct(&mut all, &pool);
         sources.settle(&mut all, &pool);
         match all.as_slice() {
             [] => Resolved::External,
@@ -1321,6 +1358,30 @@ mod tests {
         assert_eq!(written("m", 1), ["x", "y"]);
         let to = |callee: &str| resolve(&known, callee, &[], "b.rs").candidates();
         assert_eq!((to("f"), to("a")), (2, 1));
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn building_a_class_leads_to_its_constructor_when_it_has_one() {
+        let java = "class A {\n  A(int x) {\n    init();\n  }\n}\nclass B {}\nclass C {\n  \
+                    C() {}\n  C(int x) {}\n}\nclass M {\n  void run() {\n    new A(1);\n    \
+                    new B();\n    new C();\n  }\n}\n";
+        assert_eq!(
+            leads(&[("M.java", java)], "M::run"),
+            ["A -> M.java:2", "B -> M.java:6", "C -> 2"]
+        );
+        let cs = "class A\n{\n    public A() { Init(); }\n}\nclass M\n{\n    \
+                  void run() { new A(); }\n}\n";
+        assert_eq!(leads(&[("M.cs", cs)], "M::run"), ["A -> M.cs:3"]);
+        let files = [
+            ("a.hpp", "class A {\n public:\n  A(int x);\n};\n"),
+            ("a.cpp", "#include \"a.hpp\"\nA::A(int x) {\n  init();\n}\n"),
+            ("m.cpp", "void run() {\n  auto a = new A(1);\n}\n"),
+        ];
+        assert_eq!(leads(&files, "run"), ["A -> a.cpp:2"]);
+        let kotlin = "class A(val x: Int) {\n    constructor() : this(1) {\n    }\n}\n\
+                      fun run() {\n    A(1)\n}\n";
+        assert_eq!(leads(&[("a.kt", kotlin)], "run"), ["A -> a.kt:1"]);
     }
 
     #[cfg(feature = "treesitter")]

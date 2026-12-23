@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callees` leads `new Store(1)` in Java, C# and C++ to the constructor of the class when it has one, where the class and the constructor were `2 declarations` and `--depth` opened neither; a class with none is still where the call leads.
 - The refusal of a name `callees` finds more than once names a qualifier or a file only when it settles which one is meant, with one of the places as the example, and says so when neither does; `find_callees` no longer answers with the command line `ripsem callees Run src/a.rs`.
 - `callees Session` with a Rust `struct Session` and its one `impl Session` lists the calls of the impl block, where it was refused as declared 2 times with the advice to name the file, which holds both; a type with several impl blocks is still refused.
 - `callees` tells two declarations on one line apart: with `fn a() { x(); } fn b() { y(); }` the calls of `a` no longer list `y`, and `--depth` opens a function on the line of one it has already opened.
