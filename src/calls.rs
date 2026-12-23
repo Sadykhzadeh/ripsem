@@ -688,6 +688,29 @@ fn call_of<'t>(
         ("cpp", "new_expression" | "compound_literal_expression") => {
             callee(node.child_by_field_name("type")?, text)
         }
+        ("cpp", "declaration") => {
+            let in_function = parent_kind == Some("compound_statement");
+            let built = cpp_built_variable(node, in_function)?;
+            let (name, qualifier) = callee(node.child_by_field_name("type")?, text)?;
+            // Qt's `emit changed(1)` reads as a variable `changed` of the type `emit`.
+            match &text[name.start_byte()..name.end_byte()] {
+                "emit" | "Q_EMIT" => callee(built, text),
+                _ => Some((name, qualifier)),
+            }
+        }
+        // `Foo a{1};` in a class
+        ("cpp", "field_declaration") => {
+            let value = node.child_by_field_name("default_value")?;
+            let braced = value.kind() == "initializer_list"
+                && value
+                    .prev_sibling()
+                    .is_none_or(|before| before.kind() != "=")
+                && is_name(&node.child_by_field_name("declarator")?);
+            braced
+                .then(|| node.child_by_field_name("type"))
+                .flatten()
+                .and_then(|ty| callee(ty, text))
+        }
         ("ruby", "call") => ruby_call(node, text),
         // A command is a call by the word it runs; a command named by a
         // variable, a quoted string or a substitution names nothing here.
@@ -841,6 +864,44 @@ fn call_of<'t>(
         }
         _ => None,
     }
+}
+
+/// The name of the first variable a C++ declaration builds with arguments, `a` in `Foo a(1);` and
+/// `Foo a{1};`, which calls a constructor of its type. In a function `Foo a(b);` does too, where the
+/// grammar reads a prototype whose parameter is of the type `b`.
+fn cpp_built_variable<'t>(declaration: &Node<'t>, in_function: bool) -> Option<Node<'t>> {
+    let mut cursor = declaration.walk();
+    let mut declarators = declaration.children_by_field_name("declarator", &mut cursor);
+    declarators.find_map(|declarator| {
+        let name = declarator
+            .child_by_field_name("declarator")
+            .filter(|n| matches!(n.kind(), "identifier" | "qualified_identifier"))?;
+        let built = match declarator.kind() {
+            "init_declarator" => {
+                let value = declarator.child_by_field_name("value")?;
+                matches!(value.kind(), "argument_list" | "initializer_list")
+                    && value
+                        .prev_sibling()
+                        .is_none_or(|before| before.kind() != "=")
+            }
+            "function_declarator" if in_function && name.kind() == "identifier" => {
+                let parameters = declarator.child_by_field_name("parameters")?;
+                let mut cursor = parameters.walk();
+                let mut given = parameters.named_children(&mut cursor);
+                parameters.named_child_count() > 0
+                    && declarator.named_child_count() == 2
+                    && given.all(|p| {
+                        p.kind() == "parameter_declaration"
+                            && p.named_child_count() == 1
+                            && p.child_by_field_name("type").is_some_and(|t| {
+                                matches!(t.kind(), "type_identifier" | "qualified_identifier")
+                            })
+                    })
+            }
+            _ => false,
+        };
+        built.then_some(name)
+    })
 }
 
 /// The class a Scala `new Store(1)` builds.
@@ -3602,5 +3663,35 @@ mod tests {
         );
         let scala = "class A {\n  class B { def f() = A.this.go() }\n}\n";
         assert_eq!(sites("A.scala", scala), ["A::go 2:30 in fn A::B::f"]);
+    }
+
+    #[test]
+    fn a_cpp_variable_built_with_arguments_is_a_call_of_its_type() {
+        let src = "void f() {\n  Foo a(1);\n  Foo b{1};\n  const ns::Foo c(1), d{2};\n  std::lock_guard<std::mutex> lock(mu_);\n  if (Foo e{g()}; e) {}\n  int n(2);\n  Foo h;\n  Foo i = 3;\n  Foo j[2]{1};\n  Foo k = {1};\n  Foo *l(m);\n  Foo o();\n  Foo p(int);\n  auto q(r);\n}\n\
+                   Foo top(1);\nFoo Foo::one(1);\nFoo make(Bar);\n\
+                   struct M {\n  Foo a{1};\n  int b{2};\n  Foo c = {3};\n  Foo d;\n};\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "Foo 2:3 in fn f",
+                "Foo 3:3 in fn f",
+                "ns::Foo 4:13 in fn f",
+                "std::lock_guard 5:8 in fn f",
+                "Foo 6:7 in fn f",
+                "g 6:13 in fn f",
+                "Foo 17:1 in -",
+                "Foo 18:1 in -",
+                "Foo 21:3 in struct M",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_qt_emit_is_a_call_of_the_signal() {
+        let src = "void W::f() {\n  emit changed(1);\n  Q_EMIT moved(x);\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            ["changed 2:8 in fn W::f", "moved 3:10 in fn W::f"]
+        );
     }
 }

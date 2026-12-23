@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C++ variable or member built with arguments, `Foo a(1);`, `Foo b{1};` or `std::lock_guard<std::mutex> lock(mu);` in a function, is a call of its type, as `Foo(1)` and `new Foo(1)` are, so `callers Foo` finds where a `Foo` is built; Qt's `emit changed(1);` is a call of the signal.
 - A call on the `this` of an outer class, `Outer.this.load()` in Java and Scala and `this@Outer.load()` in Kotlin, is a call of that class.
 - A Python call on `type(self)` or `self.__class__` is a call of the class it sits in, as one on `self` and `cls` is.
 - `cls(1)` and `self.__class__(1)` in a Python class, and `new(1)`, `self.new(1)` and `self.class.new(1)` in a Ruby class, are calls of the class they sit in, as `new self(1)` is in PHP: `callers Order` left out the factory methods of `Order` itself.
