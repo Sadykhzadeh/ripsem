@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A call on a cast is a call of the type the cast names, as one on `new Store()` is: `((Store) o).load()` in Java, C# and C++, `(o as Store).load()` in Kotlin, TypeScript, C# and Rust, `o.(*Store).Load()` in Go and `static_cast<Store *>(p)->load()` in C++ are found by `callers Store::load`.
 - `typeid(x)` and `noexcept(..)` in C++, `static_assert(..)`, `__typeof__(x)` and `__has_attribute(x)` in C and C++, `nameof(x)` in C# and `isset($x)` and `empty($x)` in PHP are operators and no calls, as `sizeof` is; `callees` listed them as external functions.
 - `this.constructor.check()` and `new this.constructor(1)` in a JavaScript or TypeScript class are calls of the class, as `this.check()` and `new this(1)` are.
 - A Go conversion to a predeclared type, `int32(x)` or `string(b)`, is no call, as `[]byte(x)` was none; `callees` listed each as an external call.

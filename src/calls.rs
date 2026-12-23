@@ -911,14 +911,7 @@ fn call_of<'t>(
         // `class A : Base(1)` builds the `Base` in it, as `new Base(1)` does. An annotation, which the
         // grammar gives the same node, is no call.
         ("kotlin", "constructor_invocation") if parent_kind == Some("delegation_specifier") => {
-            let class = node.named_child(0).filter(|c| c.kind() == "user_type")?;
-            let mut cursor = class.walk();
-            let mut names: Vec<Node> = class
-                .named_children(&mut cursor)
-                .filter(|n| n.kind() == "identifier")
-                .collect();
-            let name = names.pop()?;
-            Some((name, names.iter().map(|n| name_text(n, text)).collect()))
+            kotlin_type_path(&node.named_child(0)?, text)
         }
         ("scala", "extends_clause") => {
             node.child_by_field_name("arguments")?;
@@ -962,15 +955,7 @@ fn call_of<'t>(
         }
         ("cpp", "call_expression") => {
             let function = node.child_by_field_name("function")?;
-            // `static_cast<int>(x)` converts, it calls nothing.
-            let cast = function.kind() == "template_function"
-                && function.child_by_field_name("name").is_some_and(|n| {
-                    matches!(
-                        &text[n.start_byte()..n.end_byte()],
-                        "static_cast" | "dynamic_cast" | "const_cast" | "reinterpret_cast"
-                    )
-                });
-            if cast {
+            if function.kind() == "template_function" && is_cpp_cast(&function, text) {
                 return None;
             }
             callee(function, text)
@@ -1210,6 +1195,61 @@ fn cpp_bases(class: &Node, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The name of a Kotlin type and what qualifies it, `Store` and `db` for `db.Store<Int>`.
+fn kotlin_type_path<'t>(ty: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    if ty.kind() != "user_type" {
+        return None;
+    }
+    let mut cursor = ty.walk();
+    let mut names: Vec<Node> = ty
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "identifier")
+        .collect();
+    let name = names.pop()?;
+    Some((name, names.iter().map(|n| name_text(n, text)).collect()))
+}
+
+/// The type a cast reads its value as, `Store` in Java's `(Store) o`, `o as Store`, Go's
+/// `o.(*Store)` and C++'s `static_cast<Store *>(o)`, without the pointer to it.
+fn cast_type<'t>(node: &Node<'t>, text: &str) -> Option<Node<'t>> {
+    let mut ty = match node.kind() {
+        "cast_expression" | "type_cast_expression" | "type_assertion_expression" => {
+            node.child_by_field_name("type")?
+        }
+        "as_expression" => node
+            .child_by_field_name("right")
+            .or_else(|| node.named_child(1))?,
+        // TypeScript's `<Store>o`
+        "type_assertion" => node.named_child(0)?.named_child(0)?,
+        "call_expression" => {
+            let function = node
+                .child_by_field_name("function")
+                .filter(|f| f.kind() == "template_function" && is_cpp_cast(f, text))?;
+            function.child_by_field_name("arguments")?.named_child(0)?
+        }
+        _ => return None,
+    };
+    while matches!(
+        ty.kind(),
+        "type_descriptor" | "pointer_type" | "reference_type" | "nullable_type"
+    ) {
+        ty = ty
+            .child_by_field_name("type")
+            .or_else(|| ty.named_child(0))?;
+    }
+    Some(ty)
+}
+
+/// Whether a C++ `static_cast<int>` or the like is what is called: it converts, it calls nothing.
+fn is_cpp_cast(function: &Node, text: &str) -> bool {
+    function.child_by_field_name("name").is_some_and(|n| {
+        matches!(
+            &text[n.start_byte()..n.end_byte()],
+            "static_cast" | "dynamic_cast" | "const_cast" | "reinterpret_cast"
+        )
+    })
+}
+
 /// The type a C# variable or property is declared with, which a `new(1)` it holds builds.
 fn csharp_built_type<'t>(declaration: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     let ty = declaration.child_by_field_name("type")?;
@@ -1343,6 +1383,7 @@ fn is_dotted_path(node: &Node) -> bool {
             | "scoped_type_identifier"
             | "stable_type_identifier"
             | "stable_identifier"
+            | "nested_type_identifier"
     )
 }
 
@@ -1638,6 +1679,10 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
         segments.push(name_text(&name, text));
         return Some(segments);
     }
+    if let Some((name, mut segments)) = kotlin_type_path(&node, text) {
+        segments.push(name_text(&name, text));
+        return Some(segments);
+    }
     // C++'s `(*this).f()` is `this->f()`.
     if node.kind() == "pointer_expression"
         && let Some(this) = node
@@ -1673,7 +1718,8 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
         }),
         _ => None,
     };
-    if let Some(class) = built {
+    // A call on a cast, `((Store) o).load()`, is a call on the type it names.
+    if let Some(class) = built.or_else(|| cast_type(&node, text)) {
         return chain_within(&class, text, depth + 1);
     }
     // Ruby's `Widget.new(args)` builds a `Widget`, as `new Widget()` does elsewhere.
@@ -1775,7 +1821,7 @@ fn unwrap(node: Node) -> Node {
 /// A node that names something, as a bare name, `self`, or a type's name.
 fn is_name(node: &Node) -> bool {
     let kind = node.kind();
-    let scoped = ["scoped", "qualified", "stable"]
+    let scoped = ["scoped", "qualified", "stable", "nested"]
         .iter()
         .any(|prefix| kind.starts_with(prefix));
     let leaf = kind.ends_with("identifier") && !scoped;
@@ -4335,5 +4381,63 @@ mod tests {
         assert_eq!(sites("a.cs", csharp), ["G 1:22 in fn A::F"]);
         let php = "<?php\nif (isset($a) && !Empty(f(1))) { g(2); }\n";
         assert_eq!(sites("a.php", php), ["f 2:25 in -", "g 2:34 in -"]);
+    }
+
+    #[test]
+    fn a_call_on_a_cast_is_a_call_of_the_type_it_names() {
+        let calls = |file: &str, src: &str| -> Vec<String> {
+            let found = sites(file, src);
+            let loads = found.iter().filter(|s| s.contains("oad "));
+            loads.map(|s| s[..s.find(' ').unwrap()].into()).collect()
+        };
+        assert_eq!(
+            calls(
+                "A.java",
+                "class A { void f() { ((Store) o).load(1); ((db.Store<T>) o).load(2); ((int) o).load(3); } }\n"
+            ),
+            ["Store::load", "db::Store::load", "load"]
+        );
+        assert_eq!(
+            calls(
+                "a.cs",
+                "class A { void F() { ((Store)o).Load(1); (o as db.Store).Load(2); } }\n"
+            ),
+            ["Store::Load", "db::Store::Load"]
+        );
+        assert_eq!(
+            calls(
+                "a.kt",
+                "fun f() {\n  (o as Store).load(1)\n  (o as? db.Store<Int>)?.load(2)\n}\n"
+            ),
+            ["Store::load", "db::Store::load"]
+        );
+        assert_eq!(
+            calls(
+                "a.ts",
+                "(o as Store).load(1); (<Store>o).load(2); (o as unknown as db.Store<X>)!.load(3); (o as any).load(4);\n"
+            ),
+            ["Store::load", "Store::load", "db::Store::load", "load"]
+        );
+        assert_eq!(
+            calls(
+                "a.cpp",
+                "void f() { static_cast<Store *>(p)->load(1); dynamic_cast<const db::Store &>(p).load(2); ((Store *)p)->load(3); }\n"
+            ),
+            ["Store::load", "db::Store::load", "Store::load"]
+        );
+        assert_eq!(
+            calls(
+                "a.go",
+                "package p\n\nfunc f() {\n\to.(*Store).Load(1)\n\to.(db.Store).Load(2)\n}\n"
+            ),
+            ["Store::Load", "db::Store::Load"]
+        );
+        assert_eq!(
+            calls(
+                "a.rs",
+                "fn f() { (o as Store).load(1); (o as &db::Store).load(2); }\n"
+            ),
+            ["Store::load", "db::Store::load"]
+        );
     }
 }
