@@ -179,6 +179,10 @@ pub fn raw_declaration(
     if let Some(span) = csharp_destructor(node, node_kind) {
         return Some(("fn", span));
     }
+    if let Some(kind) = rust_flags_kind(node, node_kind, text) {
+        let (start, end) = declared_name(node)?;
+        return (&text[start..end] != "_").then_some((kind, (start, end)));
+    }
     match is_binding(node_kind) {
         true => {
             let name = bound_function_name(node)?;
@@ -195,6 +199,25 @@ pub fn raw_declaration(
             let start = kotlin_receiver(node).unwrap_or(start);
             Some((kind, (start, end)))
         }
+    }
+}
+
+/// `bitflags! { struct Mode: u32 { const READ = 1; } }` is parsed as an enum with a variant for
+/// each constant, and declares what its source says.
+#[cfg(feature = "treesitter")]
+fn rust_flags_kind(node: &tree_sitter::Node, node_kind: &str, text: &str) -> Option<&'static str> {
+    match node_kind {
+        "enum_item" => {
+            let before = text[..node.child_by_field_name("name")?.start_byte()].trim_end();
+            ["struct", "impl"]
+                .into_iter()
+                .find(|word| before.ends_with(word))
+        }
+        "enum_variant" => text[..node.start_byte()]
+            .trim_end()
+            .ends_with("const")
+            .then_some("const"),
+        _ => None,
     }
 }
 

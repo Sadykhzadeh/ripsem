@@ -301,11 +301,35 @@ fn held_items(source: &str, tokens: &Node) -> String {
         blank(from, close);
     }
     let word = |node: &Node| &source[node.start_byte()..node.end_byte()];
+    let mut flags = Vec::new();
     for pair in children.windows(2) {
         // `lazy_static! { static ref TABLE: Map = load(); }`
         if word(&pair[0]) == "static" && word(&pair[1]) == "ref" {
             blank(pair[1].start_byte(), pair[1].end_byte());
         }
+    }
+    // `bitflags! { struct Flags: u32 { const A = 1; } }` reads as an enum with the constants for
+    // its variants; the declaration is still named a struct and its constants, by the source.
+    for (at, item) in children.iter().enumerate() {
+        if matches!(word(item), "struct" | "impl")
+            && children.get(at + 2).is_some_and(|c| c.kind() == ":")
+            && let Some(body) = children[at + 2..].iter().find(|c| c.kind() == "token_tree")
+        {
+            blank(item.start_byte(), item.end_byte());
+            blank(children[at + 2].start_byte(), body.start_byte());
+            flags.push((item.start_byte(), "enum"));
+            let mut cursor = body.walk();
+            for token in body.children(&mut cursor) {
+                match word(&token) {
+                    "const" => blank(token.start_byte(), token.end_byte()),
+                    ";" => flags.push((token.start_byte(), ",")),
+                    _ => {}
+                }
+            }
+        }
+    }
+    for (at, put) in flags {
+        held[at - open..at - open + put.len()].copy_from_slice(put.as_bytes());
     }
     String::from_utf8(held).unwrap_or_default()
 }
@@ -2568,6 +2592,23 @@ mod tests {
             [
                 ("static OTHER".to_string(), 4, 4),
                 ("static ROUTES".to_string(), 3, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_bitflags_struct_is_declared_with_its_flags() {
+        let rs = "bitflags! {\n    /// Modes.\n    #[derive(Clone)]\n    pub struct Mode: u32 {\n        const READ = 1;\n        #[cfg(unix)]\n        const WRITE = bit(1);\n        const _ = !0;\n    }\n    impl Other: u8 { const X = 1; }\n}\nenum Plain { A = 1 }\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("const Mode::READ".to_string(), 5, 5),
+                ("const Mode::WRITE".to_string(), 7, 7),
+                ("const Other::X".to_string(), 10, 10),
+                ("enum Plain".to_string(), 12, 12),
+                ("enum Plain::A".to_string(), 12, 12),
+                ("impl Other".to_string(), 10, 10),
+                ("struct Mode".to_string(), 4, 9),
             ]
         );
     }
