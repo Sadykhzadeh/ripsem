@@ -375,6 +375,22 @@ impl<'a> Sources<'a> {
         self.read.get(rel)?.as_ref()
     }
 
+    /// What stands before the name of a call, on its line or the one above.
+    fn link(&mut self, call: &Found) -> Link {
+        let before = self.get(&call.path).and_then(|source| {
+            let line = source.starts.get(call.site.line - 1)?;
+            source.text.get(..line + call.site.column - 1)
+        });
+        let before = before.unwrap_or_default().trim_end();
+        match before {
+            // The end of a range, `0..len()`, or of a spread stands alone.
+            _ if before.ends_with("..") => Link::Bare,
+            _ if before.ends_with('.') || before.ends_with("->") => Link::Member,
+            _ if before.ends_with("::") => Link::Path,
+            _ => Link::Bare,
+        }
+    }
+
     /// Whether the name of a call is followed by a `!`.
     fn has_bang(&mut self, call: &Found) -> bool {
         let end = call.site.column - 1 + call.site.callee.len();
@@ -395,6 +411,36 @@ impl<'a> Sources<'a> {
         self.get(candidate.path)
             .is_some_and(|source| source.may_give_way(candidate.declaration))
             && self.standing(candidate).gives_way
+    }
+
+    /// Keeps the declarations a bare `load()` written in `within` can mean: those
+    /// of the innermost declaration around it that holds any, then those at the
+    /// top of a file. A method is one of them where a method is called without
+    /// its object, as in Java, and not in Rust or Python.
+    fn in_scope(
+        &mut self,
+        all: &mut Vec<Candidate>,
+        within: Option<&Symbol>,
+        family: Option<&'static str>,
+    ) {
+        let bare_methods = matches!(family, Some("c" | "java" | "csharp" | "ruby"));
+        let mut scope = within.map(|within| within.name.as_str());
+        while let Some(name) = scope {
+            let found: Vec<Candidate> = all
+                .iter()
+                .copied()
+                .filter(|c| is_member_of(&c.declaration.symbol, name))
+                .filter(|c| bare_methods || self.standing(c).heritage.is_none())
+                .collect();
+            if !found.is_empty() {
+                *all = found;
+                return;
+            }
+            scope = name.rsplit_once("::").map(|(outer, _)| outer);
+        }
+        if !bare_methods || within.is_none_or(|within| !within.name.contains("::")) {
+            narrow(all, |c| !c.declaration.symbol.name.contains("::"));
+        }
     }
 
     /// Whether `other` answers `one`, which gives way: it is the code of the same
@@ -524,6 +570,17 @@ fn is_member_of(symbol: &Symbol, owner: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
 }
 
+/// What stands before the name of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// Nothing: `load()`.
+    Bare,
+    /// An object, which need not be a name: `a.b().load()`, `p->load()`.
+    Member,
+    /// A path: `Store::load()`.
+    Path,
+}
+
 /// A call as it is looked up.
 #[derive(Clone, Copy)]
 struct Called<'a> {
@@ -533,6 +590,7 @@ struct Called<'a> {
     from: &'a str,
     /// The declaration the call is in.
     within: Option<&'a Symbol>,
+    link: Link,
     /// It is written `callee!`, so in Rust it is a call of a macro.
     bang: bool,
 }
@@ -578,16 +636,18 @@ impl<'a> Known<'a> {
     /// longest end of it that names something, narrows the declarations when
     /// some are named under it, or are functions of the file it names, as
     /// `config::load` is the `load` of `config.rs`; `self` and `this` are the
-    /// type the call sits in, when that has the method; otherwise the name alone
-    /// decides, since the type of a receiver is not known. Of several that
-    /// remain, those in `from` are kept when it holds any, and a declaration
-    /// with no body gives way to the one with it, see [`Sources::settle`].
+    /// type the call sits in, when that has the method; a name written alone is
+    /// looked up in the scopes around it; otherwise the name alone decides, since
+    /// the type of a receiver is not known. Of several that remain, those in
+    /// `from` are kept when it holds any, and a declaration with no body gives
+    /// way to the one with it, see [`Sources::settle`].
     fn resolve(&self, sources: &mut Sources, call: Called) -> Resolved {
         let Called {
             callee,
             qualifier,
             from,
             within,
+            link,
             bang,
         } = call;
         let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
@@ -616,6 +676,10 @@ impl<'a> Known<'a> {
             .filter(|c| seen.insert((c.path, c.declaration.start_line, c.declaration.end_line)))
             .collect();
         let pool = all.clone();
+        // In Rust `s.load()` is a method, never the `load` of a module.
+        if link == Link::Member && family == Some("rust") {
+            narrow(&mut all, |c| c.declaration.symbol.name.contains("::"));
+        }
         let own_type = within
             .and_then(|within| within.name.rsplit_once("::"))
             .map(|(owner, _)| owner)
@@ -638,6 +702,8 @@ impl<'a> Known<'a> {
                 (None, Some(module)) => narrow(&mut all, |c| is_in_module(c, module)),
                 (None, None) => {}
             }
+        } else if link == Link::Bare && all.len() > 1 {
+            sources.in_scope(&mut all, within, family);
         }
         if all.len() > 1 {
             narrow(&mut all, |c| c.path == from);
@@ -723,6 +789,7 @@ fn open(
             qualifier: &found.site.qualifier,
             from: &found.path,
             within: found.site.enclosing.as_ref(),
+            link: sources.link(&found),
             bang: sources.has_bang(&found),
         };
         let resolved = known.resolve(sources, call);
@@ -792,6 +859,7 @@ mod tests {
             qualifier,
             from,
             within: None,
+            link: Link::Bare,
             bang: false,
         };
         index.resolve(&mut sources, call)
@@ -1079,6 +1147,50 @@ mod tests {
                 "Shape -> external",
             ]
         );
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_bare_name_is_looked_up_in_the_scopes_around_the_call() {
+        let rust = "struct S;\nimpl S {\n    fn load() {}\n    fn run() {\n        load();\n    }\n}\n\
+                    fn load() {}\nmod inner {\n    fn load() {}\n    fn go() {\n        \
+                    load();\n    }\n}\n";
+        assert_eq!(leads(&[("a.rs", rust)], "S::run"), ["load -> a.rs:8"]);
+        assert_eq!(leads(&[("a.rs", rust)], "inner::go"), ["load -> a.rs:10"]);
+        // The method in the file of the call is no match for the function in another one.
+        let user = "struct T;\nimpl T {\n    fn load() {}\n}\nfn top() {\n    load();\n}\n";
+        assert_eq!(
+            leads(&[("b.rs", user), ("a.rs", rust)], "top"),
+            ["load -> a.rs:8"]
+        );
+        // A name after a call or on an object is a method, whatever the line it is on.
+        let method = "fn load() {}\nimpl S {\n    fn load(&self) {}\n}\nfn top(s: S) {\n    \
+                      s.load();\n    s.get().load();\n    s.get()\n        .load();\n    \
+                      (0..load());\n}\n";
+        assert_eq!(
+            leads(&[("a.rs", method)], "top"),
+            [
+                "s.load -> a.rs:3",
+                "s.get -> external",
+                "load -> a.rs:3",
+                "s.get -> external",
+                "load -> a.rs:3",
+                "load -> a.rs:1"
+            ]
+        );
+        let python = "def outer():\n    def load():\n        pass\n    load()\n\n\
+                      class A:\n    def load(self):\n        pass\n    def f(self):\n        \
+                      load()\n\ndef load():\n    pass\n";
+        let nested = leads(&[("a.py", python)], "outer");
+        assert_eq!(nested, ["load -> a.py:2"]);
+        assert_eq!(leads(&[("a.py", python)], "A::f"), ["load -> a.py:12"]);
+        let java = "class A {\n  void load() {}\n  void f() {\n    load();\n  }\n}\n\
+                    class B {\n  void load() {}\n}\n";
+        assert_eq!(leads(&[("A.java", java)], "A::f"), ["load -> A.java:2"]);
+        let cpp = "void load() {}\nclass A {\n  void load() {}\n  void f() {\n    load();\n  }\n};\n\
+                   void g() {\n  load();\n}\n";
+        assert_eq!(leads(&[("a.cpp", cpp)], "A::f"), ["load -> a.cpp:3"]);
+        assert_eq!(leads(&[("a.cpp", cpp)], "g"), ["load -> a.cpp:1"]);
     }
 
     #[cfg(feature = "treesitter")]
