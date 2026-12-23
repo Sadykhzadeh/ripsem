@@ -2,14 +2,17 @@
 //! MCP `find_callees` tool. The call sites are the ones `callers` reads; each
 //! is then matched with the declarations the index holds.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
 
 use anyhow::{Result, bail};
 
-use crate::callers::{Found, family_of, without_raw_prefix};
+use crate::callers::{Found, family_of, has_word, without_raw_prefix};
 use crate::calls::{self, CallSite};
-use crate::symbol::{Declaration, Symbol};
+use crate::lang::LangSpec;
+use crate::symbol::{self, Declaration, Symbol};
 use crate::walk;
 
 /// A declaration as the index holds it: the file and the declaration.
@@ -153,23 +156,163 @@ fn written_in(line: &str, column: usize, callee: &str) -> String {
     }
 }
 
-/// A source file as a call tree reads it.
+/// How a declaration stands to others of its name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Standing {
+    /// It holds no code of its own and gives way to a declaration that does: a
+    /// C prototype, a TypeScript overload signature, a method of a trait or an
+    /// interface.
+    gives_way: bool,
+    /// What the type it sits in is declared with, `class Disk : public Store`,
+    /// or the trait a Rust `impl` is of; None outside a type.
+    heritage: Option<Rc<str>>,
+}
+
+/// A source file as a call tree reads it, parsed when it is first asked for
+/// its calls or for how its declarations stand.
 struct Source {
-    lines: Vec<String>,
-    /// Its call sites, in source order.
-    sites: Vec<CallSite>,
+    text: String,
+    /// The byte each line starts at.
+    starts: Vec<usize>,
+    spec: LangSpec,
+    sites: OnceCell<Vec<CallSite>>,
+    standings: OnceCell<HashMap<usize, Vec<(String, Standing)>>>,
 }
 
 impl Source {
     /// None for a file that is gone or in no language with call syntax.
     fn read(root: &Path, rel: &str) -> Option<Source> {
         let bytes = std::fs::read(root.join(rel)).ok()?;
-        let text = walk::decode_text(&bytes);
+        let text = walk::decode_text(&bytes).into_owned();
         let spec = crate::lang::detect_text(Path::new(rel), &text)?;
+        let breaks = text.match_indices('\n').map(|(at, _)| at + 1);
         Some(Source {
-            lines: text.lines().map(str::to_string).collect(),
-            sites: calls::call_sites(&text, &spec),
+            starts: std::iter::once(0).chain(breaks).collect(),
+            text,
+            spec,
+            sites: OnceCell::new(),
+            standings: OnceCell::new(),
         })
+    }
+
+    /// The line of a 1-based number, empty past the end.
+    fn line(&self, number: usize) -> &str {
+        let start = number.checked_sub(1).and_then(|at| self.starts.get(at));
+        start
+            .and_then(|&at| self.text[at..].lines().next())
+            .unwrap_or("")
+    }
+
+    /// Its call sites, in source order.
+    fn sites(&self) -> &[CallSite] {
+        self.sites
+            .get_or_init(|| calls::call_sites(&self.text, &self.spec))
+    }
+
+    /// How `declaration` stands to others of its name.
+    fn standing(&self, declaration: &Declaration) -> Standing {
+        let standings = self
+            .standings
+            .get_or_init(|| standings(&self.text, &self.spec));
+        let mut same = standings
+            .get(&declaration.start_line)
+            .into_iter()
+            .flatten()
+            .filter(|(leaf, _)| leaf == declaration.symbol.leaf())
+            .map(|(_, standing)| standing);
+        let Some(first) = same.next() else {
+            return Standing::default();
+        };
+        Standing {
+            gives_way: first.gives_way && same.all(|s| s.gives_way),
+            heritage: first.heritage.clone(),
+        }
+    }
+
+    /// Whether `declaration` can give way, told from its lines alone, so a file
+    /// is parsed for its [`Standing`] only when that can matter: one that runs
+    /// over several lines and ends in a brace has a body.
+    fn may_give_way(&self, declaration: &Declaration) -> bool {
+        let (first, last) = (declaration.start_line, declaration.end_line);
+        match self.spec.name {
+            "go" | "ruby" | "bash" => false,
+            _ => {
+                let end = self.line(last).trim_end();
+                first == last || !end.trim_end_matches([';', ',', ')']).ends_with('}')
+            }
+        }
+    }
+}
+
+/// How the declarations of `text` stand, by the line they start on and the last
+/// part of their name.
+fn standings(text: &str, spec: &LangSpec) -> HashMap<usize, Vec<(String, Standing)>> {
+    let mut all: HashMap<usize, Vec<(String, Standing)>> = HashMap::new();
+    let Some(tree) = crate::semantic::parse(text, spec) else {
+        return all;
+    };
+    // An explicit stack, as a file can nest deeper than a thread's stack.
+    let mut pending: Vec<(tree_sitter::Node, Option<Rc<str>>)> = vec![(tree.root_node(), None)];
+    while let Some((node, heritage)) = pending.pop() {
+        let mut within = heritage.clone();
+        if let Some((kind, (start, end))) = symbol::raw_declaration(&node, text) {
+            let symbol = symbol::named(kind, &text[start..end], None);
+            let holds_methods = symbol.kind != "mod" && (symbol.is_container() || kind == "enum");
+            within = holds_methods.then(|| declared_with(&node, text));
+            let standing = Standing {
+                gives_way: has_no_body(&node, spec.name),
+                heritage,
+            };
+            all.entry(symbol::declaration_row(&node) + 1)
+                .or_default()
+                .push((symbol.leaf().to_string(), standing));
+        }
+        let mut cursor = node.walk();
+        let children = node.children(&mut cursor);
+        pending.extend(children.map(|child| (child, within.clone())));
+    }
+    all
+}
+
+/// The text a type is declared with before its body, which names what it
+/// extends and implements; for a Rust `impl`, the trait it is of.
+fn declared_with(node: &tree_sitter::Node, text: &str) -> Rc<str> {
+    if node.kind() == "impl_item" {
+        return node
+            .child_by_field_name("trait")
+            .map_or("", |t| &text[t.start_byte()..t.end_byte()])
+            .into();
+    }
+    let mut cursor = node.walk();
+    let body = node.child_by_field_name("body").or_else(|| {
+        node.children(&mut cursor)
+            .find(|child| child.kind().ends_with("_body"))
+    });
+    let end = body.map_or(node.end_byte(), |body| body.start_byte());
+    text[node.start_byte()..end].into()
+}
+
+/// Whether a declaration of a function is written without its code: a C or C++
+/// prototype, an overload signature, a method of a trait or an interface.
+fn has_no_body(node: &tree_sitter::Node, lang: &str) -> bool {
+    match (lang, node.kind()) {
+        ("c" | "cpp", "function_declarator") => true,
+        ("rust", "function_signature_item") => true,
+        (
+            "typescript" | "tsx",
+            "function_signature" | "method_signature" | "abstract_method_signature",
+        ) => true,
+        (
+            "java" | "kotlin" | "csharp" | "php" | "scala",
+            "method_declaration" | "function_declaration",
+        ) => {
+            let mut cursor = node.walk();
+            node.child_by_field_name("body").is_none()
+                && !node
+                    .children(&mut cursor)
+                    .any(|child| child.kind() == "function_body")
+        }
+        _ => false,
     }
 }
 
@@ -196,6 +339,86 @@ impl<'a> Sources<'a> {
         self.read.get(rel)?.as_ref()
     }
 
+    /// How a candidate stands. A file that is gone, or that changed so the
+    /// declaration is no longer at its line, says nothing.
+    fn standing(&mut self, candidate: &Candidate) -> Standing {
+        self.get(candidate.path)
+            .map(|source| source.standing(candidate.declaration))
+            .unwrap_or_default()
+    }
+
+    fn gives_way(&mut self, candidate: &Candidate) -> bool {
+        self.get(candidate.path)
+            .is_some_and(|source| source.may_give_way(candidate.declaration))
+            && self.standing(candidate).gives_way
+    }
+
+    /// Whether `other` answers `one`, which gives way: it is the code of the same
+    /// function, or a method of a type that names the trait, the interface or the
+    /// class `one` sits in.
+    fn answers(&mut self, other: &Candidate, one: &Candidate) -> bool {
+        let (symbol, by) = (&one.declaration.symbol, &other.declaration.symbol);
+        if is_same_function(symbol, by) {
+            return !self.gives_way(other);
+        }
+        let Some(owner) = symbol.name.rsplit("::").nth(1) else {
+            return false;
+        };
+        self.standing(one).heritage.is_some()
+            && self
+                .standing(other)
+                .heritage
+                .is_some_and(|heritage| has_word(&heritage, owner))
+    }
+
+    /// Leaves out of `all` the declarations with no code of their own that one of
+    /// the others answers. When none has code, those of `pool` that answer them
+    /// take their place, also through one in between, as a class that extends
+    /// the one asked about and declares a method defined outside it.
+    fn settle<'k>(&mut self, all: &mut Vec<Candidate<'k>>, pool: &[Candidate<'k>]) {
+        if all.len() > SETTLED {
+            return;
+        }
+        let (giving, coded): (Vec<Candidate>, Vec<Candidate>) =
+            all.iter().copied().partition(|c| self.gives_way(c));
+        if giving.is_empty() {
+            return;
+        }
+        if !coded.is_empty() {
+            let among = all.clone();
+            all.retain(|one| {
+                !self.gives_way(one)
+                    || !among
+                        .iter()
+                        .any(|other| !same_place(other, one) && self.answers(other, one))
+            });
+            return;
+        }
+        if pool.len() > SETTLED {
+            return;
+        }
+        let mut left: Vec<Candidate> = pool
+            .iter()
+            .copied()
+            .filter(|c| !all.iter().any(|one| same_place(c, one)))
+            .collect();
+        let (mut asked, mut code) = (giving, Vec::new());
+        while let Some(one) = asked.pop() {
+            let (found, rest): (Vec<Candidate>, Vec<Candidate>) =
+                left.into_iter().partition(|c| self.answers(c, &one));
+            left = rest;
+            for candidate in found {
+                match self.gives_way(&candidate) {
+                    true => asked.push(candidate),
+                    false => code.push(candidate),
+                }
+            }
+        }
+        if !code.is_empty() {
+            *all = code;
+        }
+    }
+
     /// The calls whose name sits within the lines of `declaration` in the file
     /// `rel`, in source order, those of a function nested in it included, each
     /// with the callee as the line wrote it.
@@ -203,14 +426,13 @@ impl<'a> Sources<'a> {
         let Some(source) = self.get(rel) else {
             return Vec::new();
         };
-        let from = source
-            .sites
-            .partition_point(|site| site.line < declaration.start_line);
-        source.sites[from..]
+        let sites = source.sites();
+        let from = sites.partition_point(|site| site.line < declaration.start_line);
+        sites[from..]
             .iter()
             .take_while(|site| site.line <= declaration.end_line)
             .map(|site| {
-                let whole = source.lines.get(site.line - 1).map_or("", String::as_str);
+                let whole = source.line(site.line);
                 let written = written_in(whole, site.column, &site.callee);
                 let found = Found {
                     path: rel.to_string(),
@@ -229,6 +451,23 @@ impl<'a> Sources<'a> {
 pub fn calls_in(root: &Path, rel: &str, declaration: &Declaration) -> Vec<(Found, String)> {
     Sources::new(root).calls_in(rel, declaration)
 }
+
+/// Whether two declarations name one function: by the whole name, or one by the
+/// last parts of the other, as `Store::load` defined under `using namespace db`
+/// is `db::Store::load`. A bare `load` is not `Store::load`.
+fn is_same_function(a: &Symbol, b: &Symbol) -> bool {
+    a.name == b.name
+        || (a.name.contains("::") && b.name.contains("::"))
+            && (a.is_named(&b.name) || b.is_named(&a.name))
+}
+
+fn same_place(a: &Candidate, b: &Candidate) -> bool {
+    a.path == b.path && a.declaration == b.declaration
+}
+
+/// The most declarations of one name that are read to tell which of them have
+/// code. A call that more of them answer leads to none in particular anyway.
+const SETTLED: usize = 100;
 
 /// Whether a declaration sits in one that `owner` names, whole or by its last
 /// parts: `auth::Session::refresh` is a member of `Session`.
@@ -281,8 +520,15 @@ impl<'a> Known<'a> {
     /// that is called by name from it, answers. A qualifier narrows the
     /// declarations when some are named under it; otherwise the name alone
     /// decides, since the type of a receiver is not known. Of several that
-    /// remain, those in `from` are kept when it holds any.
-    pub fn resolve(&self, callee: &str, qualifier: &[String], from: &str) -> Resolved {
+    /// remain, those in `from` are kept when it holds any, and a declaration
+    /// with no body gives way to the one with it, see [`Sources::settle`].
+    fn resolve(
+        &self,
+        sources: &mut Sources,
+        callee: &str,
+        qualifier: &[String],
+        from: &str,
+    ) -> Resolved {
         let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
             return Resolved::External;
         };
@@ -298,6 +544,7 @@ impl<'a> Known<'a> {
             .filter(|c| c.family.is_none() || family.is_none() || c.family == family)
             .filter(|c| seen.insert((c.path, c.declaration.start_line, c.declaration.end_line)))
             .collect();
+        let pool = all.clone();
         if !qualifier.is_empty() {
             let owner = qualifier.join("::");
             narrow(&mut all, |c| is_member_of(&c.declaration.symbol, &owner));
@@ -305,6 +552,7 @@ impl<'a> Known<'a> {
         if all.len() > 1 {
             narrow(&mut all, |c| c.path == from);
         }
+        sources.settle(&mut all, &pool);
         match all.as_slice() {
             [] => Resolved::External,
             [one] => Resolved::One((one.path.to_string(), one.declaration.clone())),
@@ -366,7 +614,12 @@ fn open(
     kept: &mut usize,
 ) {
     for (found, written) in sources.calls_in(&from.0, &from.1) {
-        let resolved = known.resolve(&found.site.callee, &found.site.qualifier, &found.path);
+        let resolved = known.resolve(
+            sources,
+            &found.site.callee,
+            &found.site.qualifier,
+            &found.path,
+        );
         let place = format!("{}:{}:{}", found.path, found.site.line, found.site.column);
         let next = match &resolved {
             Resolved::One(target) if level < walk.depth => Some(target.clone()),
@@ -425,6 +678,12 @@ mod tests {
             .collect()
     }
 
+    /// Where a call leads in files that are not there, so by the index alone.
+    fn resolve(index: &Known, callee: &str, qualifier: &[String], from: &str) -> Resolved {
+        let mut sources = Sources::new(Path::new("no such directory"));
+        index.resolve(&mut sources, callee, qualifier, from)
+    }
+
     #[test]
     fn a_function_is_chosen_over_the_type_and_impl_of_its_name() {
         let found = known(&[
@@ -459,18 +718,24 @@ mod tests {
         ];
         let index = Known::new(all.iter().map(|(p, d)| (*p, d)));
         let q = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| s.to_string()).collect() };
-        assert_eq!(index.resolve("nowhere", &[], "z.rs"), Resolved::External);
-        assert_eq!(index.resolve("load", &[], "z.rs"), Resolved::Many(2));
-        assert_eq!(index.resolve("load", &q(&["x"]), "z.rs"), Resolved::Many(2));
-        let Resolved::One((path, d)) = index.resolve("load", &q(&["B"]), "z.rs") else {
+        assert_eq!(resolve(&index, "nowhere", &[], "z.rs"), Resolved::External);
+        assert_eq!(resolve(&index, "load", &[], "z.rs"), Resolved::Many(2));
+        assert_eq!(
+            resolve(&index, "load", &q(&["x"]), "z.rs"),
+            Resolved::Many(2)
+        );
+        let Resolved::One((path, d)) = resolve(&index, "load", &q(&["B"]), "z.rs") else {
             panic!("B::load is one declaration");
         };
         assert_eq!((path.as_str(), d.start_line), ("b.rs", 4));
-        assert_eq!(index.resolve("solo", &[], "z.rs").candidates(), 1);
-        assert_eq!(index.resolve("r#solo", &[], "z.rs").candidates(), 1);
-        assert_eq!(index.resolve("r#load", &q(&["B"]), "z.rs").candidates(), 1);
-        assert_eq!(index.resolve("B", &[], "z.rs"), Resolved::External);
-        let Resolved::One((path, _)) = index.resolve("load", &[], "a.rs") else {
+        assert_eq!(resolve(&index, "solo", &[], "z.rs").candidates(), 1);
+        assert_eq!(resolve(&index, "r#solo", &[], "z.rs").candidates(), 1);
+        assert_eq!(
+            resolve(&index, "r#load", &q(&["B"]), "z.rs").candidates(),
+            1
+        );
+        assert_eq!(resolve(&index, "B", &[], "z.rs"), Resolved::External);
+        let Resolved::One((path, _)) = resolve(&index, "load", &[], "a.rs") else {
             panic!("a call in a.rs reads the load in a.rs");
         };
         assert_eq!(path, "a.rs");
@@ -485,17 +750,213 @@ mod tests {
             ("tool", declaration("fn", "deploy", 1, 2)),
         ];
         let index = Known::new(all.iter().map(|(p, d)| (*p, d)));
-        let leads = |name: &str, from: &str| index.resolve(name, &[], from).candidates();
+        let leads = |name: &str, from: &str| resolve(&index, name, &[], from).candidates();
         assert_eq!(leads("build", "z.rs"), 1);
         assert_eq!(leads("build", "z.py"), 0);
         assert_eq!(leads("parse", "z.rs"), 0);
         assert_eq!(leads("crc", "z.cpp"), 1);
         assert_eq!(leads("crc", "z.go"), 0);
         let package = ["C".to_string()];
-        assert_eq!(index.resolve("crc", &package, "z.go").candidates(), 1);
+        assert_eq!(resolve(&index, "crc", &package, "z.go").candidates(), 1);
         // The path of a script with no extension does not say its language.
         assert_eq!(leads("deploy", "z.sh"), 1);
         assert_eq!(leads("build", "tool"), 1);
+    }
+
+    /// The declarations the index holds of `files`, as the chunker cuts them.
+    #[cfg(feature = "treesitter")]
+    fn indexed(files: &[(&str, &str)]) -> (crate::testutil::TempDir, Vec<Declared>) {
+        let dir = crate::testutil::TempDir::new();
+        let mut all = Vec::new();
+        for (path, text) in files {
+            dir.write(path, text);
+            let spec = crate::lang::detect_text(Path::new(path), text).unwrap();
+            let chunks = crate::semantic::chunk(text, &spec, 100, 0).unwrap();
+            let declared = chunks.into_iter().flat_map(|chunk| chunk.declarations);
+            all.extend(declared.map(|d| (path.to_string(), d)));
+        }
+        (dir, all)
+    }
+
+    /// Where the calls inside the longest declaration of `files` named `name` lead, one
+    /// `callee -> where` for each: `path:line`, a count or `external`.
+    #[cfg(feature = "treesitter")]
+    fn leads(files: &[(&str, &str)], name: &str) -> Vec<String> {
+        let (dir, all) = indexed(files);
+        let named = all.iter().filter(|(_, d)| d.symbol.name == name);
+        let start = named
+            .max_by_key(|(_, d)| d.end_line - d.start_line)
+            .unwrap();
+        let known = Known::new(all.iter().map(|(p, d)| (p.as_str(), d)));
+        let walk = Walk {
+            depth: 1,
+            only: Only::All,
+        };
+        tree(dir.path(), &known, start, walk)
+            .calls
+            .iter()
+            .map(|call| {
+                let to = match &call.resolved {
+                    Resolved::External => "external".to_string(),
+                    Resolved::One((path, d)) => format!("{path}:{}", d.start_line),
+                    Resolved::Many(n) => n.to_string(),
+                };
+                format!("{} -> {to}", call.written)
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_leads_to_the_definition_and_not_to_the_prototype_of_a_function() {
+        let header = "int top(int a);\nint gone(int a);\nint twice(int a);\n\
+                      static inline int up(int a) { return top(a); }\n";
+        let source = "#include \"f.h\"\nstatic int in(int a);\n\
+                      int top(int a) {\n    return in(a);\n}\n\
+                      static int in(int a) {\n    return a;\n}\n";
+        let main = "int main(void) {\n    top(1);\n    gone(1);\n    twice(1);\n}\n";
+        let files = [
+            ("f.c", source),
+            ("f.h", header),
+            ("main.c", main),
+            ("a.c", "int twice(int a) { return a; }\n"),
+            ("b.c", "int twice(int a) { return a + a; }\n"),
+        ];
+        assert_eq!(
+            leads(&files, "main"),
+            ["top -> f.c:3", "gone -> f.h:2", "twice -> 2"]
+        );
+        // From the header that holds the prototype, and past the one above it in the file.
+        assert_eq!(leads(&files, "up"), ["top -> f.c:3"]);
+        assert_eq!(leads(&files, "top"), ["in -> f.c:6"]);
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_member_function_leads_to_its_definition_outside_the_class() {
+        let header = "namespace db {\nclass Store {\n  void load();\n  void idle();\n};\n}\n";
+        let source = "using namespace db;\nvoid Store::load() {\n  this->idle();\n}\n\
+                      void Store::idle() {\n}\nvoid idle() {\n}\n";
+        assert_eq!(
+            leads(&[("s.hpp", header), ("s.cpp", source)], "Store::load"),
+            ["this->idle -> 2"],
+            "the name alone also names the free function in the file"
+        );
+        let one = "class A {\n  void f();\n  void g();\n};\nvoid A::f() {\n  A::g();\n}\n\
+                   void A::g() {\n}\n";
+        let (_, all) = indexed(&[("a.cpp", one)]);
+        assert_eq!(
+            all.iter().filter(|(_, d)| d.symbol.name == "A::g").count(),
+            2
+        );
+        let other = ("b.cpp", "void run(A a) {\n  a.g();\n}\n");
+        assert_eq!(leads(&[("a.cpp", one), other], "run"), ["a.g -> a.cpp:8"]);
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_leads_to_the_implementation_and_not_to_an_overload_signature() {
+        let text = "export function over(a: string): void;\nexport function over(a: {\n  \
+                    b: number;\n}): void;\nexport function over(a: any) {\n  console.log(a);\n}\n\
+                    export class S {\n  go(a: string): void;\n  go(a: any) {\n    over(a);\n  }\n}\n\
+                    export function main(s: S) {\n  over(1);\n  s.go(1);\n}\n";
+        assert_eq!(
+            leads(&[("o.ts", text)], "main"),
+            ["over -> o.ts:5", "s.go -> o.ts:10"]
+        );
+    }
+
+    /// In each language: a call through the abstract type leads to the one type
+    /// that implements it, two of them are counted without it, and a method of
+    /// a type that does not name it is no implementation.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_through_a_trait_or_an_interface_leads_to_what_implements_it() {
+        const CASES: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "rs",
+                "trait Tr {\n    fn go(&self);\n}\nfn run(t: &dyn Tr) {\n    t.go();\n}\n",
+                "impl Tr for P {\n    fn go(&self) {\n    }\n}\n",
+                "impl crate::Tr for Q {\n    fn go(&self) {}\n}\n",
+                "impl Other {\n    fn go(&self) {\n    }\n}\n",
+            ),
+            (
+                "ts",
+                "interface Tr {\n  go(): void;\n}\nfunction run(t: Tr) {\n  t.go();\n}\n",
+                "class P implements Tr {\n  go() {\n  }\n}\n",
+                "class Q extends Base implements Tr {\n  go() {}\n}\n",
+                "class Other {\n  go() {\n  }\n}\n",
+            ),
+            (
+                "java",
+                "interface Tr {\n  void go();\n}\nclass M {\n  void run(Tr t) {\n    t.go();\n  }\n}\n",
+                "class P implements Tr {\n  public void go() {\n  }\n}\n",
+                "enum Q implements Tr {\n  A;\n  public void go() {}\n}\n",
+                "class Other {\n  void go() {\n  }\n}\n",
+            ),
+            (
+                "cs",
+                "interface Tr\n{\n    void Go();\n}\nclass M\n{\n    void run(Tr t)\n    {\n        t.Go();\n    }\n}\n",
+                "class P : Tr\n{\n    public void Go()\n    {\n    }\n}\n",
+                "class Q : Base, Tr\n{\n    public void Go() => X();\n}\n",
+                "class Other\n{\n    public void Go()\n    {\n    }\n}\n",
+            ),
+            (
+                "kt",
+                "interface Tr {\n    fun go()\n}\nfun run(t: Tr) {\n    t.go()\n}\n",
+                "class P : Tr {\n    override fun go() {\n    }\n}\n",
+                "object Q : Tr {\n    override fun go() = x()\n}\n",
+                "class Other {\n    fun go() {\n    }\n}\n",
+            ),
+            (
+                "php",
+                "<?php\ninterface Tr {\n    function go();\n}\nfunction run($t) {\n    $t->go();\n}\n",
+                "<?php\nclass P implements Tr {\n    function go() {\n    }\n}\n",
+                "<?php\nclass Q extends B implements Tr {\n    function go() {}\n}\n",
+                "<?php\nclass Other {\n    function go() {\n    }\n}\n",
+            ),
+            (
+                "scala",
+                "trait Tr {\n  def go(): Unit\n}\nobject M {\n  def run(t: Tr) = {\n    t.go()\n  }\n}\n",
+                "class P extends Tr {\n  def go(): Unit = {\n  }\n}\n",
+                "class Q extends B with Tr {\n  def go(): Unit = x()\n}\n",
+                "class Other {\n  def go(): Unit = {\n  }\n}\n",
+            ),
+            (
+                "cpp",
+                "class Tr {\n  virtual void go() = 0;\n};\nvoid run(Tr *t) {\n  t->go();\n}\n",
+                "class P : public Tr {\n  void go();\n};\nvoid P::go() {\n}\n",
+                "class Q : public Tr {\n  void go() override {}\n};\n",
+                "class Other {\n  void go() {\n  }\n};\n",
+            ),
+        ];
+        for (ext, user, first, second, other) in CASES {
+            let names: Vec<String> = ["a", "p", "q", "z"]
+                .iter()
+                .map(|name| format!("{name}.{ext}"))
+                .collect();
+            let all = [
+                (names[0].as_str(), *user),
+                (names[1].as_str(), *first),
+                (names[2].as_str(), *second),
+                (names[3].as_str(), *other),
+            ];
+            let run = match *ext {
+                "java" | "cs" | "scala" => "M::run",
+                _ => "run",
+            };
+            let to = |files: &[(&str, &str)]| -> String {
+                let calls = leads(files, run);
+                assert_eq!(calls.len(), 1, "{ext}: {calls:?}");
+                calls[0].split(" -> ").nth(1).unwrap().to_string()
+            };
+            let place = to(&all[..2]);
+            assert!(place.starts_with("p."), "{ext}: {place}");
+            assert_eq!(to(&all[..3]), "2", "{ext}");
+            // `Other` does not name the type, so the call still reads its own file's method.
+            let apart = to(&[all[0], all[3]]);
+            assert!(apart.starts_with("a."), "{ext}: {apart}");
+        }
     }
 
     #[cfg(feature = "treesitter")]

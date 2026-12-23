@@ -123,7 +123,7 @@ fn in_word(c: char) -> bool {
 /// Whether `name` stands in `text` as a whole word, not inside a longer
 /// identifier. A call site is read from an identifier of the tree, so a file
 /// where the name only ever sits inside other words has no call of it.
-fn has_word(text: &str, name: &str) -> bool {
+pub(crate) fn has_word(text: &str, name: &str) -> bool {
     let mut from = 0;
     while let Some(at) = text[from..].find(name).map(|at| at + from) {
         let end = at + name.len();
