@@ -891,6 +891,7 @@ const KINDS: &[(&str, &str)] = &[
     ("preproc_function_def", "macro"),
     ("preproc_def", "macro"),
     ("object_definition", "object"),
+    ("package_object", "object"),
     ("object_declaration", "object"),
     ("interface", "interface"),
     ("namespace", "mod"),

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Scala `package object util { def pad .. }` is declared as `object util` and its members under it, `fn util::pad`, where the object was missing and the method was listed as a bare `pad`. The chunking revision moves from 134 to 135, so an index built before this change reads such files again.
 - A Python 3.12 type alias, `type Vec[T] = list[T]`, is declared as `type Vec`. The chunking revision moves from 133 to 134, so an index built before this change reads such files again.
 - A PHP property, `public string $name;`, is declared as `property A::name`, and `define('MAX', 1)` outside a function as `const MAX`. The chunking revision moves from 132 to 133, so an index built before this change reads such files again.
 - A member of a TypeScript enum is declared whether it has a value or not: `enum Color { Red, Green = 2 }` lists `Color::Red`, where it listed only `Color::Green`. The chunking revision moves from 131 to 132, so an index built before this change reads such files again.
