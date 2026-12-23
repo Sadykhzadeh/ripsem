@@ -146,6 +146,10 @@ pub fn raw_declaration(
     if is_prototype(node, node_kind) {
         return Some(("fn", declared_name(node)?));
     }
+    // `operator int();` in a class has no function declarator, only what it converts to.
+    if node_kind == "operator_cast" && node.parent().is_some_and(|p| p.kind() == "declaration") {
+        return Some(("fn", identifier_span(node)?));
+    }
     if node_kind == "method_signature" && in_type_annotation(node) {
         return None;
     }
