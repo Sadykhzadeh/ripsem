@@ -174,21 +174,18 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 enclosing: scope.as_deref().cloned(),
             });
         }
-        let inner = match symbol::raw_declaration(&node, text) {
-            Some((kind, (start, end))) => {
-                // A Go method belongs to its receiver's type, as the chunker names it.
-                let receiver = symbol::receiver_type(&node, text).map(|name| Symbol {
-                    kind: "type".into(),
-                    name,
-                });
-                Some(Rc::new(symbol::named(
-                    kind,
-                    &text[start..end],
-                    receiver.as_ref().or(scope.as_deref()),
-                )))
-            }
-            None => scope,
-        };
+        let declared = symbol::raw_declaration(&node, text).map(|(kind, (start, end))| {
+            // A Go method belongs to its receiver's type, as the chunker names it.
+            let receiver = symbol::receiver_type(&node, text).map(|name| Symbol {
+                kind: "type".into(),
+                name,
+            });
+            Rc::new(symbol::named(
+                kind,
+                &text[start..end],
+                receiver.as_ref().or(scope.as_deref()),
+            ))
+        });
         // A Go method's body calls through the name its receiver is given: `s.save()`
         // in `func (s *Store) load()` is a call of `Store`.
         let receiver_below = match (
@@ -198,15 +195,17 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             (Some(ty), Some(var)) => Some(Rc::new((var, ty))),
             _ => receiver.clone(),
         };
-        let within_type = match inner.as_deref() {
-            Some(declared)
-                if (declared.is_container() && declared.kind != "mod")
-                    || (spec.name == "php" && declared.kind == "enum") =>
+        let within_type = match declared.as_deref() {
+            Some(symbol)
+                if (symbol.is_container() && symbol.kind != "mod")
+                    || (spec.name == "php" && symbol.kind == "enum") =>
             {
-                inner.clone()
+                declared.clone()
             }
+            _ if is_unnamed_type(&node, parent.as_ref(), text) => None,
             _ => owner,
         };
+        let inner = declared.or(scope);
         // A file-scoped namespace, `namespace App;`, names what follows it.
         let mut running: Option<Rc<Symbol>> = None;
         let mut cursor = node.walk();
@@ -228,6 +227,30 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     }
     sites.sort_by_key(|site| (site.line, site.column));
     sites
+}
+
+/// Whether a node is the body of a class with no name, or a method of an object literal: `this` and
+/// `self` in it are not the type around it, and the type they are has no name to call it by.
+fn is_unnamed_type(node: &Node, parent: Option<&Node>, text: &str) -> bool {
+    let within = parent.map_or("", |p| p.kind());
+    match node.kind() {
+        // `new Runnable() { .. }` in Java and Scala, `object : Runnable { .. }` in Kotlin
+        "class_body" | "template_body" => matches!(
+            within,
+            "object_creation_expression" | "instance_expression" | "object_literal"
+        ),
+        // `new class { .. }` in PHP
+        "declaration_list" => within == "anonymous_class",
+        "method_definition" => within == "object",
+        // `const View = class { .. }` is declared as `View` by the node around the class.
+        "class" => {
+            node.child_by_field_name("name").is_none()
+                && !parent.is_some_and(|p| {
+                    symbol::raw_declaration(p, text).is_some_and(|(kind, _)| kind == "class")
+                })
+        }
+        _ => false,
+    }
 }
 
 /// The calls in the `<script>` elements of an HTML page, each at its line in
@@ -3269,6 +3292,52 @@ mod tests {
         assert_eq!(
             sites("a.c", c),
             ["h 3:14 in macro G", "k 5:3 in macro K", "m 7:7 in macro M"]
+        );
+    }
+
+    #[test]
+    fn this_in_a_class_with_no_name_is_not_the_class_around_it() {
+        let java = "class A {\n  Runnable r = new Runnable() {\n    public void run() { this.go(); }\n  };\n  void f() {\n    use(new B(this.id()) { void m() { this.go(); } });\n    this.go();\n  }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            [
+                "Runnable 2:20 in class A",
+                "this::go 3:30 in fn A::run",
+                "use 6:5 in fn A::f",
+                "B 6:13 in fn A::f",
+                "A::id 6:20 in fn A::f",
+                "this::go 6:44 in fn A::f::m",
+                "A::go 7:10 in fn A::f",
+            ]
+        );
+        let kotlin = "class A {\n  fun f() {\n    use(object : B(this.id()) {\n      override fun m() { this.go() }\n    })\n    this.go()\n  }\n}\n";
+        assert_eq!(
+            sites("A.kt", kotlin),
+            [
+                "use 3:5 in fn A::f",
+                "A::id 3:25 in fn A::f",
+                "this::go 4:31 in fn A::f::m",
+                "A::go 6:10 in fn A::f",
+            ]
+        );
+        let scala = "class A {\n  def f() = new B(1) { def m() = this.go() }\n}\n";
+        assert_eq!(
+            sites("A.scala", scala),
+            ["B 2:17 in fn A::f", "this::go 2:39 in fn A::f::m"]
+        );
+        let php = "<?php\nclass A {\n  function f() {\n    return new class { function m() { self::go(); } };\n  }\n}\n";
+        assert_eq!(sites("A.php", php), ["self::go 4:45 in fn A::f::m"]);
+        let js = "class A {\n  f() {\n    use({ m() { this.go(); }, n: () => this.go() });\n    return class { m() { this.go(); } };\n  }\n}\n\
+                  const C = class { m() { this.go(); } };\n";
+        assert_eq!(
+            sites("a.js", js),
+            [
+                "use 3:5 in fn A::f",
+                "this::go 3:22 in fn A::f::m",
+                "A::go 3:45 in fn A::f",
+                "this::go 4:31 in fn A::f::m",
+                "C::go 7:30 in fn C::m",
+            ]
         );
     }
 }

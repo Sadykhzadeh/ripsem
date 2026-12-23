@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `this.go()` in a class with no name, Java's `new Runnable() { .. }`, Kotlin's `object : B { .. }`, Scala's `new B(1) { .. }`, `return class { .. }` in JavaScript and `self::go()` in PHP's `new class { .. }`, and in a method of an object literal, is no longer a call of the class around it: `callers A::go` listed calls of a method `A` does not have.
 - `ripsem model set potion-code-16M-v2` picks a static code model (MIT licence, 32 MB): a text is embedded as the mean of one learned vector per token, so a chunk costs a tokenisation and a few hundred additions and the ONNX runtime is not used. The files are fetched at a pinned revision and checked against a pinned size and SHA-256 before they are read, and a file that does not match is removed. The default model is unchanged.
 - A C or C++ `#define` with a blank after its name and no body, `#define E ` then `#define F()`, no longer lists the calls of the next line as made in the macro `E`.
 - A PHP file with more than one file-scoped namespace, `namespace A;` then functions and classes, then `namespace B;`, declares what comes before the second one under `A`, where a class or function after the first declaration in a chunk was named without it (`class C`, not `class A::C`); an index built before is cut again.
