@@ -267,20 +267,26 @@ pub fn detect_text(path: &Path, text: &str) -> Option<LangSpec> {
 #[cfg(feature = "treesitter")]
 fn shebang_extension(text: &str) -> Option<&'static str> {
     let line = text.lines().next()?.strip_prefix("#!")?;
-    let mut words = line.split_whitespace();
+    let mut words = line.split_whitespace().peekable();
     let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
     let mut program = base(words.next()?);
     if program == "env" {
         let named = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
         program = base(named);
+        // `env -S uv run --script` and `env -S deno run` start a script through a command.
+        if program == "uv" {
+            return (words.peek() == Some(&"run")).then_some("py");
+        }
     }
     let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     match name {
-        "bash" | "sh" | "dash" | "ash" | "ksh" => Some("sh"),
-        "ruby" => Some("rb"),
+        "bash" | "sh" | "dash" | "ash" | "ksh" | "mksh" | "zsh" => Some("sh"),
+        "ruby" | "jruby" => Some("rb"),
         "php" => Some("php"),
-        "python" => Some("py"),
+        "python" | "pypy" => Some("py"),
         "node" | "nodejs" => Some("js"),
+        // These run JavaScript too, which the grammar of TypeScript reads.
+        "bun" | "deno" | "tsx" | "ts-node" => Some("ts"),
         _ => None,
     }
 }
@@ -571,7 +577,13 @@ mod tests {
             ("#!/usr/bin/env php", Some("php")),
             ("#!/usr/bin/env node", Some("javascript")),
             ("#!/usr/bin/env perl", None),
-            ("#!/bin/zsh", None),
+            ("#!/bin/zsh", Some("bash")),
+            ("#!/usr/bin/env -S uv run --script", Some("python")),
+            ("#!/usr/bin/env -S uv tool", None),
+            ("#!/usr/bin/env pypy3", Some("python")),
+            ("#!/usr/bin/env bun", Some("typescript")),
+            ("#!/usr/bin/env -S deno run --allow-net", Some("typescript")),
+            ("#!/usr/bin/env tsx", Some("typescript")),
             ("# not a shebang", None),
         ] {
             let text = format!("{first}\nx\n");
