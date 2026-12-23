@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C++ `concept Num = ..` is declared as `concept Num`, where it was listed as a function. The chunking revision moves from 143 to 144, so an index built before this change reads such files again.
 - A `.h` header whose only sign of C++ is a line that opens with `enum class`, `virtual` or `constexpr` is read as C++: `enum class Mode { Read };` was declared as `fn Mode`, and a virtual destructor `~Shape` as `fn Shape::Shape`. The chunking revision moves from 142 to 143, so an index built before this change reads such files again.
 - A script with no extension whose first line names `bun`, `deno run`, `tsx`, `ts-node`, `pypy3`, `jruby`, `mksh` or `uv run --script` is read as TypeScript, Python, Ruby or Bash, and one that names `zsh` as Bash, as a `.zsh` file already is, where it was cut as plain text and had no declaration. The chunking revision moves from 141 to 142, so an index built before this change reads such files again.
 - `.sbt` is read as Scala, `.podspec` as Ruby, `.ksh` as Bash and `.c++`, `.h++` and `.inl` as C++, and so are `Brewfile`, `Dangerfile`, `Fastfile` and `Capfile` as Ruby and `PKGBUILD` as Bash: each was cut as plain text with no declaration, and `--lang` did not take it. The chunking revision moves from 140 to 141, so an index built before this change reads such files again.

@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 143;
+const REVISION: u32 = 144;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (143, expected),
+            (144, expected),
             "{seen}"
         );
     }
@@ -1691,6 +1691,12 @@ mod cutting {
         assert_eq!(declared_labels("a.cpp", cpp), ["fn geo::helper"]);
         let call = "class Box {\n  int as() const { return static_cast<int>(v); }\n};\n";
         assert_eq!(declared_labels("a.cpp", call), ["class Box", "fn Box::as"]);
+    }
+
+    #[test]
+    fn a_cpp_concept_is_declared_as_a_concept() {
+        let cpp = "template <class T>\nconcept Num = requires(T t) { t + 1; };\n";
+        assert_eq!(declared_labels("a.cpp", cpp), ["concept Num"]);
     }
 
     #[test]
