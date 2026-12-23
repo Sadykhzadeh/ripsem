@@ -179,6 +179,9 @@ pub fn raw_declaration(
     if let Some(span) = php_define(node, node_kind, text) {
         return Some(("const", span));
     }
+    if let Some(found) = ruby_built_class(node, node_kind, text) {
+        return Some(found);
+    }
     if let Some(span) = csharp_operator(node, node_kind) {
         return Some(("fn", span));
     }
@@ -402,6 +405,36 @@ fn only_content(string: &tree_sitter::Node) -> Option<(usize, usize)> {
         && string.named_child_count() == 1
         && content.kind() == "string_content")
         .then(|| (content.start_byte(), content.end_byte()))
+}
+
+/// A Ruby class built by a call and named by the constant it is assigned to, as in
+/// `Point = Struct.new(:x) do .. end`, `NotFound = Class.new(StandardError)` and `Pair =
+/// Data.define(:a, :b)`.
+#[cfg(feature = "treesitter")]
+fn ruby_built_class(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+    text: &str,
+) -> Option<(&'static str, (usize, usize))> {
+    if node_kind != "assignment" {
+        return None;
+    }
+    let name = node.child_by_field_name("left")?;
+    let call = node.child_by_field_name("right")?;
+    if name.kind() != "constant" || call.kind() != "call" {
+        return None;
+    }
+    let word = |field| {
+        let part = call.child_by_field_name(field)?;
+        Some(&text[part.start_byte()..part.end_byte()])
+    };
+    let kind = match (word("receiver")?.trim_start_matches("::"), word("method")?) {
+        ("Struct", "new") => "struct",
+        ("Class", "new") | ("Data", "define") => "class",
+        ("Module", "new") => "mod",
+        _ => return None,
+    };
+    Some((kind, (name.start_byte(), name.end_byte())))
 }
 
 /// A C# operator has no name field: its name is the `operator` keyword and the
