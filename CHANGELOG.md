@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callees` leads a macro call to its declaration, Rust `mk!(1)` to `macro mk` and C `TWICE(a)` to its `#define`, where both were `external`; in Rust `info!(...)` leads only to a macro and `info()` only to a function.
 - In Python too a call in `callees` leads to the code of a function: the stubs written with `@overload`, an `@abstractmethod` of a class the other one extends, and a `.pyi` file give way to it, where two `@overload` stubs and their implementation showed `3 declarations`.
 - A call in `callees` leads to the declaration that has the code: a C or C++ prototype gives way to its definition, a TypeScript overload signature to the implementation, and a method of a trait, an interface or an abstract class to those of the types that name it (`impl Tr for P`, `class P implements Tr`). `top(1)` with `int top(int);` in a header showed `2 declarations` and `--depth` did not open it; `t.go()` with one trait and two impls showed 3 and now shows 2. A Go interface names no implementer and is still counted.
 - `callees` leads a call only to a declaration written in a language that can call it by name, where a Rust `parse("x")` led to `src/p.py  fn parse` and a Python `build()` to a Rust one: C and C++ are one language here, and so are JavaScript and TypeScript, and Java, Kotlin and Scala, and Go's `C.crc()` leads to C.

@@ -92,9 +92,12 @@ pub struct Tree {
     pub capped: bool,
 }
 
-/// What a call can lead to: a function, or a type built by calling it.
+/// What a call can lead to: a function, a macro, or a type built by calling it.
 fn is_callable(symbol: &Symbol) -> bool {
-    matches!(symbol.kind.as_str(), "fn" | "class" | "struct" | "record")
+    matches!(
+        symbol.kind.as_str(),
+        "fn" | "macro" | "class" | "struct" | "record"
+    )
 }
 
 /// The one declaration a name asks about among `found`. A function is
@@ -371,6 +374,14 @@ impl<'a> Sources<'a> {
         self.read.get(rel)?.as_ref()
     }
 
+    /// Whether the name of a call is followed by a `!`.
+    fn has_bang(&mut self, call: &Found) -> bool {
+        let end = call.site.column - 1 + call.site.callee.len();
+        self.get(&call.path)
+            .and_then(|source| source.line(call.site.line).get(end..))
+            .is_some_and(|rest| rest.starts_with('!'))
+    }
+
     /// How a candidate stands. A file that is gone, or that changed so the
     /// declaration is no longer at its line, says nothing.
     fn standing(&mut self, candidate: &Candidate) -> Standing {
@@ -512,6 +523,17 @@ fn is_member_of(symbol: &Symbol, owner: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
 }
 
+/// A call as it is looked up.
+#[derive(Clone, Copy)]
+struct Called<'a> {
+    callee: &'a str,
+    qualifier: &'a [String],
+    /// The file the call is in.
+    from: &'a str,
+    /// It is written `callee!`, so in Rust it is a call of a macro.
+    bang: bool,
+}
+
 /// A callable declaration of the index, with the family of languages its file
 /// is in when the path tells.
 #[derive(Clone, Copy)]
@@ -547,20 +569,20 @@ impl<'a> Known<'a> {
         Known { by_leaf }
     }
 
-    /// Where a call of `callee`, written with `qualifier`, leads. Only what is
-    /// written in the language of the file `from` the call is in, or in one
-    /// that is called by name from it, answers. A qualifier narrows the
+    /// Where a call leads. Only what is written in the language of the file
+    /// `from` the call is in, or in one that is called by name from it,
+    /// answers, and in Rust a macro only a call with a `!`. A qualifier narrows the
     /// declarations when some are named under it; otherwise the name alone
     /// decides, since the type of a receiver is not known. Of several that
     /// remain, those in `from` are kept when it holds any, and a declaration
     /// with no body gives way to the one with it, see [`Sources::settle`].
-    fn resolve(
-        &self,
-        sources: &mut Sources,
-        callee: &str,
-        qualifier: &[String],
-        from: &str,
-    ) -> Resolved {
+    fn resolve(&self, sources: &mut Sources, call: Called) -> Resolved {
+        let Called {
+            callee,
+            qualifier,
+            from,
+            bang,
+        } = call;
         let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
             return Resolved::External;
         };
@@ -574,6 +596,7 @@ impl<'a> Known<'a> {
             .iter()
             .copied()
             .filter(|c| c.family.is_none() || family.is_none() || c.family == family)
+            .filter(|c| family != Some("rust") || bang == (c.declaration.symbol.kind == "macro"))
             .filter(|c| seen.insert((c.path, c.declaration.start_line, c.declaration.end_line)))
             .collect();
         let pool = all.clone();
@@ -646,12 +669,13 @@ fn open(
     kept: &mut usize,
 ) {
     for (found, written) in sources.calls_in(&from.0, &from.1) {
-        let resolved = known.resolve(
-            sources,
-            &found.site.callee,
-            &found.site.qualifier,
-            &found.path,
-        );
+        let call = Called {
+            callee: &found.site.callee,
+            qualifier: &found.site.qualifier,
+            from: &found.path,
+            bang: sources.has_bang(&found),
+        };
+        let resolved = known.resolve(sources, call);
         let place = format!("{}:{}:{}", found.path, found.site.line, found.site.column);
         let next = match &resolved {
             Resolved::One(target) if level < walk.depth => Some(target.clone()),
@@ -713,7 +737,13 @@ mod tests {
     /// Where a call leads in files that are not there, so by the index alone.
     fn resolve(index: &Known, callee: &str, qualifier: &[String], from: &str) -> Resolved {
         let mut sources = Sources::new(Path::new("no such directory"));
-        index.resolve(&mut sources, callee, qualifier, from)
+        let call = Called {
+            callee,
+            qualifier,
+            from,
+            bang: false,
+        };
+        index.resolve(&mut sources, call)
     }
 
     #[test]
@@ -915,6 +945,24 @@ mod tests {
             leads(&files, "main"),
             ["over -> a.py:6", "t.go -> a.py:16", "typed -> t.py:1"]
         );
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_call_of_a_macro_leads_to_it_and_in_rust_only_with_its_bang() {
+        let rust = "macro_rules! mk {\n    ($x:expr) => { $x };\n}\nfn info() {}\n\
+                    fn main() {\n    mk!(1);\n    info!(\"x\");\n    info();\n    mk(2);\n}\n";
+        assert_eq!(
+            leads(&[("a.rs", rust)], "main"),
+            [
+                "mk -> a.rs:1",
+                "info -> external",
+                "info -> a.rs:4",
+                "mk -> external"
+            ]
+        );
+        let c = "#define TWICE(x) ((x) * 2)\nint main(void) {\n  return TWICE(1);\n}\n";
+        assert_eq!(leads(&[("a.c", c)], "main"), ["TWICE -> a.c:1"]);
     }
 
     /// In each language: a call through the abstract type leads to the one type
