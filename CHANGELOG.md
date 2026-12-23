@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Go conversion to a predeclared type, `int32(x)` or `string(b)`, is no call, as `[]byte(x)` was none; `callees` listed each as an external call.
 - `Self(1)` and `Self { x: 1 }` in a Rust `impl Store` are calls of `Store`, as `Store { x: 1 }` is: `callers Store` left out what the `impl` itself builds, and `callers Self` listed it for every type.
 - A bare word in an attribute is no call: `callers any` listed every `#[cfg(any(unix, windows))]` of a Rust project beside `iter.any(..)`, and `callers format` a C `__attribute__((format(printf, 1, 2)))`. In the 13,387 Rust files of a crate registry about 62,500 sites were such words. What an attribute holds as code, `#[case(Day::from(1))]` or `#[arg(value_parser = port(1))]`, is still a call.
 - A construct the grammar cannot read no longer hides the calls of the rest of the file from `callers` and `callees`: when it leaves an error at the top level, the declarations it touches are read one by one, as `outline` reads them. A Go template file of circl gives 88 calls where it gave 12.

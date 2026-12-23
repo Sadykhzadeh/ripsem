@@ -831,6 +831,12 @@ fn call_of<'t>(
         }
         ("go", "call_expression") => {
             let function = node.child_by_field_name("function")?;
+            // `int32(x)` converts, as `[]byte(x)` does; it calls nothing.
+            if function.kind() == "identifier"
+                && is_builtin_type(&text[function.start_byte()..function.end_byte()])
+            {
+                return None;
+            }
             // `convert[uint64](l, b)` instantiates a generic function; `fns[i]()` indexes a
             // slice of them. A type no variable is named after tells the two apart.
             let instance = function
@@ -4262,6 +4268,15 @@ mod tests {
                 "S 9:16 in fn S::new",
                 "S 10:9 in fn S::new",
             ]
+        );
+    }
+
+    #[test]
+    fn a_go_conversion_to_a_predeclared_type_is_no_call() {
+        let src = "package a\n\nfunc f() {\n\tx := int64(size(1)) + int64(2)\n\ty := string(b)\n\tz := pkg.string(b)\n}\n";
+        assert_eq!(
+            sites("a.go", src),
+            ["size 4:13 in fn f", "pkg::string 6:11 in fn f"]
         );
     }
 }
