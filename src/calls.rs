@@ -61,6 +61,9 @@ fn names_own_type(lang: &str, qualifier: &[String]) -> bool {
         ("python", [word]) => word == "cls" || word == "self",
         ("python", [word, class]) => word == "self" && class == "__class__",
         ("javascript" | "typescript" | "tsx", [word]) => word == "this",
+        ("javascript" | "typescript" | "tsx", [word, class]) => {
+            word == "this" && class == "constructor"
+        }
         ("java" | "csharp" | "kotlin" | "scala" | "cpp", [word]) => word == "this",
         ("ruby", [word]) => word == "self",
         ("ruby", [word, class]) => word == "self" && class == "class",
@@ -284,7 +287,8 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
                 && !qualifier.is_empty()
                 && !text[name.start_byte()..name.end_byte()].contains("::");
             // Ruby's `new(1)`, `self.new(1)` and `self.class.new(1)` in a class build that class, and so
-            // do Python's `cls(1)` and `self.__class__(1)`, as `new self(1)` does in PHP.
+            // do Python's `cls(1)` and `self.__class__(1)` and JavaScript's `new this.constructor(1)`,
+            // as `new self(1)` does in PHP.
             let builds_own_type = match (spec.name, callee.as_str()) {
                 ("ruby", "new") => match qualifier.as_slice() {
                     [] => node.child_by_field_name("receiver").is_none(),
@@ -294,6 +298,9 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
                     .child_by_field_name("function")
                     .is_some_and(|f| f.id() == name.id()),
                 ("python", "__class__") => names_own_type("python", &qualifier),
+                ("javascript" | "typescript" | "tsx", "constructor") => {
+                    node.kind() == "new_expression" && names_own_type(spec.name, &qualifier)
+                }
                 _ => false,
             };
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
@@ -4277,6 +4284,19 @@ mod tests {
         assert_eq!(
             sites("a.go", src),
             ["size 4:13 in fn f", "pkg::string 6:11 in fn f"]
+        );
+    }
+
+    #[test]
+    fn a_javascript_this_constructor_is_the_class() {
+        let src = "class A {\n  copy() {\n    this.constructor.check(1);\n    return new this.constructor(2);\n  }\n}\nnew this.constructor(3);\n";
+        assert_eq!(
+            sites("a.js", src),
+            [
+                "A::check 3:22 in fn A::copy",
+                "A 4:21 in fn A::copy",
+                "this::constructor 7:10 in -",
+            ]
         );
     }
 }
