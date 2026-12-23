@@ -238,6 +238,10 @@ fn several_names(
     match node_kind {
         "var_spec" => Some(("var", go_names(node, text))),
         "const_spec" => Some(("const", go_names(node, text))),
+        // Scala's `type Id = Int` is one too, and names itself in its `name` field.
+        "type_definition" if node.child_by_field_name("declarator").is_some() => {
+            Some(("type", declarator_names(node)))
+        }
         "constant_declaration" => Some(("const", declarator_names(node))),
         "field_declaration" if is_java_constant(node) => Some(("const", declarator_names(node))),
         _ => None,
