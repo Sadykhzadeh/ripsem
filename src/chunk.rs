@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 126;
+const REVISION: u32 = 127;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (126, expected),
+            (127, expected),
             "{seen}"
         );
     }
@@ -1670,6 +1670,23 @@ mod cutting {
         assert_eq!(
             declared_labels("Color.java", java),
             ["enum Color", "enum Color::RED", "enum Color::GREEN"]
+        );
+    }
+
+    #[test]
+    fn a_java_static_final_field_is_a_constant_like_one_of_an_interface() {
+        let java = "class K {\n    static final int MAX = 1;\n    public static final String A = \"a\", B = \"b\";\n    private final int size = 2;\n    static int count;\n}\ninterface J {\n    int C = 1, D = 2;\n}\n";
+        assert_eq!(
+            declared_labels("K.java", java),
+            [
+                "class K",
+                "const K::MAX",
+                "const K::A",
+                "const K::B",
+                "interface J",
+                "const J::C",
+                "const J::D",
+            ]
         );
     }
 

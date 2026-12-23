@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Java `static final` field of a class, an enum or a record is declared as `const K::MAX`, as the constants of an interface already were, and each name of `int A = 1, B = 2;` is. The chunking revision moves from 126 to 127, so an index built before this change reads such files again.
 - Each name of a Go `var a, b = 1, 2` or `const C, D = 1, 2` at the top of a file is declared, where only the first was, and `var _ Reader = (*File)(nil)` is no longer listed as `var _`. The chunking revision moves from 125 to 126, so an index built before this change reads such files again.
 - An associated type of a Rust trait, `type Item: Clone;`, is declared as `type Load::Item`, as `type Item = X;` in an `impl` and a constant in the trait already were. The chunking revision moves from 124 to 125, so an index built before this change reads such files again.
 - A property test in a Rust `proptest! { #[test] fn p(a in 0..3) { load(a); } }` is declared as `fn p`, and `callers load` names it, where the call was listed in no function. The chunking revision moves from 123 to 124, so an index built before this change reads such files again.

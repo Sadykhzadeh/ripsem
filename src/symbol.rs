@@ -238,8 +238,30 @@ fn several_names(
     match node_kind {
         "var_spec" => Some(("var", go_names(node, text))),
         "const_spec" => Some(("const", go_names(node, text))),
+        "constant_declaration" => Some(("const", declarator_names(node))),
+        "field_declaration" if is_java_constant(node) => Some(("const", declarator_names(node))),
         _ => None,
     }
+}
+
+/// The name in each declarator of a node: `A` and `B` in `A = 1, B = 2`.
+#[cfg(feature = "treesitter")]
+fn declarator_names(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
+    let mut cursor = node.walk();
+    node.children_by_field_name("declarator", &mut cursor)
+        .filter_map(|declarator| identifier_span(&declarator))
+        .collect()
+}
+
+/// A Java field that is `static final` is a constant, as every field of an interface is.
+#[cfg(feature = "treesitter")]
+fn is_java_constant(node: &tree_sitter::Node) -> bool {
+    let Some(modifiers) = node.child(0).filter(|c| c.kind() == "modifiers") else {
+        return false;
+    };
+    let mut cursor = modifiers.walk();
+    let words: Vec<&str> = modifiers.children(&mut cursor).map(|c| c.kind()).collect();
+    words.contains(&"static") && words.contains(&"final")
 }
 
 /// The names of a Go variable or constant at the top of a file. One inside a function is not
