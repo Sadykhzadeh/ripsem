@@ -71,6 +71,56 @@ fn names_own_type(lang: &str, qualifier: &[String]) -> bool {
     }
 }
 
+/// Whether a name that reads as called is an operator of the language, as `sizeof` is, that the
+/// grammar takes for a function.
+fn is_operator_word(lang: &str, name: &Node, text: &str) -> bool {
+    let word = &text[name.start_byte()..name.end_byte()];
+    match lang {
+        // Outside a directive `defined` is a name like any other.
+        "c" | "cpp" => word != "defined" && is_c_operator(word),
+        "csharp" => word == "nameof",
+        "php" => ["isset", "empty"]
+            .iter()
+            .any(|w| word.eq_ignore_ascii_case(w)),
+        _ => false,
+    }
+}
+
+/// Whether a word of C or C++ that takes parentheses is part of the language and no function.
+fn is_c_operator(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "while"
+            | "for"
+            | "switch"
+            | "return"
+            | "sizeof"
+            | "defined"
+            | "do"
+            | "else"
+            | "case"
+            | "typeof"
+            | "__typeof__"
+            | "alignof"
+            | "_Alignof"
+            | "_Generic"
+            | "_Alignas"
+            | "alignas"
+            | "_Static_assert"
+            | "static_assert"
+            | "__VA_OPT__"
+            | "__has_include"
+            | "__has_include_next"
+            | "__has_attribute"
+            | "__has_builtin"
+            | "__has_feature"
+            | "__has_cpp_attribute"
+            | "decltype"
+            | "noexcept"
+            | "typeid"
+    )
+}
+
 /// The last name of a type and the names before it, as a call that builds the type is named.
 fn split_path(ty: &Symbol) -> (String, Vec<String>) {
     let mut parts: Vec<String> = ty.name.split("::").map(str::to_string).collect();
@@ -274,7 +324,9 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
             }
             continue;
         }
-        if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref()) {
+        if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref())
+            && !is_operator_word(spec.name, &name, text)
+        {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
                 _ => (
@@ -649,37 +701,7 @@ fn macro_body_calls(body: &Node, text: &str, parameters: &[&str]) -> Vec<CallSit
                 while source.get(next).is_some_and(|b| *b == b' ' || *b == b'\t') {
                     next += 1;
                 }
-                let keyword = matches!(
-                    word,
-                    "if" | "while"
-                        | "for"
-                        | "switch"
-                        | "return"
-                        | "sizeof"
-                        | "defined"
-                        | "do"
-                        | "else"
-                        | "case"
-                        | "typeof"
-                        | "__typeof__"
-                        | "alignof"
-                        | "_Alignof"
-                        | "_Generic"
-                        | "_Alignas"
-                        | "alignas"
-                        | "_Static_assert"
-                        | "static_assert"
-                        | "__VA_OPT__"
-                        | "__has_include"
-                        | "__has_include_next"
-                        | "__has_attribute"
-                        | "__has_builtin"
-                        | "__has_feature"
-                        | "__has_cpp_attribute"
-                        | "decltype"
-                        | "noexcept"
-                        | "typeid"
-                );
+                let keyword = is_c_operator(word);
                 if source.get(next) == Some(&b'(') && !keyword && !parameters.contains(&word) {
                     let column = match line_start {
                         Some(begin) => start - begin,
@@ -4298,5 +4320,20 @@ mod tests {
                 "this::constructor 7:10 in -",
             ]
         );
+    }
+
+    #[test]
+    fn an_operator_written_as_a_call_is_none() {
+        let cpp = "void f() { auto a = typeid(g(1)).name(); bool b = noexcept(h(2)); }\n";
+        assert_eq!(
+            sites("a.cpp", cpp),
+            ["g 1:28 in fn f", "name 1:34 in fn f", "h 1:60 in fn f"]
+        );
+        let c = "#if __has_attribute(hot)\nstatic_assert(1, \"a\");\n#endif\nvoid f(void) { __typeof__(g(1)) x; _Static_assert(1, \"b\"); }\n";
+        assert_eq!(sites("a.c", c), ["g 4:27 in fn f"]);
+        let csharp = "class A { void F() { G(nameof(F)); } }\n";
+        assert_eq!(sites("a.cs", csharp), ["G 1:22 in fn A::F"]);
+        let php = "<?php\nif (isset($a) && !Empty(f(1))) { g(2); }\n";
+        assert_eq!(sites("a.php", php), ["f 2:25 in -", "g 2:34 in -"]);
     }
 }

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `typeid(x)` and `noexcept(..)` in C++, `static_assert(..)`, `__typeof__(x)` and `__has_attribute(x)` in C and C++, `nameof(x)` in C# and `isset($x)` and `empty($x)` in PHP are operators and no calls, as `sizeof` is; `callees` listed them as external functions.
 - `this.constructor.check()` and `new this.constructor(1)` in a JavaScript or TypeScript class are calls of the class, as `this.check()` and `new this(1)` are.
 - A Go conversion to a predeclared type, `int32(x)` or `string(b)`, is no call, as `[]byte(x)` was none; `callees` listed each as an external call.
 - `Self(1)` and `Self { x: 1 }` in a Rust `impl Store` are calls of `Store`, as `Store { x: 1 }` is: `callers Store` left out what the `impl` itself builds, and `callers Self` listed it for every type.
