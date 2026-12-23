@@ -196,10 +196,7 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             _ => receiver.clone(),
         };
         let within_type = match declared.as_deref() {
-            Some(symbol)
-                if (symbol.is_container() && symbol.kind != "mod")
-                    || (spec.name == "php" && symbol.kind == "enum") =>
-            {
+            Some(symbol) if (symbol.is_container() && symbol.kind != "mod") || is_enum(&node) => {
                 declared.clone()
             }
             _ if is_unnamed_type(&node, parent.as_ref(), text) => None,
@@ -227,6 +224,21 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     }
     sites.sort_by_key(|site| (site.line, site.column));
     sites
+}
+
+/// Whether a node declares an enum. A constant of the enum is no type of its own: `this` in the body
+/// a Java or Kotlin constant has is still a value of the enum.
+fn is_enum(node: &Node) -> bool {
+    match node.kind() {
+        "enum_declaration" | "enum_definition" => true,
+        // Kotlin's `enum class`
+        "class_declaration" => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .any(|c| c.kind() == "enum_class_body")
+        }
+        _ => false,
+    }
 }
 
 /// Whether a node is the body of a class with no name, or a method of an object literal: `this` and
@@ -3360,6 +3372,33 @@ mod tests {
                 "this::g 6:67 in fn App::B::f::k",
                 "this::g 7:8 in mod App",
             ]
+        );
+    }
+
+    #[test]
+    fn this_in_a_method_of_an_enum_is_the_enum() {
+        let java = "enum Op {\n  ADD(1), SUB { void q() { this.ap(); } };\n  Op() { this(1); }\n  Op(int k) {}\n  void z() { this.ap(); }\n}\n";
+        assert_eq!(
+            sites("Op.java", java),
+            [
+                "Op::ap 2:33 in fn Op::SUB::q",
+                "Op 3:10 in fn Op::Op",
+                "Op::ap 5:19 in fn Op::z",
+            ]
+        );
+        let kotlin = "enum class Op(val v: Int) {\n  ADD(1),\n  SUB(2) {\n    override fun q() { this.ap() }\n  };\n  constructor() : this(3)\n  fun z() { this.ap() }\n}\n";
+        assert_eq!(
+            sites("Op.kt", kotlin),
+            [
+                "Op::ap 4:29 in fn Op::SUB::q",
+                "Op 6:19 in fn Op::Op",
+                "Op::ap 7:18 in fn Op::z",
+            ]
+        );
+        let scala = "enum Color {\n  case Red, Blue\n  def z() = this.ap()\n}\n";
+        assert_eq!(
+            sites("Color.scala", scala),
+            ["Color::ap 3:18 in fn Color::z"]
         );
     }
 }
