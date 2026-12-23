@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A C++ member defaulted outside its class with a return type, `auto Foo::operator<=>(const Foo& o) const = default;`, is declared, where it was left out. The chunking revision moves from 148 to 149, so an index built before this change reads such files again.
 - A C or C++ function headed by a macro is named by what the macro is given: `TEST(Suite, First) {..}` is `fn Suite::First` where every test was `fn TEST`, `TEST_CASE("adds") {..}` is `fn adds`, and `SYSCALL_DEFINE3(read, ..) {..}` is `fn read` where it was not declared and its calls were made in no function. The chunking revision moves from 147 to 148, so an index built before this change reads such files again.
 - A Qt class with an export macro before its name, `class API_EXPORT Panel : public QObject { public slots: .. signals: .. };`, is declared as `class Panel` with its methods, where it was `fn QObject` with `fn QObject::onClick`: the section words `slots` and `signals` are read as blank when the file does not parse. The chunking revision moves from 146 to 147, so an index built before this change reads such files again.
 - A C++ conversion operator with no body in its class, `operator int();`, is declared as `fn S::operator int`, as one defined there already was. The chunking revision moves from 145 to 146, so an index built before this change reads such files again.

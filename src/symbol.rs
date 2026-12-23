@@ -1022,11 +1022,14 @@ fn is_prototype(node: &tree_sitter::Node, node_kind: &str) -> bool {
         return false;
     }
     // `char *dup(const char *s);` wraps the function's declarator in the
-    // pointer of its return type, `K& self();` in a reference.
+    // pointer of its return type, `K& self();` in a reference, and `= default` in an initializer.
     let mut parent = node.parent();
-    while let Some(wrapper) =
-        parent.filter(|p| matches!(p.kind(), "pointer_declarator" | "reference_declarator"))
-    {
+    while let Some(wrapper) = parent.filter(|p| {
+        matches!(
+            p.kind(),
+            "pointer_declarator" | "reference_declarator" | "init_declarator"
+        )
+    }) {
         parent = wrapper.parent();
     }
     parent.is_some_and(|p| matches!(p.kind(), "declaration" | "field_declaration"))
