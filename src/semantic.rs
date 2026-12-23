@@ -300,6 +300,13 @@ fn held_items(source: &str, tokens: &Node) -> String {
         }
         blank(from, close);
     }
+    let word = |node: &Node| &source[node.start_byte()..node.end_byte()];
+    for pair in children.windows(2) {
+        // `lazy_static! { static ref TABLE: Map = load(); }`
+        if word(&pair[0]) == "static" && word(&pair[1]) == "ref" {
+            blank(pair[1].start_byte(), pair[1].end_byte());
+        }
+    }
     String::from_utf8(held).unwrap_or_default()
 }
 
@@ -2549,6 +2556,18 @@ mod tests {
                 ("fn open".to_string(), 5, 5),
                 ("fn other::open".to_string(), 7, 7),
                 ("mod other".to_string(), 7, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_lazy_static_is_declared_as_a_static_is() {
+        let rs = "lazy_static! {\n    /// Every route.\n    pub static ref ROUTES: Map = load();\n    static ref OTHER: u8 = 1;\n}\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("static OTHER".to_string(), 4, 4),
+                ("static ROUTES".to_string(), 3, 3),
             ]
         );
     }

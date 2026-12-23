@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A static in a Rust `lazy_static! { static ref TABLE: Map = load(); }` is declared as `static TABLE`, as a plain `static` is, and a call in its value names it. The chunking revision moves from 121 to 122, so an index built before this change reads such files again.
 - The items in the branches of a Rust `cfg_if! { if #[cfg(unix)] { fn open() {} } else { fn open() {} } }` are declared, each at its own lines, where `outline` and `symbol` found none of them. The chunking revision moves from 120 to 121, so an index built before this change reads such files again.
 - The Rust items inside a macro that wraps items, `cfg_rt! { pub fn load() {} }`, `pin_project! { struct P { .. } }` or `thread_local! { static CUR: T = ..; }`, are declared at the top of a file and in a module, an `impl` or a trait, and a call in one names it: `ripsem symbol AsyncReadExt` finds nothing in tokio before this and the trait after. A macro inside a function, and one whose content does not read as items, is left as it is. The chunking revision moves from 119 to 120, so an index built before this change reads such files again.
 - A file with one expression nested deeper than 512 levels, such as a string joined from 700 terms in JavaScript or a table in generated Go, keeps the declarations around it in `outline`, `symbol` and search: only that expression is cut by lines, where the whole file was and had no declaration at all. The chunking revision moves from 118 to 119, so an index built before this change reads such files again.
