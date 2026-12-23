@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A variable at the top of a C or C++ file or in a namespace is declared, `var my_fops` for `static const struct file_operations my_fops = {..};`, as a Go package variable is, and a call in its initializer names it. A local variable is still not. The chunking revision moves from 128 to 129, so an index built before this change reads such files again.
 - Each name of a C or C++ typedef is declared, `node_p` as well as `node_t` in `typedef struct node { .. } node_t, *node_p;`, where only the first was. The chunking revision moves from 127 to 128, so an index built before this change reads such files again.
 - A Java `static final` field of a class, an enum or a record is declared as `const K::MAX`, as the constants of an interface already were, and each name of `int A = 1, B = 2;` is. The chunking revision moves from 126 to 127, so an index built before this change reads such files again.
 - Each name of a Go `var a, b = 1, 2` or `const C, D = 1, 2` at the top of a file is declared, where only the first was, and `var _ Reader = (*File)(nil)` is no longer listed as `var _`. The chunking revision moves from 125 to 126, so an index built before this change reads such files again.

@@ -238,6 +238,7 @@ fn several_names(
     match node_kind {
         "var_spec" => Some(("var", go_names(node, text))),
         "const_spec" => Some(("const", go_names(node, text))),
+        "declaration" => Some(("var", c_file_variables(node))),
         // Scala's `type Id = Int` is one too, and names itself in its `name` field.
         "type_definition" if node.child_by_field_name("declarator").is_some() => {
             Some(("type", declarator_names(node)))
@@ -255,6 +256,58 @@ fn declarator_names(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
     node.children_by_field_name("declarator", &mut cursor)
         .filter_map(|declarator| identifier_span(&declarator))
         .collect()
+}
+
+/// The variables a C or C++ declaration at the top of a file or in a namespace makes, `names` in
+/// `const char *names[] = {..};`. One inside a function is local, and a prototype is a function.
+#[cfg(feature = "treesitter")]
+fn c_file_variables(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
+    let mut cursor = node.walk();
+    let names: Vec<(usize, usize)> = node
+        .children_by_field_name("declarator", &mut cursor)
+        .filter_map(|declarator| c_variable(declarator))
+        .collect();
+    // `API unsigned long CALL` with no semicolon is no variable `CALL`, but the start of a prototype
+    // whose macros the grammar cannot read.
+    if names.is_empty() || node.has_error() {
+        return Vec::new();
+    }
+    let mut above = node.parent();
+    while let Some(at) = above {
+        match at.kind() {
+            "translation_unit" => return names,
+            "namespace_definition"
+            | "declaration_list"
+            | "linkage_specification"
+            | "template_declaration" => {}
+            kind if kind.starts_with("preproc_") => {}
+            _ => break,
+        }
+        above = at.parent();
+    }
+    Vec::new()
+}
+
+/// The name of the variable a C declarator declares, or None for a function or a name in
+/// parentheses, as `EXPORT(name);` can read as one.
+#[cfg(feature = "treesitter")]
+fn c_variable(declarator: tree_sitter::Node) -> Option<(usize, usize)> {
+    let mut at = declarator;
+    loop {
+        match at.kind() {
+            "init_declarator" => at = at.child_by_field_name("declarator")?,
+            "pointer_declarator" | "array_declarator" | "reference_declarator" => {
+                at = at
+                    .child_by_field_name("declarator")
+                    .or_else(|| at.named_child(0))?;
+            }
+            "function_declarator" if !is_function_pointer_variable(&at) => return None,
+            "function_declarator" | "identifier" | "qualified_identifier" => {
+                return identifier_span(&at);
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// A Java field that is `static final` is a constant, as every field of an interface is.

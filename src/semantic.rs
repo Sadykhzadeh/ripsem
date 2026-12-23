@@ -1337,13 +1337,14 @@ fn has_body(node: &Node) -> bool {
 
 /// What the declarations inside a node are named under. A C or C++ typedef
 /// declares the name it aliases, but the struct or enum it wraps is named by its
-/// own tag, so `typedef struct Point {..} Point2;` holds `Point`, not `Point2::Point`.
+/// own tag, so `typedef struct Point {..} Point2;` holds `Point`, not `Point2::Point`,
+/// and so does the declaration of a variable, `struct Point {..} origin;`.
 fn scope_below<'a>(
     node: &Node,
     declared: Option<&'a Symbol>,
     enclosing: Option<&'a Symbol>,
 ) -> Option<&'a Symbol> {
-    if node.kind() == "type_definition" {
+    if matches!(node.kind(), "type_definition" | "declaration") {
         enclosing
     } else {
         declared.or(enclosing)

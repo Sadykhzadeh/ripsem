@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 128;
+const REVISION: u32 = 129;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (128, expected),
+            (129, expected),
             "{seen}"
         );
     }
@@ -517,7 +517,7 @@ mod cutting {
             "{labels:?}"
         );
         let lambda = "auto f = [](const char* path) {\n    std::ifstream file(path);\n};\n";
-        assert_eq!(declared_labels("c.cpp", lambda), Vec::<String>::new());
+        assert_eq!(declared_labels("c.cpp", lambda), ["var f"]);
         let ops = "struct S {\n  operator int() const { std::ifstream f(path); return 1; }\n};\nS::operator bool() const { std::ifstream k(p); return true; }\n";
         assert_eq!(
             declared_labels("d.cpp", ops),
@@ -1606,7 +1606,10 @@ mod cutting {
     fn a_struct_named_in_a_variable_or_a_parameter_is_not_declared() {
         let c = "struct point {\n    int x;\n};\n\nstatic struct point origin = {0};\n\n\
                  int dist(struct point *a)\n{\n    struct point c = *a;\n    enum mode m = A;\n    return c.x;\n}\n";
-        assert_eq!(declared_labels("a.c", c), ["struct point", "fn dist"]);
+        assert_eq!(
+            declared_labels("a.c", c),
+            ["struct point", "var origin", "fn dist"]
+        );
         let cpp = "class Shape {\n};\n\nint total(class Shape *s)\n{\n    return 1;\n}\n";
         assert_eq!(declared_labels("a.cpp", cpp), ["class Shape", "fn total"]);
     }
@@ -2078,6 +2081,39 @@ mod cutting {
         assert_eq!(
             declared_labels("a.php", class),
             ["mod A", "fn A::r", "class A::C", "fn A::C::m"]
+        );
+    }
+
+    #[test]
+    fn a_c_variable_at_the_top_of_a_file_is_declared_and_a_local_is_not() {
+        let c = "int count;\nconst char *names[] = {\"a\"};\nstruct pt { int x; } origin;\nstatic const struct ops my_ops = {\n    .open = my_open,\n};\nint x1, *x2, x3 = 4;\nvoid (*handler)(int);\nint load(int);\n#ifdef FAST\nstatic int fast = 1;\n#endif\nint main(void) {\n    int local;\n    static int kept;\n    return 0;\n}\n";
+        assert_eq!(
+            declared_labels("a.c", c),
+            [
+                "var count",
+                "var names",
+                "var origin",
+                "struct pt",
+                "var my_ops",
+                "var x1",
+                "var x2",
+                "var x3",
+                "var handler",
+                "fn load",
+                "var fast",
+                "fn main",
+            ]
+        );
+        let cpp = "namespace app {\nstatic std::vector<int> all = make();\nclass W {\n    int size = 1;\n};\n}\nint app::W::total = 3;\ntemplate <class T> constexpr T pi = T(3);\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "mod app",
+                "var app::all",
+                "class app::W",
+                "var app::W::total",
+                "var pi",
+            ]
         );
     }
 
