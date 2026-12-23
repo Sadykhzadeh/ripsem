@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 142;
+const REVISION: u32 = 143;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (142, expected),
+            (143, expected),
             "{seen}"
         );
     }
@@ -1399,6 +1399,22 @@ mod cutting {
         found.sort();
         found.dedup();
         assert_eq!(found, ["fn add", "fn make"]);
+    }
+
+    #[test]
+    fn a_header_with_an_enum_class_or_a_virtual_method_is_read_as_cpp() {
+        for (h, expected) in [
+            (
+                "#pragma once\nenum class Mode { Read };\n",
+                vec!["enum Mode", "enum Mode::Read"],
+            ),
+            (
+                "struct Shape {\n    virtual ~Shape();\n};\n",
+                vec!["struct Shape", "fn Shape::~Shape"],
+            ),
+        ] {
+            assert_eq!(declared_labels("a.h", h), expected, "{h}");
+        }
     }
 
     #[test]

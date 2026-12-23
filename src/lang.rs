@@ -291,8 +291,8 @@ fn shebang_extension(text: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether a header uses what only C++ has: a `class`, `namespace` or `template`
-/// opening a line, an access label, or a `::` path, outside comments and
+/// Whether a header uses what only C++ has: a `class`, `enum class`, `namespace`,
+/// `template`, `virtual` or `constexpr` opening a line, an access label, or a `::` path, outside comments and
 /// preprocessor lines.
 #[cfg(feature = "treesitter")]
 fn looks_like_cpp(text: &str) -> bool {
@@ -310,8 +310,12 @@ fn looks_like_cpp(text: &str) -> bool {
         if line.starts_with("//") || line.starts_with('#') || line.starts_with('*') {
             return false;
         }
-        const OPENERS: [&str; 9] = [
+        const OPENERS: [&str; 13] = [
             "class ",
+            "enum class ",
+            "enum struct ",
+            "virtual ",
+            "constexpr ",
             "namespace ",
             "template<",
             "template <",
