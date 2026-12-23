@@ -301,7 +301,7 @@ fn held_items(source: &str, tokens: &Node) -> String {
         blank(from, close);
     }
     let word = |node: &Node| &source[node.start_byte()..node.end_byte()];
-    let mut flags = Vec::new();
+    let mut puts: Vec<(usize, &str)> = Vec::new();
     for pair in children.windows(2) {
         // `lazy_static! { static ref TABLE: Map = load(); }`
         if word(&pair[0]) == "static" && word(&pair[1]) == "ref" {
@@ -317,21 +317,62 @@ fn held_items(source: &str, tokens: &Node) -> String {
         {
             blank(item.start_byte(), item.end_byte());
             blank(children[at + 2].start_byte(), body.start_byte());
-            flags.push((item.start_byte(), "enum"));
+            puts.push((item.start_byte(), "enum"));
             let mut cursor = body.walk();
             for token in body.children(&mut cursor) {
                 match word(&token) {
                     "const" => blank(token.start_byte(), token.end_byte()),
-                    ";" => flags.push((token.start_byte(), ",")),
+                    ";" => puts.push((token.start_byte(), ",")),
                     _ => {}
                 }
             }
         }
     }
-    for (at, put) in flags {
-        held[at - open..at - open + put.len()].copy_from_slice(put.as_bytes());
+    // `proptest! { fn p(a in 0..9, b in any::<u8>()) {} }`: a strategy becomes the length of an
+    // array type, `a:[u;0..9]`, so the calls in it are still read.
+    for part in children.windows(3) {
+        if word(&part[0]) == "fn" && word(&part[2]).starts_with('(') {
+            puts.extend(strategies_as_types(source, &part[2]));
+        }
+    }
+    for (at, put) in puts {
+        if let Some(room) = held.get_mut(at - open..at - open + put.len()) {
+            room.copy_from_slice(put.as_bytes());
+        }
     }
     String::from_utf8(held).unwrap_or_default()
+}
+
+/// What to write where so that the parameters of a `proptest!` function, `(a in 0..9, b in any())`,
+/// have types. The brackets take the place of the blanks around `in`, of the comma or the closing
+/// parenthesis, and of the blank after that.
+fn strategies_as_types(source: &str, parameters: &Node) -> Vec<(usize, &'static str)> {
+    let bytes = source.as_bytes();
+    let mut puts = Vec::new();
+    let mut open = false;
+    let mut cursor = parameters.walk();
+    for token in parameters.children(&mut cursor) {
+        let (start, end) = (token.start_byte(), token.end_byte());
+        let last = end == parameters.end_byte();
+        match &source[start..end] {
+            "in" if bytes[start - 1] == b' ' && bytes.get(end) == Some(&b' ') => {
+                puts.push((start - 1, ":[u;"));
+                open = true;
+            }
+            "," | ")" if open => {
+                open = false;
+                puts.push((start, "]"));
+                let next = source[end..].find(|c: char| c != '\n').map(|n| end + n);
+                match next.filter(|&n| bytes[n] == b' ') {
+                    Some(next) if last => puts.push((next, ")")),
+                    Some(next) => puts.push((next, ",")),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    puts
 }
 
 /// What a macro holds and its closing bracket, written as items that parse, or None when they do
@@ -2609,6 +2650,30 @@ mod tests {
                 ("enum Plain::A".to_string(), 12, 12),
                 ("impl Other".to_string(), 10, 10),
                 ("struct Mode".to_string(), 4, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_proptest_function_is_declared_with_the_calls_of_its_strategies() {
+        let rs = "proptest! {\n    #![proptest_config(Config::with_cases(9))]\n    #[test]\n    fn one(a in 0..9, mut b in any::<u8>()) {\n        load(a);\n    }\n\n    #[test]\n    fn two(\n        (x, y) in pair(1, 2),\n        z in 0..3,\n    ) {\n        load(x);\n    }\n}\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [("fn one".to_string(), 4, 6), ("fn two".to_string(), 9, 14)]
+        );
+        let spec = crate::lang::detect(Path::new("a.rs")).unwrap();
+        let calls: Vec<String> = crate::calls::call_sites(rs, &spec)
+            .into_iter()
+            .filter(|c| c.enclosing.is_some())
+            .map(|c| format!("{} {} {}", c.callee, c.line, c.enclosing.unwrap().label()))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "any 4 fn one",
+                "load 5 fn one",
+                "pair 10 fn two",
+                "load 13 fn two",
             ]
         );
     }

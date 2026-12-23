@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A property test in a Rust `proptest! { #[test] fn p(a in 0..3) { load(a); } }` is declared as `fn p`, and `callers load` names it, where the call was listed in no function. The chunking revision moves from 123 to 124, so an index built before this change reads such files again.
 - A struct in a Rust `bitflags! { struct Mode: u32 { const READ = 1; } }` is declared with its flags, `struct Mode` and `const Mode::READ`, and so is `impl Mode: u32 { .. }`. The chunking revision moves from 122 to 123, so an index built before this change reads such files again.
 - A static in a Rust `lazy_static! { static ref TABLE: Map = load(); }` is declared as `static TABLE`, as a plain `static` is, and a call in its value names it. The chunking revision moves from 121 to 122, so an index built before this change reads such files again.
 - The items in the branches of a Rust `cfg_if! { if #[cfg(unix)] { fn open() {} } else { fn open() {} } }` are declared, each at its own lines, where `outline` and `symbol` found none of them. The chunking revision moves from 120 to 121, so an index built before this change reads such files again.
