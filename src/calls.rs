@@ -44,7 +44,17 @@ fn qualify_by_enclosing_type(
     lang: &str,
     owner: Option<&Symbol>,
 ) -> Vec<String> {
-    let names_own_type = match (lang, qualifier.as_slice()) {
+    match owner {
+        Some(owner) if names_own_type(lang, &qualifier) => {
+            owner.name.split("::").map(str::to_string).collect()
+        }
+        _ => qualifier,
+    }
+}
+
+/// Whether the receiver written before a call is a keyword for the type the call sits in.
+fn names_own_type(lang: &str, qualifier: &[String]) -> bool {
+    match (lang, qualifier) {
         ("rust", [word]) => word == "Self",
         ("php", [word]) => word == "self" || word == "static" || word == "this",
         ("python", [word]) => word == "cls" || word == "self",
@@ -53,11 +63,14 @@ fn qualify_by_enclosing_type(
         ("ruby", [word]) => word == "self",
         ("ruby", [word, class]) => word == "self" && class == "class",
         _ => false,
-    };
-    match owner {
-        Some(owner) if names_own_type => owner.name.split("::").map(str::to_string).collect(),
-        _ => qualifier,
     }
+}
+
+/// The last name of a type and the names before it, as a call that builds the type is named.
+fn split_path(ty: &Symbol) -> (String, Vec<String>) {
+    let mut parts: Vec<String> = ty.name.split("::").map(str::to_string).collect();
+    let last = parts.pop().unwrap_or_default();
+    (last, parts)
 }
 
 /// Every call site in `text`, in source order. A language without call syntax
@@ -140,6 +153,19 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             let file_name = spec.name == "bash"
                 && !qualifier.is_empty()
                 && !text[name.start_byte()..name.end_byte()].contains("::");
+            // Ruby's `new(1)`, `self.new(1)` and `self.class.new(1)` in a class build that class, and so
+            // do Python's `cls(1)` and `self.__class__(1)`, as `new self(1)` does in PHP.
+            let builds_own_type = match (spec.name, callee.as_str()) {
+                ("ruby", "new") => match qualifier.as_slice() {
+                    [] => node.child_by_field_name("receiver").is_none(),
+                    on => names_own_type("ruby", on),
+                },
+                ("python", "cls") => node
+                    .child_by_field_name("function")
+                    .is_some_and(|f| f.id() == name.id()),
+                ("python", "__class__") => names_own_type("python", &qualifier),
+                _ => false,
+            };
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
             let qualifier = match (qualifier.as_slice(), receiver.as_deref()) {
                 ([word], Some((var, ty))) if spec.name == "go" && word == var => vec![ty.clone()],
@@ -147,11 +173,10 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             };
             let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
                 ("php", "self" | "static", Some(owner)) if qualifier.is_empty() => {
-                    let mut parts: Vec<String> =
-                        owner.name.split("::").map(str::to_string).collect();
-                    let last = parts.pop().unwrap_or_default();
-                    (last, parts)
+                    split_path(owner)
                 }
+                // `new` in a module is a method of the class the module is mixed into.
+                (_, _, Some(owner)) if builds_own_type && owner.kind != "mod" => split_path(owner),
                 // `new this(x)` in a static method constructs the class the method is in.
                 ("javascript" | "typescript" | "tsx", "this", Some(owner))
                     if qualifier.is_empty() =>
@@ -3476,6 +3501,42 @@ mod tests {
                 "Shop::A::h 10:20 in fn Shop::A::t",
                 "Shop::r 14:10 in fn Shop::q",
                 "self::top 17:6 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ruby_new_on_the_class_it_sits_in_builds_that_class() {
+        let src = "class Order\n  def self.build\n    new(1)\n    self.new(2).save\n    make(3).new(4)\n  end\n  def copy\n    self.class.new(5)\n  end\nend\nmodule Findable\n  def find\n    new(6)\n  end\nend\ndef free\n  new(7)\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Order 3:5 in fn Order::build",
+                "Order 4:10 in fn Order::build",
+                "Order::save 4:17 in fn Order::build",
+                "make 5:5 in fn Order::build",
+                "new 5:13 in fn Order::build",
+                "Order::class 8:10 in fn Order::copy",
+                "Order 8:16 in fn Order::copy",
+                "new 13:5 in fn Findable::find",
+                "new 17:3 in fn free",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_cls_called_in_a_method_builds_its_class() {
+        let src = "class Order:\n    class Line:\n        @classmethod\n        def of(cls):\n            return cls(1)\n    @classmethod\n    def of(cls, other):\n        other().cls(2)\n        return cls(3).save()\n    def copy(self):\n        return self.__class__(4)\n\ndef free(cls):\n    return cls(5)\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "Order::Line 5:20 in fn Order::Line::of",
+                "other 8:9 in fn Order::of",
+                "cls 8:17 in fn Order::of",
+                "Order 9:16 in fn Order::of",
+                "save 9:23 in fn Order::of",
+                "Order 11:21 in fn Order::copy",
+                "cls 14:12 in fn free",
             ]
         );
     }
