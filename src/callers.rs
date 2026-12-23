@@ -23,9 +23,11 @@ pub struct Query {
 
 impl Query {
     /// Splits `Index::load`, `module.load` or `load` into its segments. Each
-    /// segment must be a name, so `Index::` or `::load` is refused.
+    /// segment must be a name, so `Index::` or `::load` is refused. The empty
+    /// parentheses of `load()`, as prose names a function, are left out.
     pub fn parse(raw: &str) -> Result<Query> {
-        let mut segments: Vec<&str> = raw
+        let name = without_parentheses(raw.trim());
+        let mut segments: Vec<&str> = name
             .split("::")
             .flat_map(|part| part.split('.'))
             .map(str::trim)
@@ -61,7 +63,7 @@ impl Query {
         let callee = segments.pop().unwrap_or_default().to_string();
         let qualifier = segments.into_iter().map(str::to_string).collect();
         Ok(Query {
-            raw: raw.trim().to_string(),
+            raw: name.to_string(),
             callee,
             qualifier,
         })
@@ -81,6 +83,14 @@ impl Query {
         }
         let (have, want) = (&site.qualifier, &self.qualifier);
         have.len() >= want.len() && have[have.len() - want.len()..] == want[..]
+    }
+}
+
+/// `load` for `load()`. The parentheses of `operator()` are its name.
+fn without_parentheses(name: &str) -> &str {
+    match name.strip_suffix("()") {
+        Some(rest) if rest.rsplit([':', '.']).next() != Some("operator") => rest.trim_end(),
+        _ => name,
     }
 }
 
@@ -417,7 +427,9 @@ mod tests {
             "Index::",
             "::load",
             "a..b",
-            "load()",
+            "()",
+            "load(x)",
+            "load()()",
             "a b",
             "Vec<u8>::new",
         ] {
@@ -426,6 +438,22 @@ mod tests {
                 err.contains(&format!("'{raw}' is not a function name")),
                 "{raw}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn the_empty_parentheses_after_a_name_are_left_out() {
+        for (raw, name) in [
+            ("load()", "load"),
+            (" Index::load() ", "Index::load"),
+            ("valid?()", "valid?"),
+            ("myoperator()", "myoperator"),
+            ("V::operator()", "V::operator()"),
+            ("V::operator()()", "V::operator()"),
+        ] {
+            let q = Query::parse(raw).unwrap();
+            assert_eq!(q.raw, name, "{raw}");
+            assert_eq!(Some(q.callee.as_str()), name.rsplit("::").next(), "{raw}");
         }
     }
 
