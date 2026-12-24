@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -13,7 +14,7 @@ use crate::fingerprint::FileStat;
 use crate::index::{Index, Record, path_in_scope, same_file};
 use crate::lexical::TermHash;
 use crate::scope::{Scope, nothing_under};
-use crate::symbol::Declaration;
+use crate::symbol::{Declaration, Symbol};
 use crate::{chunk, embed, fingerprint, quant, walk};
 
 #[derive(Debug)]
@@ -2513,11 +2514,22 @@ fn definitions_of(
 ) -> Result<Definitions> {
     check_scope(root, index, scope, prefixes)?;
     let dotted = (!name.contains("::") && name.contains('.')).then(|| name.replace('.', "::"));
-    let is_named = |symbol: &crate::symbol::Symbol| {
-        symbol.is_named(name)
-            || dotted
-                .as_deref()
-                .is_some_and(|dotted| symbol.is_named(dotted))
+    let dotted = dotted.as_deref().map(without_raw_prefixes);
+    let name = &*without_raw_prefixes(name);
+    let is_named = |symbol: &Symbol| {
+        let named = |symbol: &Symbol| {
+            symbol.is_named(name)
+                || dotted
+                    .as_deref()
+                    .is_some_and(|dotted| symbol.is_named(dotted))
+        };
+        match without_raw_prefixes(&symbol.name) {
+            Cow::Borrowed(_) => named(symbol),
+            Cow::Owned(name) => named(&Symbol {
+                kind: symbol.kind.clone(),
+                name,
+            }),
+        }
     };
     let mut found: Vec<(String, Declaration)> = index
         .records
@@ -2556,6 +2568,19 @@ fn definitions_of(
     Ok(Definitions { found, other_case })
 }
 
+/// A name with its Rust raw identifiers written as the names they are, so
+/// `r#type` and `type` are one name.
+fn without_raw_prefixes(name: &str) -> Cow<'_, str> {
+    if !name.contains("r#") {
+        return Cow::Borrowed(name);
+    }
+    let parts: Vec<&str> = name
+        .split("::")
+        .map(|part| part.strip_prefix("r#").unwrap_or(part))
+        .collect();
+    Cow::Owned(parts.join("::"))
+}
+
 /// The first declared names, in alphabetical order, that are `name` but for the
 /// case of their letters, each with as many parts as were asked for.
 fn names_in_other_case(
@@ -2573,7 +2598,7 @@ fn names_in_other_case(
             continue;
         }
         for symbol in record.declarations.iter().map(|d| &d.symbol) {
-            let lower = symbol.name.to_lowercase();
+            let lower = without_raw_prefixes(&symbol.name).to_lowercase();
             let same = [&asked, &dotted].into_iter().find(|asked| {
                 lower
                     .strip_suffix(asked.as_str())

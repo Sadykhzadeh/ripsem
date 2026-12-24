@@ -2099,6 +2099,35 @@ fn symbol_names_the_declarations_that_differ_only_in_case() {
     );
 }
 
+/// `r#type` is how Rust writes the name `type`, so either finds it, alone or
+/// as a part of a qualified name.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_finds_a_raw_identifier_by_the_name_it_stands_for() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/lib.rs",
+        "pub fn r#type() {\n    helper();\n}\n\nfn helper() {}\n\nmod r#match {\n    pub fn arm() {}\n}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for (name, line) in [
+        ("type", "src/lib.rs:1-3  fn r#type\n"),
+        ("r#type", "src/lib.rs:1-3  fn r#type\n"),
+        ("match::arm", "src/lib.rs:8-8  fn r#match::arm\n"),
+        ("match.arm", "src/lib.rs:8-8  fn r#match::arm\n"),
+        ("r#match::arm", "src/lib.rs:8-8  fn r#match::arm\n"),
+        ("r#helper", "src/lib.rs:5-5  fn helper\n"),
+    ] {
+        let out = ripsem(&dir.path, &["symbol", name]);
+        assert_eq!(stdout(&out), line, "{name}: {}", stderr(&out));
+    }
+    let callees = stdout(&ripsem(&dir.path, &["callees", "type", "--context", "0"]));
+    assert!(callees.contains("fn helper"), "{callees}");
+}
+
 /// The other lookups by name say so too when the name is declared in another
 /// case, on the command line and over MCP.
 #[cfg(feature = "treesitter")]
