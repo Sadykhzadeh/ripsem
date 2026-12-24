@@ -903,7 +903,7 @@ fn kotlin_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
 }
 
 /// A parameter of a Kotlin or Scala constructor that is also a property of the class: `val name:
-/// String`.
+/// String`, and every parameter in the first list of a Scala `case class`.
 #[cfg(feature = "treesitter")]
 fn constructor_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
     if node_kind != "class_parameter" {
@@ -911,9 +911,17 @@ fn constructor_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(us
     }
     let mut cursor = node.walk();
     let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
-    let word = children
+    let Some(word) = children
         .iter()
-        .position(|c| matches!(c.kind(), "val" | "var"))?;
+        .position(|c| matches!(c.kind(), "val" | "var"))
+    else {
+        let list = node.parent()?;
+        let class = list.parent()?;
+        let name = node.child_by_field_name("name")?;
+        let case = class.child(0)?.kind() == "case"
+            && class.child_by_field_name("class_parameters")? == list;
+        return case.then(|| (name.start_byte(), name.end_byte()));
+    };
     let name = children[word..].iter().find(|c| c.is_named())?;
     Some((name.start_byte(), name.end_byte()))
 }

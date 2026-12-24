@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 161;
+const REVISION: u32 = 162;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (161, expected),
+            (162, expected),
             "{seen}"
         );
     }
@@ -2611,6 +2611,22 @@ mod cutting {
                 "val Job::id",
                 "val Job::run",
                 "fn Job::start",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_of_a_scala_case_class_is_declared() {
+        let scala = "case class Point(x: Int, y: Int = 1)(implicit o: Ord)\nclass Box(val item: Int, size: Int, private var hits: Int)\n";
+        assert_eq!(
+            declared_labels("a.scala", scala),
+            [
+                "class Point",
+                "val Point::x",
+                "val Point::y",
+                "class Box",
+                "val Box::item",
+                "val Box::hits",
             ]
         );
     }
