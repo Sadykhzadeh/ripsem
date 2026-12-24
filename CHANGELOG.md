@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A variable at the top of a C file with an attribute macro after its name, `static int debug __read_mostly = 1;` or `static const struct of_device_id ids[] __initconst = {..};` as in the Linux kernel, is declared as `var debug` and `var ids`, where it was left out. The chunking revision moves from 166 to 167, so an index built before this change reads such files again.
 - A macro called among the members of a C++ class, `DISALLOW_COPY_AND_ASSIGN(Box);` or `Q_PROPERTY(..)`, is no longer declared as the method `fn Box::DISALLOW_COPY_AND_ASSIGN`. Its name has to be in upper case with an underscore and have no return type; a constructor is still declared. The chunking revision moves from 165 to 166, so an index built before this change reads such files again.
 - A JavaScript function given to a wrapper after a comment, `const Row = memo(/* cheap */ () => ..)` or with a `//` line above it, is declared as `fn Row`, where the comment was taken for what the wrapper is given. The chunking revision moves from 164 to 165, so an index built before this change reads such files again.
 - A positional C# record, `record Point(int X, int Y);`, has the properties `property Point::X` and `property Point::Y` in `outline` and `symbol`, as it does in the language. The parameters of the constructor of a class are not properties and are not listed. The chunking revision moves from 163 to 164, so an index built before this change reads such files again.

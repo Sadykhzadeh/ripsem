@@ -418,7 +418,7 @@ fn several_names(
     match node_kind {
         "var_spec" => Some(("var", go_names(node, text))),
         "const_spec" => Some(("const", go_names(node, text))),
-        "declaration" => Some(("var", c_file_variables(node))),
+        "declaration" => Some(("var", c_file_variables(node, text))),
         // Scala's `type Id = Int` is one too, and names itself in its `name` field.
         "type_definition" if node.child_by_field_name("declarator").is_some() => {
             Some(("type", declarator_names(node)))
@@ -483,15 +483,18 @@ fn declarator_names(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
 /// The variables a C or C++ declaration at the top of a file or in a namespace makes, `names` in
 /// `const char *names[] = {..};`. One inside a function is local, and a prototype is a function.
 #[cfg(feature = "treesitter")]
-fn c_file_variables(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
+fn c_file_variables(node: &tree_sitter::Node, text: &str) -> Vec<(usize, usize)> {
     let mut cursor = node.walk();
-    let names: Vec<(usize, usize)> = node
-        .children_by_field_name("declarator", &mut cursor)
-        .filter_map(|declarator| c_variable(declarator))
-        .collect();
     // `API unsigned long CALL` with no semicolon is no variable `CALL`, but the start of a prototype
     // whose macros the grammar cannot read.
-    if names.is_empty() || node.has_error() {
+    let names: Vec<(usize, usize)> = match node.has_error() {
+        true => attributed_variable(node, text).into_iter().collect(),
+        false => node
+            .children_by_field_name("declarator", &mut cursor)
+            .filter_map(|declarator| c_variable(declarator))
+            .collect(),
+    };
+    if names.is_empty() {
         return Vec::new();
     }
     let mut above = node.parent();
@@ -508,6 +511,19 @@ fn c_file_variables(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
         above = at.parent();
     }
     Vec::new()
+}
+
+/// The name of the variable in `static int debug __read_mostly = 1;`, where the grammar takes the
+/// attribute for the name and has the name for an error before it.
+#[cfg(feature = "treesitter")]
+fn attributed_variable(node: &tree_sitter::Node, text: &str) -> Option<(usize, usize)> {
+    let declarator = node.child_by_field_name("declarator")?;
+    let error = declarator.prev_sibling().filter(|n| n.is_error())?;
+    let (start, _) = c_variable(declarator)?;
+    match text[start..].starts_with("__") {
+        true => c_variable(error.named_child(0)?),
+        false => None,
+    }
 }
 
 /// The data members a C++ class shares, `kMax` in `static constexpr int kMax = 8;`. None for a field

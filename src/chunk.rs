@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 166;
+const REVISION: u32 = 167;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (166, expected),
+            (167, expected),
             "{seen}"
         );
     }
@@ -2685,6 +2685,17 @@ mod cutting {
                 "fn URI::URI"
             ]
         );
+    }
+
+    #[test]
+    fn a_c_variable_with_an_attribute_after_its_name_is_declared() {
+        let c = "static const struct of_device_id ids[] __initconst = {\n    { .compatible = \"x\" },\n};\nstatic int debug __read_mostly = 1;\nint count __percpu;\nint after(void) { return 1; }\n";
+        assert_eq!(
+            declared_labels("a.c", c),
+            ["var ids", "var debug", "var count", "fn after"]
+        );
+        let macros = "API unsigned long CALL\nint n;\n";
+        assert_eq!(declared_labels("b.c", macros), ["var n"]);
     }
 
     #[test]
