@@ -918,10 +918,16 @@ pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
             .to_string(),
         _ => name.into_owned(),
     };
+    // A variable or a constant holds what is written in its value or its type without lending it
+    // its name.
+    let outer = enclosing.and_then(|outer| match outer.kind.as_str() {
+        "var" | "const" => outer.name.rsplit_once("::").map(|(around, _)| around),
+        _ => Some(outer.name.as_str()),
+    });
     Symbol {
         kind: kind.to_string(),
-        name: match enclosing {
-            Some(outer) => format!("{}::{name}", outer.name),
+        name: match outer {
+            Some(outer) => format!("{outer}::{name}"),
             None => name,
         },
     }

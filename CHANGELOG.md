@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A function or a type written inside a variable or a constant is not named under it: in C++ `struct Ops { int run() { return go(); } } ops;` `callers go` says `fn Ops::run`, as `outline` does, where it said `fn ops::Ops::run`, and the method of a Java `static final Runnable JOB = new Runnable() { .. }` in `class K` is `fn K::run`. The chunking revision moves from 151 to 152, so an index built before this change reads such files again.
 - A block headed by a macro inside a C++ function, `FOREACH(x, all) { d(); }`, is no longer declared as `fn run::FOREACH`, and `callers d` names `run`. The chunking revision moves from 150 to 151, so an index built before this change reads such files again.
 - A C prototype whose return type ends in a macro and whose name starts the next line, `FPDF_EXPORT unsigned long FPDF_CALLCONV` then `FPDF_GetLastError();`, is declared: the macro was read as the name of a variable and the function as a call. The chunking revision moves from 149 to 150, so an index built before this change reads such files again.
 - A C++ member defaulted outside its class with a return type, `auto Foo::operator<=>(const Foo& o) const = default;`, is declared, where it was left out. The chunking revision moves from 148 to 149, so an index built before this change reads such files again.

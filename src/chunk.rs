@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 151;
+const REVISION: u32 = 152;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (151, expected),
+            (152, expected),
             "{seen}"
         );
     }
@@ -2412,6 +2412,28 @@ mod cutting {
         let calls = crate::calls::call_sites(cpp, &spec);
         let within = calls.iter().find(|c| c.callee == "d").unwrap();
         assert_eq!(within.enclosing.as_ref().unwrap().label(), "fn run");
+    }
+
+    #[test]
+    fn what_a_variable_or_a_constant_holds_is_not_named_under_it() {
+        let within = |file: &str, src: &str| {
+            let spec = crate::lang::detect(Path::new(file)).unwrap();
+            let calls = crate::calls::call_sites(src, &spec);
+            let call = calls.into_iter().find(|c| c.callee == "go").unwrap();
+            call.enclosing.unwrap().label()
+        };
+        let cpp = "namespace n {\nstruct Ops {\n    int run() { return go(); }\n} ops;\n}\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            ["mod n", "var n::ops", "struct n::Ops", "fn n::Ops::run"]
+        );
+        assert_eq!(within("a.cpp", cpp), "fn n::Ops::run");
+        let java = "class K {\n    static final Runnable JOB = new Runnable() {\n        public void run() {\n            go();\n        }\n    };\n}\n";
+        assert_eq!(
+            declared_labels("K.java", java),
+            ["class K", "const K::JOB", "fn K::run"]
+        );
+        assert_eq!(within("K.java", java), "fn K::run");
     }
 
     #[test]
