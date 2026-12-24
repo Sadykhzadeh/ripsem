@@ -402,6 +402,7 @@ fn several_names(
         "variable_declaration" => csharp_field(node, text),
         "constant_declaration" => Some(("const", declarator_names(node))),
         "field_declaration" if is_java_constant(node) => Some(("const", declarator_names(node))),
+        "field_declaration" => Some(("var", cpp_static_members(node, text))),
         _ => None,
     }
 }
@@ -482,6 +483,22 @@ fn c_file_variables(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
     Vec::new()
 }
 
+/// The data members a C++ class shares, `kMax` in `static constexpr int kMax = 8;`. None for a field
+/// of each object and for a method.
+#[cfg(feature = "treesitter")]
+fn cpp_static_members(node: &tree_sitter::Node, text: &str) -> Vec<(usize, usize)> {
+    let mut cursor = node.walk();
+    let shared = node.children(&mut cursor).any(|c| {
+        c.kind() == "storage_class_specifier" && &text[c.start_byte()..c.end_byte()] == "static"
+    });
+    if !shared {
+        return Vec::new();
+    }
+    node.children_by_field_name("declarator", &mut cursor)
+        .filter_map(c_variable)
+        .collect()
+}
+
 /// The name of the variable a C declarator declares, or None for a function or a name in
 /// parentheses, as `EXPORT(name);` can read as one.
 #[cfg(feature = "treesitter")]
@@ -496,7 +513,7 @@ fn c_variable(declarator: tree_sitter::Node) -> Option<(usize, usize)> {
                     .or_else(|| at.named_child(0))?;
             }
             "function_declarator" if !is_function_pointer_variable(&at) => return None,
-            "function_declarator" | "identifier" | "qualified_identifier" => {
+            "function_declarator" | "identifier" | "field_identifier" | "qualified_identifier" => {
                 return identifier_span(&at);
             }
             _ => return None,

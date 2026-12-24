@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A static data member of a C++ class, `static constexpr int kMax = 8;` or `static Pool pool;`, is declared as `var Buf::kMax`, as a variable of a namespace is, where only its definition outside the class was. Other fields are still not listed. The chunking revision moves from 153 to 154, so an index built before this change reads such files again.
 - A C typedef whose name the grammar takes for a primitive type, `typedef unsigned long size_t;`, `typedef unsigned int uint32_t;` or `typedef int bool;`, is declared as any other typedef is, where a header that defines the fixed-width types listed none of them. The chunking revision moves from 152 to 153, so an index built before this change reads such files again.
 - A function or a type written inside a variable or a constant is not named under it: in C++ `struct Ops { int run() { return go(); } } ops;` `callers go` says `fn Ops::run`, as `outline` does, where it said `fn ops::Ops::run`, and the method of a Java `static final Runnable JOB = new Runnable() { .. }` in `class K` is `fn K::run`. The chunking revision moves from 151 to 152, so an index built before this change reads such files again.
 - A block headed by a macro inside a C++ function, `FOREACH(x, all) { d(); }`, is no longer declared as `fn run::FOREACH`, and `callers d` names `run`. The chunking revision moves from 150 to 151, so an index built before this change reads such files again.

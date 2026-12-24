@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 153;
+const REVISION: u32 = 154;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (153, expected),
+            (154, expected),
             "{seen}"
         );
     }
@@ -2446,6 +2446,22 @@ mod cutting {
                 "type uint32_t",
                 "type uint32_p",
                 "type uintptr_t"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_static_data_member_of_a_cpp_class_is_declared() {
+        let cpp = "class Buf {\n    static constexpr int kMax = 8;\n    inline static int a = 1, *b;\n    static Pool pool;\n    static void* make(int n);\n    int size;\n    const int cap = 2;\n};\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "class Buf",
+                "var Buf::kMax",
+                "var Buf::a",
+                "var Buf::b",
+                "var Buf::pool",
+                "fn Buf::make",
             ]
         );
     }
