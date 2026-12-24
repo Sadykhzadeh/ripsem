@@ -1815,7 +1815,7 @@ impl Emitter<'_> {
                     start_line: start_row + 1,
                     end_line: start_row + body.lines().count(),
                     text: body.to_string(),
-                    declarations: vec![self.whole(&open.unit)],
+                    declarations: self.opened(&open.unit),
                     symbol: Some(open.unit.symbol),
                 });
             }
@@ -1850,6 +1850,22 @@ impl Emitter<'_> {
         chunk.declarations.append(&mut declarations);
         self.last = Some((from, end_line - 1));
         true
+    }
+
+    /// A container that is cut up and what its head declares before its members, as in Kotlin's
+    /// `class Job(val id: Int) {`.
+    fn opened(&self, unit: &Unit) -> Vec<Declaration> {
+        let mut declarations = vec![self.whole(unit)];
+        let members = members_parent(&unit.node);
+        if members.id() != unit.node.id() {
+            let mut cursor = unit.node.walk();
+            for child in unit.node.named_children(&mut cursor) {
+                if child.id() != members.id() {
+                    self.declarations_within(child, Some(&unit.symbol), &mut declarations);
+                }
+            }
+        }
+        declarations
     }
 
     fn whole(&self, unit: &Unit) -> Declaration {
@@ -1932,7 +1948,7 @@ impl Emitter<'_> {
         self.last = Some((line_start(self.text, from_byte), last_row(end, self.text)));
         let mut declarations = Vec::new();
         if let Some((open, _)) = opening {
-            declarations.push(self.whole(&open.unit));
+            declarations = self.opened(&open.unit);
         }
         let mut node = Some(*start);
         while let Some(current) = node.filter(|n| n.start_byte() <= end.start_byte()) {

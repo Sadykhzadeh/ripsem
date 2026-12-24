@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 160;
+const REVISION: u32 = 161;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (160, expected),
+            (161, expected),
             "{seen}"
         );
     }
@@ -983,7 +983,13 @@ mod cutting {
         let kt = "abstract class R {\n  public class Options\n  private constructor(\n    internal val s: String,\n  ) {\n    fun a() = b(1)\n  }\n\n  fun z() = 1\n}\n";
         assert_eq!(
             declared_labels("a.kt", kt),
-            ["class R", "class R::Options", "fn R::Options::a", "fn R::z"]
+            [
+                "class R",
+                "class R::Options",
+                "val R::Options::s",
+                "fn R::Options::a",
+                "fn R::z"
+            ]
         );
     }
 
@@ -1371,7 +1377,7 @@ mod cutting {
         let scala = "class Store(val name: String) {\n  def this() = this(\"default\")\n}\n";
         assert_eq!(
             declared_labels("Store.scala", scala),
-            ["class Store", "fn Store::Store"]
+            ["class Store", "val Store::name", "fn Store::Store"]
         );
     }
 
@@ -2037,7 +2043,10 @@ mod cutting {
     #[test]
     fn a_kotlin_secondary_constructor_is_named_by_its_class_like_a_java_one() {
         let kt = "class Box(val item: Int) {\n    constructor(x: Int, y: Int) : this(x) {\n        println(y)\n    }\n}\n";
-        assert_eq!(declared_labels("a.kt", kt), ["class Box", "fn Box::Box"]);
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["class Box", "val Box::item", "fn Box::Box"]
+        );
     }
 
     #[test]
@@ -2214,6 +2223,7 @@ mod cutting {
                 "fn String.shout",
                 "val answer",
                 "class Box",
+                "val Box::item",
                 "val Box::size"
             ]
         );
@@ -2584,6 +2594,24 @@ mod cutting {
         assert_eq!(
             declared_labels("a.js", js),
             ["const TABLE", "class K", "const K::LIMIT"]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_property_in_a_constructor_is_declared() {
+        let kt = "data class User(val name: String, private var age: Int = 1, plain: Int) {\n    val size = 1\n}\nclass Job(\n    val id: Int,\n    val run: () -> Unit,\n) {\n    fun start() {\n        run()\n    }\n}\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            [
+                "class User",
+                "val User::name",
+                "val User::age",
+                "val User::size",
+                "class Job",
+                "val Job::id",
+                "val Job::run",
+                "fn Job::start",
+            ]
         );
     }
 

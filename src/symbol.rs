@@ -156,6 +156,9 @@ pub fn raw_declaration(
     if let Some(span) = kotlin_property(node, node_kind) {
         return Some(("val", span));
     }
+    if let Some(span) = constructor_property(node, node_kind) {
+        return Some(("val", span));
+    }
     if let Some(span) = typescript_enum_member(node, node_kind, text) {
         return Some(("enum", span));
     }
@@ -897,6 +900,22 @@ fn kotlin_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, 
         .find(|child| child.kind() == "variable_declaration")?;
     let (start, end) = identifier_span(&variable)?;
     Some((kotlin_receiver_before(node, start).unwrap_or(start), end))
+}
+
+/// A parameter of a Kotlin or Scala constructor that is also a property of the class: `val name:
+/// String`.
+#[cfg(feature = "treesitter")]
+fn constructor_property(node: &tree_sitter::Node, node_kind: &str) -> Option<(usize, usize)> {
+    if node_kind != "class_parameter" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
+    let word = children
+        .iter()
+        .position(|c| matches!(c.kind(), "val" | "var"))?;
+    let name = children[word..].iter().find(|c| c.is_named())?;
+    Some((name.start_byte(), name.end_byte()))
 }
 
 /// A member of a TypeScript enum with no value, `Red` in `enum Color { Red, Green = 2 }`, is only a
