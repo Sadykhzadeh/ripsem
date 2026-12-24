@@ -144,7 +144,8 @@ pub fn raw_declaration(
         return None;
     }
     if is_prototype(node, node_kind) {
-        return Some(("fn", declared_name(node)?));
+        let (start, end) = declared_name(node)?;
+        return (!is_macro_member(node, &text[start..end])).then_some(("fn", (start, end)));
     }
     // `operator int();` in a class has no function declarator, only what it converts to.
     if node_kind == "operator_cast" && node.parent().is_some_and(|p| p.kind() == "declaration") {
@@ -383,6 +384,18 @@ fn is_macro_block(node: &tree_sitter::Node, text: &str) -> bool {
         && node
             .parent()
             .is_some_and(|p| p.kind() == "compound_statement")
+}
+
+/// Whether a prototype in a C++ class is a macro call, `DISALLOW_COPY_AND_ASSIGN(Box);`: only a
+/// constructor has no return type, and it is named as its class is.
+#[cfg(feature = "treesitter")]
+fn is_macro_member(node: &tree_sitter::Node, name: &str) -> bool {
+    is_constant_name(name)
+        && name.contains('_')
+        && node.parent().is_some_and(|declaration| {
+            matches!(declaration.kind(), "declaration" | "field_declaration")
+                && declaration.child_by_field_name("type").is_none()
+        })
 }
 
 /// The names a node declares after the one [`raw_declaration`] gives, which are of the same kind:
