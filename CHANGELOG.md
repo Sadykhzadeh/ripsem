@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `status`, `status --json` and the errors of the MCP tools give the cause of a failure, `reading index .ripsem/index.bin: Permission denied (os error 13)`, where they named only the file.
 - `symbol` and `similar` and their MCP tools take `refresh()` for `refresh` and refuse a name with an empty part, `::refresh` or `Session::`, with the reason, where they answered that no such declaration exists.
 - `symbol type` finds a Rust `fn r#type`, as do `callees`, `similar` and the MCP tools, and a raw identifier may be any part of a qualified name: `r#type` and `type` are one name, and only the first was found.
 - `callers`, `callees` and `similar`, and their MCP tools, name a declaration that differs from the name asked for only in case, as `symbol` does, where they said to check the spelling or that the name is not a file in the index.

@@ -1510,7 +1510,7 @@ fn tool_error(id: Value, e: &anyhow::Error) -> Value {
     ok(
         id,
         json!({
-            "content": [{ "type": "text", "text": format!("{e}") }],
+            "content": [{ "type": "text", "text": format!("{e:#}") }],
             "isError": true
         }),
     )
@@ -2060,7 +2060,7 @@ fn failed(id: Value, e: &anyhow::Error) -> Value {
     ok(
         id,
         json!({
-            "content": [{ "type": "text", "text": format!("search failed: {e}") }],
+            "content": [{ "type": "text", "text": format!("search failed: {e:#}") }],
             "isError": true
         }),
     )
@@ -5056,6 +5056,26 @@ mod tests {
             "lib/one.rs:1-1  fn new"
         );
         assert_eq!(one["result"]["structuredContent"]["left_out"], 0);
+    }
+
+    /// An error names its cause, such as the permission an index file lacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_search_of_an_index_it_may_not_read_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = indexed_project();
+        let config = Config::load(&dir.path().canonicalize().unwrap()).unwrap();
+        let index = config.index_path();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&index).is_ok() {
+            return;
+        }
+        let failed = call_tool(&config, "search", json!({ "query": "verify password" }));
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        let text = failed["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("reading index "), "{text}");
+        assert!(text.contains("Permission denied"), "{text}");
     }
 
     /// A pattern is tried only on the best-ranked places, so an empty answer

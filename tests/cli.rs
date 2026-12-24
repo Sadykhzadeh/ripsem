@@ -4336,6 +4336,28 @@ fn an_unreadable_directory_is_named_with_the_skipped_files() {
     assert_eq!(stderr(&out).matches("skipped").count(), 1);
 }
 
+/// `status` says why an index cannot be read, in both outputs. A test run as
+/// root can read anything, so it checks nothing there.
+#[cfg(unix)]
+#[test]
+fn status_says_why_an_index_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = indexed_repository();
+    let index = dir.path.join(".ripsem/index.bin");
+    std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&index).is_ok() {
+        return;
+    }
+    let plain = stdout(&ripsem(&dir.path, &["status"]));
+    assert!(plain.contains("index:  unreadable (reading"), "{plain}");
+    assert!(plain.contains("Permission denied"), "{plain}");
+    let json = stdout(&ripsem(&dir.path, &["status", "--json"]));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let error = report["index"]["error"].as_str().unwrap();
+    assert!(error.contains("Permission denied"), "{error}");
+}
+
 /// A file can carry terminal control sequences. The text a search prints shows
 /// them as escapes, so they cannot clear the screen, set a title or write the
 /// clipboard of the terminal that prints them.

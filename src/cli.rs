@@ -933,7 +933,7 @@ fn index_facts(
                 }
                 (Some(facts), None)
             }
-            Err(e) => (None, Some(e.to_string())),
+            Err(e) => (None, Some(format!("{e:#}"))),
         }
     }
 }
