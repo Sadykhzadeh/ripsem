@@ -593,6 +593,27 @@ fn mcp_over_stdio(dir: &Path, messages: &[&str]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The responses of a server in `dir` to each message in turn. A request that
+/// arrives while the server makes its first pass over the tree is told to try
+/// again, and is sent again.
+#[cfg(feature = "treesitter")]
+fn mcp_once_indexed(dir: &Path, messages: &[&str]) -> Vec<serde_json::Value> {
+    let mut server = McpServer::start(dir);
+    messages
+        .iter()
+        .map(|message| {
+            for _ in 0..200 {
+                let response = server.request(message);
+                if !tool_text(&response).contains("being built") {
+                    return response;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("the index was never ready");
+        })
+        .collect()
+}
+
 /// A `ripsem mcp` server that stays up between requests, so a file can change
 /// while its session is open.
 struct McpServer {
@@ -770,22 +791,7 @@ fn in_can_be_repeated_and_the_mcp_fields_take_a_list() {
         call(5, "search", r#"{"query":"verify_password","path":["a",3]}"#),
     ];
     let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
-    // A request that arrives while the server makes its first pass over the
-    // tree is told to try again.
-    let mut server = McpServer::start(&dir.path);
-    let responses: Vec<serde_json::Value> = messages
-        .iter()
-        .map(|message| {
-            for _ in 0..200 {
-                let response = server.request(message);
-                if !tool_text(&response).contains("being built") {
-                    return response;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            panic!("the index was never ready");
-        })
-        .collect();
+    let responses = mcp_once_indexed(&dir.path, &messages);
     let paths = |i: usize, key: &str| -> Vec<String> {
         let result = &responses[i]["result"];
         assert_eq!(result["isError"], false, "{result}");
@@ -805,6 +811,83 @@ fn in_can_be_repeated_and_the_mcp_fields_take_a_list() {
     assert_eq!(paths(3, "hits"), ["a/x.rs", "b/x.rs"]);
     assert_eq!(responses[4]["result"]["isError"], true);
     assert!(tool_text(&responses[4]).contains("'path' must hold strings"));
+}
+
+/// A mistyped directory beside a right one is an error that names it, on the
+/// command line and over MCP, instead of an answer from half of what was asked.
+/// A path that is there but holds nothing indexed, as a shell glob lists, is not.
+#[cfg(feature = "treesitter")]
+#[test]
+fn a_mistyped_directory_beside_a_right_one_is_named() {
+    let dir = repository_with_calls();
+    dir.write("app/__init__.py", "");
+    for args in [
+        &["search", "load", "--in", "src", "--in", "nope"][..],
+        &[
+            "search", "load", "--in", "src", "--in", "nope", "-t", "rust",
+        ],
+        &["similar", "app/handlers.py", "--in", "src", "--in", "nope"],
+        &["symbol", "load", "--in", "src", "--in", "nope"],
+        &["callers", "load", "src", "nope"],
+        &["callers", "load", "src", "nope", "--depth", "2"],
+        &["callees", "save", "src", "nope"],
+        &["callees", "save", "nope", "--in", "src"],
+    ] {
+        let out = ripsem(&dir.path, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", stdout(&out));
+        assert!(
+            stderr(&out).contains("nothing is indexed under 'nope'\n"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+    let two = ripsem(&dir.path, &["callers", "load", "src", "nope", "gone"]);
+    assert!(
+        stderr(&two).contains("nothing is indexed under 'nope' or 'gone'"),
+        "{}",
+        stderr(&two)
+    );
+
+    let listed = [
+        "callers",
+        "load",
+        "app/__init__.py",
+        "app/handlers.py",
+        "-l",
+    ];
+    assert_eq!(
+        stdout(&ripsem(&dir.path, &listed)),
+        "app/handlers.py\n",
+        "an empty file is on disk, so its name is not mistyped"
+    );
+
+    let call = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, "search", r#"{"query":"load","path":["src","nope"]}"#),
+        call(2, "symbol", r#"{"name":"load","path":["src","nope"]}"#),
+        call(
+            3,
+            "find_callers",
+            r#"{"name":"load","path":["src","nope"]}"#,
+        ),
+        call(
+            4,
+            "find_callees",
+            r#"{"name":"save","path":["src","nope"]}"#,
+        ),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    for response in mcp_once_indexed(&dir.path, &messages) {
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(
+            tool_text(&response).contains("nothing is indexed under 'nope'"),
+            "{response}"
+        );
+    }
 }
 
 /// `similar --in DIR` keeps the hits under a directory, and so does the

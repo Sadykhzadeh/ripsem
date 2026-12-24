@@ -10,11 +10,9 @@ use regex::Regex;
 
 use crate::config::Config;
 use crate::fingerprint::FileStat;
-#[cfg(feature = "treesitter")]
-use crate::index::path_in_scope;
-use crate::index::{Index, Record, same_file};
+use crate::index::{Index, Record, path_in_scope, same_file};
 use crate::lexical::TermHash;
-use crate::scope::Scope;
+use crate::scope::{Scope, nothing_under};
 use crate::symbol::Declaration;
 use crate::{chunk, embed, fingerprint, quant, walk};
 
@@ -822,6 +820,55 @@ pub fn changed_on_disk(config: &Config, index: &Index) -> Vec<String> {
         .collect()
 }
 
+/// Whether `scope` admits the file `path` and it lies under one of `prefixes`,
+/// when there are any.
+fn in_scope(path: &str, scope: Option<&Scope>, prefixes: &[String]) -> bool {
+    scope.is_none_or(|scope| scope.admits(path))
+        && (prefixes.is_empty() || prefixes.iter().any(|p| path_in_scope(path, p)))
+}
+
+/// Refuses a scope that would otherwise answer "no matches", which reads as the
+/// code not existing: one no indexed file passes, or one with a mistyped
+/// directory beside a right one. `prefixes` are directories held apart from the
+/// scope, as `callers` does with its paths.
+///
+/// A path that is on disk with nothing indexed under it, such as the empty
+/// `__init__.py` or the ignored `target` that a shell glob lists, is not
+/// mistyped, so beside others it is let through.
+fn check_scope(
+    root: &Path,
+    index: &Index,
+    scope: Option<&Scope>,
+    prefixes: &[String],
+) -> Result<()> {
+    let indexed = |prefix: &String| index.records.iter().any(|r| path_in_scope(&r.path, prefix));
+    let mistyped: Vec<String> = scope
+        .map_or(&[][..], Scope::prefixes)
+        .iter()
+        .chain(prefixes)
+        .filter(|prefix| !indexed(prefix) && !root.join(prefix).exists())
+        .cloned()
+        .collect();
+    if !mistyped.is_empty() {
+        anyhow::bail!(nothing_under(&mistyped));
+    }
+    let limited = scope.is_some() || !prefixes.is_empty();
+    let passes = |r: &Record| in_scope(&r.path, scope, prefixes);
+    if limited && !index.records.iter().any(passes) {
+        anyhow::bail!(match scope {
+            None => nothing_under(prefixes),
+            Some(scope) => {
+                let own = !scope.prefixes().is_empty() && !index.covers(scope);
+                match prefixes.is_empty() || own {
+                    true => scope.nothing_matches(),
+                    false => scope.nothing_matches_under(prefixes),
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
 /// Adds `path` to a list of stale files, once.
 fn add_stale(stale: &mut Vec<String>, path: &str) {
     if !stale.iter().any(|p| p == path) {
@@ -1332,13 +1379,7 @@ impl Searcher {
         if query.trim().is_empty() {
             anyhow::bail!("the query is empty; say what to look for");
         }
-        // A mistyped scope would otherwise answer "no matches", which reads as
-        // the code not existing.
-        if let Some(scope) = scope
-            && !self.index.covers(scope)
-        {
-            anyhow::bail!(scope.nothing_matches());
-        }
+        check_scope(&self.root, &self.index, scope, &[])?;
         let qv = self.embedder.get()?.embed_query(query)?;
         let terms = crate::lexical::query_terms(query);
         let names = crate::lexical::query_names(query);
@@ -1451,11 +1492,7 @@ impl Searcher {
         if norm > 0.0 {
             query.iter_mut().for_each(|v| *v /= norm);
         }
-        if let Some(scope) = scope
-            && !self.index.covers(scope)
-        {
-            anyhow::bail!(scope.nothing_matches());
-        }
+        check_scope(&self.root, &self.index, scope, &[])?;
 
         let end = offset.saturating_add(limit);
         let wanted = match text {
@@ -1480,25 +1517,14 @@ impl Searcher {
     /// all of them when there are none, in path order.
     #[cfg(feature = "treesitter")]
     fn files_to_read(&self, scope: Option<&Scope>, prefixes: &[String]) -> Result<Vec<&str>> {
-        if let Some(scope) = scope
-            && !self.index.covers(scope)
-        {
-            anyhow::bail!(scope.nothing_matches());
-        }
+        check_scope(&self.root, &self.index, scope, prefixes)?;
         let files: std::collections::BTreeSet<&str> = self
             .index
             .records
             .iter()
             .map(|r| r.path.as_str())
-            .filter(|path| scope.is_none_or(|s| s.admits(path)))
-            .filter(|path| prefixes.is_empty() || prefixes.iter().any(|p| path_in_scope(path, p)))
+            .filter(|path| in_scope(path, scope, prefixes))
             .collect();
-        if files.is_empty() && !prefixes.is_empty() {
-            anyhow::bail!(match scope {
-                Some(scope) => scope.nothing_matches_under(prefixes),
-                None => Scope::under(&prefixes[0]).nothing_matches(),
-            });
-        }
         Ok(files.into_iter().collect())
     }
 
@@ -1543,7 +1569,7 @@ impl Searcher {
         let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
         let (declared, stale) = match found.is_empty() && offset == 0 {
-            true => match definitions_of(&self.index, &query.callee, None) {
+            true => match definitions_of(&self.root, &self.index, &query.callee, None) {
                 Ok(all) => (
                     all.len(),
                     stale_files(&self.root, &self.index, all.iter().map(|(p, _)| p.as_str())),
@@ -1576,24 +1602,9 @@ impl Searcher {
         scope: Option<&Scope>,
         prefixes: &[String],
     ) -> Result<CalleePage> {
-        if !prefixes.is_empty() {
-            let under = |path: &str| prefixes.iter().any(|p| path_in_scope(path, p));
-            if !self
-                .index
-                .records
-                .iter()
-                .any(|r| scope.is_none_or(|s| s.admits(&r.path)) && under(&r.path))
-            {
-                anyhow::bail!(match scope {
-                    Some(scope) => scope.nothing_matches_under(prefixes),
-                    None => Scope::under(&prefixes[0]).nothing_matches(),
-                });
-            }
-        }
-        let mut found = definitions_of(&self.index, name, scope)?;
-        if !prefixes.is_empty() {
-            found.retain(|(path, _)| prefixes.iter().any(|p| path_in_scope(path, p)));
-        }
+        check_scope(&self.root, &self.index, scope, prefixes)?;
+        let mut found = definitions_of(&self.root, &self.index, name, scope)?;
+        found.retain(|(path, _)| in_scope(path, None, prefixes));
         let Some(declaration) = crate::callees::choose(name, found)? else {
             return Ok(CalleePage::default());
         };
@@ -2426,7 +2437,7 @@ fn definitions_in(
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
-    let mut found = definitions_of(&index, name, scope);
+    let mut found = definitions_of(&config.root, &index, name, scope);
     let stale = match &found {
         Ok(all) => stale_files(&config.root, &index, all.iter().map(|(p, _)| p.as_str())),
         Err(_) => Vec::new(),
@@ -2434,7 +2445,7 @@ fn definitions_in(
     if !stale.is_empty()
         && let (Some(fresh), _) = refresh(config, &stale)
     {
-        found = definitions_of(&fresh, name, scope);
+        found = definitions_of(&config.root, &fresh, name, scope);
         index = fresh;
     }
     if exiting {
@@ -2446,15 +2457,12 @@ fn definitions_in(
 /// The declarations `index` holds under the name `name`, as [`definitions`]
 /// lists them.
 fn definitions_of(
+    root: &Path,
     index: &Index,
     name: &str,
     scope: Option<&Scope>,
 ) -> Result<Vec<(String, Declaration)>> {
-    if let Some(scope) = scope
-        && !index.covers(scope)
-    {
-        anyhow::bail!(scope.nothing_matches());
-    }
+    check_scope(root, index, scope, &[])?;
     let dotted = (!name.contains("::") && name.contains('.')).then(|| name.replace('.', "::"));
     let is_named = |symbol: &crate::symbol::Symbol| {
         symbol.is_named(name)
@@ -2513,7 +2521,7 @@ pub fn held_definitions(
     scope: Option<&Scope>,
 ) -> Option<Result<Vec<(String, Declaration)>>> {
     held.tree_matches(config)
-        .then(|| definitions_of(&held.index, name, scope))
+        .then(|| definitions_of(&config.root, &held.index, name, scope))
 }
 
 const NO_SYNTAX: &str = "this build has no syntax support, so it knows no declarations to list; build with the treesitter feature";

@@ -236,6 +236,11 @@ impl Scope {
         self.globs.as_ref().is_none_or(|globs| globs.admits(path))
     }
 
+    /// The directories a file must lie under one of.
+    pub fn prefixes(&self) -> &[String] {
+        &self.prefixes
+    }
+
     /// The report for a scope no indexed file satisfies.
     pub fn nothing_matches(&self) -> String {
         self.nothing_matches_under(&self.prefixes)
@@ -251,9 +256,7 @@ impl Scope {
             &self.globs,
             &self.changed,
         ) {
-            (prefixes, None, None, None, None) if !prefixes.is_empty() => {
-                format!("nothing is indexed under {}", quoted(prefixes))
-            }
+            (prefixes, None, None, None, None) if !prefixes.is_empty() => nothing_under(prefixes),
             _ => {
                 let mut parts = Vec::new();
                 if !prefixes.is_empty() {
@@ -275,6 +278,11 @@ impl Scope {
             }
         }
     }
+}
+
+/// The report for directories that hold no indexed file.
+pub(crate) fn nothing_under(prefixes: &[String]) -> String {
+    format!("nothing is indexed under {}", quoted(prefixes))
 }
 
 /// Paths as a message names them: `'src'`, or `'src' or 'lib'`.
