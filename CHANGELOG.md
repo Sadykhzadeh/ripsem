@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `similar NAME` and `find_similar` list the first 20 places of a name that is declared more than once and count the rest, where a common name such as `new` printed every one of them.
 - The MCP `symbol` tool lists the first 50 declarations of a name and says how many are left out, in its text and as `left_out` in the structured content, where a name with thousands of them was answered with every one, tens of kilobytes on one line.
 - A mistyped directory beside a right one, `search --in src --in nope`, `callers load src nope` or an MCP `path` of `["src", "nope"]`, is an error that names it, `nothing is indexed under 'nope'`, where the answer came from the other directory alone and did not say so. A path that exists but holds nothing indexed, such as the empty `__init__.py` a shell glob lists, is still let through beside others.
 - `ripsem model set potion-code-16M-v2` picks a static code model (MIT licence, 32 MB): a text is embedded as the mean of one learned vector per token, so a chunk costs a tokenisation and a few hundred additions and the ONNX runtime is not used. The files are fetched at a pinned revision and checked against a pinned size and SHA-256 before they are read, and a file that does not match is removed. The default model is unchanged.

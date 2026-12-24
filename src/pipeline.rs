@@ -2390,9 +2390,12 @@ pub fn definitions(
     definitions_in(config, name, scope, false)
 }
 
+/// How many places the refusal of a name declared more than once lists.
+const PLACES_SHOWN: usize = 20;
+
 /// The place `similar` looks from when its target is a declaration's name: the
 /// span of the one declaration `symbol` finds, None when it finds none, and a
-/// refusal listing the places when there are several.
+/// refusal listing the first places when there are several.
 pub fn symbol_target(name: &str, found: &[(String, Declaration)]) -> Result<Option<Target>> {
     match found {
         [] => Ok(None),
@@ -2401,10 +2404,17 @@ pub fn symbol_target(name: &str, found: &[(String, Declaration)]) -> Result<Opti
             lines: Some((declaration.start_line, declaration.end_line)),
         })),
         many => {
-            let places: Vec<String> = many
+            let mut places: Vec<String> = many
                 .iter()
+                .take(PLACES_SHOWN)
                 .map(|(path, d)| format!("  {path}:{}  {}", d.start_line, d.symbol.label()))
                 .collect();
+            let more = many.len().saturating_sub(PLACES_SHOWN);
+            if more > 0 {
+                places.push(format!(
+                    "  and {more} more; `ripsem symbol {name}` lists them"
+                ));
+            }
             anyhow::bail!(
                 "'{name}' is declared {} times; say which with its place, as `ripsem similar path:line`:\n{}",
                 many.len(),

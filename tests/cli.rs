@@ -365,6 +365,29 @@ fn similar_takes_a_symbol_name_as_symbol_finds_it() {
     );
 }
 
+#[cfg(feature = "treesitter")]
+#[test]
+fn similar_lists_the_first_places_of_a_common_name_and_counts_the_rest() {
+    let dir = TempDir::new();
+    for i in 0..23 {
+        dir.write(&format!("src/m{i:02}.rs"), "pub fn new() {}\n");
+    }
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["similar", "new"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let message = stderr(&out);
+    assert!(message.contains("declared 23 times"), "{message}");
+    assert!(message.contains("src/m19.rs:1  fn new\n"), "{message}");
+    assert!(!message.contains("src/m20.rs"), "{message}");
+    assert!(
+        message.contains("and 3 more; `ripsem symbol new` lists them"),
+        "{message}"
+    );
+}
+
 #[cfg(all(feature = "treesitter", windows))]
 #[test]
 fn similar_takes_a_windows_path_with_backslashes_as_the_forward_one() {
