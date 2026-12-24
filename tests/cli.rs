@@ -4358,6 +4358,56 @@ fn status_says_why_an_index_cannot_be_read() {
     assert!(error.contains("Permission denied"), "{error}");
 }
 
+/// A checkout whose `.ripsem` cannot be written to is searched as its files are
+/// now, with one warning that the index was not saved. A test run as root can
+/// write anywhere, so it checks nothing there.
+#[cfg(all(unix, feature = "treesitter"))]
+#[test]
+fn an_index_that_cannot_be_saved_still_answers_from_the_files_as_they_are() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = indexed_repository();
+    let data = dir.path.join(".ripsem");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let restore =
+        || std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if std::fs::write(data.join("probe"), "").is_ok() {
+        restore();
+        return;
+    }
+    // A file whose time moved is the same file, so nothing has to be said.
+    std::fs::File::options()
+        .write(true)
+        .open(dir.path.join("src/auth.rs"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(100))
+        .unwrap();
+    let touched = ripsem(&dir.path, &["symbol", "authenticate"]);
+
+    dir.write("src/gamma.rs", "fn gamma() { sigma(); }\nfn sigma() {}\n");
+    let outputs = [
+        &["search", "gamma", "-k", "1"][..],
+        &["symbol", "gamma"],
+        &["outline", "src/gamma.rs"],
+        &["similar", "src/auth.rs"],
+        &["callers", "sigma"],
+        &["callees", "gamma"],
+    ]
+    .map(|args| (args, ripsem(&dir.path, args)));
+    let index = ripsem(&dir.path, &["index"]);
+    restore();
+    assert!(stdout(&touched).contains("authenticate"), "{touched:?}");
+    assert_eq!(stderr(&touched), "");
+    for (args, out) in &outputs {
+        assert!(stdout(out).contains("gamma"), "{args:?}: {}", stdout(out));
+        let warnings = stderr(out);
+        let saved = warnings.matches("could not save the updated index").count();
+        assert_eq!(saved, 1, "{args:?}: {warnings}");
+        assert!(warnings.contains("Permission denied"), "{warnings}");
+    }
+    assert_eq!(index.status.code(), Some(1), "{}", stdout(&index));
+}
+
 /// A file can carry terminal control sequences. The text a search prints shows
 /// them as escapes, so they cannot clear the screen, set a title or write the
 /// clipboard of the terminal that prints them.

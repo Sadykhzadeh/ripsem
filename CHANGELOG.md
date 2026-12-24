@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A search, `symbol`, `outline`, `similar`, `callers` or `callees` in a checkout whose `.ripsem` cannot be written to answers from the files as they are now and warns once that the index could not be saved, where it warned twice and answered from the old index, so a function just added was not found.
 - `status`, `status --json` and the errors of the MCP tools give the cause of a failure, `reading index .ripsem/index.bin: Permission denied (os error 13)`, where they named only the file.
 - `symbol` and `similar` and their MCP tools take `refresh()` for `refresh` and refuse a name with an empty part, `::refresh` or `Session::`, with the reason, where they answered that no such declaration exists.
 - `symbol type` finds a Rust `fn r#type`, as do `callees`, `similar` and the MCP tools, and a raw identifier may be any part of a qualified name: `r#type` and `type` are one name, and only the first was found.

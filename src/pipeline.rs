@@ -254,17 +254,29 @@ pub(crate) fn leave_to_exit<T>(value: T) {
     std::mem::forget(value);
 }
 
-/// Like [`index_repo`], and also hands back the index as it now stands on
-/// disk, so a search that refreshed first does not read and decode it again.
-/// `None` when the records in memory are not in the order the file holds them,
-/// which an ANN graph built over that file depends on. The files in `rehash`
-/// are read again whatever their stat says.
+/// [`update_index`], failing when the index could not be saved.
 fn index_and_keep(
     config: &Config,
     force: bool,
     rehash: &[String],
     pace: Pace,
 ) -> Result<(IndexStats, Option<Index>)> {
+    let (stats, index, saved) = update_index(config, force, rehash, pace)?;
+    saved.map(|()| (stats, index))
+}
+
+/// Like [`index_repo`], and also hands back the index, so a search that
+/// refreshed first does not read and decode it again, and whether it could be
+/// saved: a read-only checkout is searched as it is now all the same. The index
+/// is `None` when the records in memory are not in the order the file holds
+/// them, which an ANN graph built over that file depends on. The files in
+/// `rehash` are read again whatever their stat says.
+fn update_index(
+    config: &Config,
+    force: bool,
+    rehash: &[String],
+    pace: Pace,
+) -> Result<(IndexStats, Option<Index>, Result<()>)> {
     // Loaded on the first chunk that needs a vector: a reindex that finds
     // nothing changed, or only files removed, never needs the model.
     let mut embedder: Option<Box<dyn embed::Embedder>> = None;
@@ -315,9 +327,10 @@ fn index_and_keep(
         }
         index.empties = empties;
         // Once, so the next load does not convert the old layout again.
-        if std::mem::take(&mut index.outdated) || moved {
-            index.save(&config.index_path())?;
-        }
+        let saved = match std::mem::take(&mut index.outdated) || moved {
+            true => index.save(&config.index_path()),
+            false => Ok(()),
+        };
         let stats = IndexStats {
             files: settled.files,
             embedded: 0,
@@ -327,7 +340,7 @@ fn index_and_keep(
             unreadable,
             rebuilt: None,
         };
-        return Ok((stats, prev));
+        return Ok((stats, prev, saved));
     }
     let mut prev_chunks: HashMap<String, Vec<Record>> = HashMap::new();
     let mut prev_ann = None;
@@ -541,12 +554,12 @@ fn index_and_keep(
         && (prev_floor.is_some() || index.records.is_empty());
     if unchanged {
         if file_order(&index.records) != prev_order {
-            return Ok((stats, None));
+            return Ok((stats, None, Ok(())));
         }
         index.noise_floor = prev_floor;
         index.embedded_since_floor = embedded_since_floor;
         index.ann = prev_ann;
-        return Ok((stats, Some(index)));
+        return Ok((stats, Some(index), Ok(())));
     }
 
     index.noise_floor = prev_floor;
@@ -574,8 +587,8 @@ fn index_and_keep(
         index.ann = crate::ann::build(vectors);
     }
 
-    index.save(&config.index_path())?;
-    Ok((stats, Some(index)))
+    let saved = index.save(&config.index_path());
+    Ok((stats, Some(index), saved))
 }
 
 /// A file with nothing to index: its path, content hash and stat.
@@ -2649,13 +2662,21 @@ pub fn rebuilt_line(reason: &str) -> String {
 /// Brings the index up to date with the tree while the model loads, so an
 /// edit made since the last `ripsem index` is found where it is now. When
 /// nothing changed this only walks the tree and reads the files whose size or
-/// time moved. A failure, such as a read-only checkout, leaves the search to
-/// the index as it is. Returns the index it ended with, when it has one that
-/// matches the file. The files in `rehash` are read whatever their stat.
+/// time moved. An index that cannot be saved, as in a read-only checkout, still
+/// answers this search, and that is only worth a warning when files had to be
+/// embedded for it; any other failure leaves the search to the index as it is
+/// on disk. Returns the index it ended with, when it has one. The files in
+/// `rehash` are read whatever their stat.
 fn refresh(config: &Config, rehash: &[String]) -> (Option<Index>, Vec<Skipped>) {
-    match index_and_keep(config, false, rehash, Pace::default()) {
-        Ok((stats, index)) => {
-            if let Some(reason) = &stats.rebuilt {
+    match update_index(config, false, rehash, Pace::default()) {
+        Ok((stats, index, saved)) => {
+            if let Err(e) = saved
+                && (stats.embedded > 0 || stats.rebuilt.is_some())
+            {
+                eprintln!(
+                    "warning: could not save the updated index, so each search updates it again: {e:#}"
+                );
+            } else if let Some(reason) = &stats.rebuilt {
                 eprintln!("warning: {}", rebuilt_line(reason));
             } else if stats.embedded > 0 {
                 eprintln!(
