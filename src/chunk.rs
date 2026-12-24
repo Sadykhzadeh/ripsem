@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 157;
+const REVISION: u32 = 158;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (157, expected),
+            (158, expected),
             "{seen}"
         );
     }
@@ -1299,6 +1299,7 @@ mod cutting {
                 "fn Shop::Point::far",
                 "class Shop::NotFound",
                 "class Shop::Pair",
+                "const Shop::LIMIT",
             ]
         );
     }
@@ -2514,6 +2515,24 @@ mod cutting {
         let calls = crate::calls::call_sites(scala, &spec);
         let within = calls.iter().find(|c| c.callee == "read").unwrap();
         assert_eq!(within.enclosing.as_ref().unwrap().label(), "val Rows::all");
+    }
+
+    #[test]
+    fn a_ruby_constant_is_declared() {
+        let rb = "LIMIT = 5\nclass Queue\n  NAMES = %w[a b].freeze\n  CALL = ->(x) { x }\n  Row = Struct.new(:id)\n  @count = 1\n  VERSION ||= \"1\"\n  def run; size = 1; end\nend\nQueue::STEP = 2\n";
+        assert_eq!(
+            declared_labels("a.rb", rb),
+            [
+                "const LIMIT",
+                "class Queue",
+                "const Queue::NAMES",
+                "fn Queue::CALL",
+                "struct Queue::Row",
+                "const Queue::VERSION",
+                "fn Queue::run",
+                "const Queue::STEP",
+            ]
+        );
     }
 
     #[test]

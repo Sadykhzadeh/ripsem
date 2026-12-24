@@ -220,7 +220,9 @@ pub fn raw_declaration(
     }
     match is_binding(node_kind) {
         true => {
-            let name = bound_function_name(node, text)?;
+            let Some(name) = bound_function_name(node, text) else {
+                return bound_constant(node, node_kind);
+            };
             // `var Writer = class {}` declares a class, as a bundler writes one.
             let bound_class = node
                 .child_by_field_name("value")
@@ -1330,7 +1332,7 @@ fn is_use(node_kind: &str) -> bool {
 fn is_binding(node_kind: &str) -> bool {
     matches!(
         node_kind,
-        "variable_declarator" | "assignment_expression" | "assignment"
+        "variable_declarator" | "assignment_expression" | "assignment" | "operator_assignment"
     ) || node_kind.ends_with("field_definition")
 }
 
@@ -1407,6 +1409,23 @@ pub fn held_function<'t>(
     }
     (value.kind().contains("function") || matches!(value.kind(), "lambda" | "class"))
         .then_some(value)
+}
+
+/// The constant a binding that holds no function makes: Ruby's `MAX = 5` and `Queue::STEP ||= 2`.
+#[cfg(feature = "treesitter")]
+fn bound_constant(
+    node: &tree_sitter::Node,
+    node_kind: &str,
+) -> Option<(&'static str, (usize, usize))> {
+    if !matches!(node_kind, "assignment" | "operator_assignment") {
+        return None;
+    }
+    let left = node.child_by_field_name("left")?;
+    let name = match left.kind() {
+        "scope_resolution" => left.child_by_field_name("name")?,
+        _ => left,
+    };
+    (name.kind() == "constant").then(|| identifier_span(&left).map(|span| ("const", span)))?
 }
 
 /// The name has to be a plain identifier: a destructuring pattern, a string or

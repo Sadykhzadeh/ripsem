@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Ruby constant, `MAX_RETRIES = 5` in a file, a class or a module, is declared as `const Queue::MAX_RETRIES`, as a constant is in PHP, Java, Go and Rust, where `symbol MAX_RETRIES` found nothing. One that holds a lambda is still a function and one built by `Struct.new` a struct. The chunking revision moves from 157 to 158, so an index built before this change reads such files again.
 - A Scala `val`, `var` or `lazy val` of a file, an object, a class or a trait is declared as `val Config::limit`, as a Kotlin property is, so `symbol` finds it, a call in it names it, and a project of a `.sbt` build, `lazy val core = project`, is in its outline. One inside a function is local and is not. The chunking revision moves from 156 to 157, so an index built before this change reads such files again.
 - An element of a Java annotation, `String value() default "";` in `@interface Path`, is declared as `fn Path::value`, as a method of an interface is, where it was listed as `type Path::value`. The chunking revision moves from 155 to 156, so an index built before this change reads such files again.
 - A Rust `const _: () = assert!(..);` is no longer listed as `const _`, which names nothing, and an item inside one, `const _: () = { fn check() {} };`, is `fn check` and not `fn _::check`. The chunking revision moves from 154 to 155, so an index built before this change reads such files again.
