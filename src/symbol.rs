@@ -1329,8 +1329,9 @@ fn is_use(node_kind: &str) -> bool {
 /// JavaScript and TypeScript mostly declare a function by binding one to a
 /// name, `const load = async () => {}` or a class field `handle = () => {}`.
 /// Such a variable or field is named like the function it holds. One holding
-/// anything else is not a declaration, even where its node kind, such as
-/// TypeScript's `public_field_definition`, contains a needle like `def`.
+/// anything else is declared only where [`bound_constant`] says so, even where
+/// its node kind, such as TypeScript's `public_field_definition`, contains a
+/// needle like `def`.
 #[cfg(feature = "treesitter")]
 fn is_binding(node_kind: &str) -> bool {
     matches!(
@@ -1424,16 +1425,78 @@ fn is_constant_name(name: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// The variable that a JavaScript or TypeScript declarator binds, when the module exports it or it
+/// is a constant at the top of the file.
+#[cfg(feature = "treesitter")]
+fn module_variable(node: &tree_sitter::Node, text: &str) -> Option<(&'static str, (usize, usize))> {
+    let name = node
+        .child_by_field_name("name")
+        .filter(|name| name.kind() == "identifier")?;
+    let (start, end) = (name.start_byte(), name.end_byte());
+    let constant = is_constant_name(&text[start..end]);
+    // A file has many local variables, and finding a parent is a walk from the root, so only a name
+    // that can be listed asks for it: `export const a = 1, b = 2`.
+    let before = text[..start].trim_end();
+    let exported = ["const", "let", "var"]
+        .iter()
+        .find_map(|word| before.strip_suffix(word))
+        .map_or(before.ends_with(','), |rest| {
+            let rest = rest.trim_end();
+            rest.ends_with("export") || rest.ends_with("declare")
+        });
+    if !constant && !exported {
+        return None;
+    }
+    // A field of Java and C# holds such a declarator too, and has a type.
+    let declaration = node.parent().filter(|p| {
+        matches!(p.kind(), "lexical_declaration" | "variable_declaration")
+            && p.child_by_field_name("type").is_none()
+    })?;
+    let mut holder = declaration.parent()?;
+    if holder.kind() == "ambient_declaration" {
+        holder = holder.parent()?;
+    }
+    let listed = match holder.kind() {
+        "export_statement" => true,
+        "program" => constant,
+        _ => false,
+    };
+    let kind = match declaration.child(0)?.kind() {
+        "const" => "const",
+        _ => "var",
+    };
+    listed.then_some((kind, (start, end)))
+}
+
+/// A field of a JavaScript or TypeScript class that every object shares and none changes: `static
+/// readonly limit = 1`, and `static LIMIT = 1` by its name.
+#[cfg(feature = "treesitter")]
+fn class_constant(node: &tree_sitter::Node, text: &str) -> Option<(&'static str, (usize, usize))> {
+    let mut cursor = node.walk();
+    let words: Vec<&str> = node.children(&mut cursor).map(|c| c.kind()).collect();
+    let name = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("property"))
+        .filter(|name| name.kind() == "property_identifier")?;
+    let (start, end) = (name.start_byte(), name.end_byte());
+    let constant = words.contains(&"static")
+        && (words.contains(&"readonly") || is_constant_name(&text[start..end]));
+    constant.then_some(("const", (start, end)))
+}
+
 /// The constant a binding that holds no function makes: Ruby's `MAX = 5` and `Queue::STEP ||= 2`,
-/// and Python's `MAX = 5` outside a function.
+/// Python's `MAX = 5` outside a function, and what [`module_variable`] and [`class_constant`] name.
 #[cfg(feature = "treesitter")]
 fn bound_constant(
     node: &tree_sitter::Node,
     node_kind: &str,
     text: &str,
 ) -> Option<(&'static str, (usize, usize))> {
-    if !matches!(node_kind, "assignment" | "operator_assignment") {
-        return None;
+    match node_kind {
+        "assignment" | "operator_assignment" => {}
+        "variable_declarator" => return module_variable(node, text),
+        "assignment_expression" => return None,
+        _ => return class_constant(node, text),
     }
     let left = node.child_by_field_name("left")?;
     let (start, end) = (left.start_byte(), left.end_byte());

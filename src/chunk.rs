@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 159;
+const REVISION: u32 = 160;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (159, expected),
+            (160, expected),
             "{seen}"
         );
     }
@@ -2550,6 +2550,40 @@ mod cutting {
                 "const Color::RED",
                 "fn Color::f",
             ]
+        );
+    }
+
+    #[test]
+    fn what_a_javascript_module_exports_and_its_constants_are_declared() {
+        let ts = "import x from \"x\";\nconst MAX_SIZE = 5, other = 1;\nexport const useStore = create((set) => ({ a: 1 })), second = 2;\nexport let current: T | undefined;\nexport const { a, b } = pair();\nconst app = express();\nexport declare const VERSION: string;\nfunction f() {\n  const LOCAL_MAX = 1;\n}\nclass K {\n  static readonly limit = 1;\n  static MAX = 2;\n  static cache = new Map();\n  readonly SIZE = 3;\n}\nnamespace N {\n  export const inner = 1;\n}\n";
+        assert_eq!(
+            declared_labels("a.ts", ts),
+            [
+                "const MAX_SIZE",
+                "const useStore",
+                "const second",
+                "var current",
+                "const VERSION",
+                "fn f",
+                "class K",
+                "const K::limit",
+                "const K::MAX",
+                "mod N",
+                "const N::inner",
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.ts")).unwrap();
+        let calls = crate::calls::call_sites(ts, &spec);
+        let within = |name: &str| {
+            let call = calls.iter().find(|c| c.callee == name).unwrap();
+            call.enclosing.as_ref().map(Symbol::label)
+        };
+        assert_eq!(within("create").as_deref(), Some("const useStore"));
+        assert_eq!(within("express"), None);
+        let js = "const TABLE = {};\nclass K {\n  static LIMIT = 1;\n}\n";
+        assert_eq!(
+            declared_labels("a.js", js),
+            ["const TABLE", "class K", "const K::LIMIT"]
         );
     }
 
