@@ -406,6 +406,9 @@ fn several_names(
         "constant_declaration" => Some(("const", declarator_names(node))),
         "field_declaration" if is_java_constant(node) => Some(("const", declarator_names(node))),
         "field_declaration" => Some(("var", cpp_static_members(node, text))),
+        "val_definition" | "var_definition" | "val_declaration" | "var_declaration" => {
+            Some(("val", scala_values(node)))
+        }
         _ => None,
     }
 }
@@ -522,6 +525,35 @@ fn c_variable(declarator: tree_sitter::Node) -> Option<(usize, usize)> {
             _ => return None,
         }
     }
+}
+
+/// The names of a Scala `val` or `var` that belongs to a file, an object, a class or a trait: `a` and
+/// `b` in `val a, b = 1`. One in a block is local, and `val (x, y) = pair()` takes a value apart.
+#[cfg(feature = "treesitter")]
+fn scala_values(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
+    let member = node.parent().is_some_and(|p| {
+        matches!(
+            p.kind(),
+            "compilation_unit" | "template_body" | "with_template_body" | "enum_body"
+        )
+    });
+    if !member {
+        return Vec::new();
+    }
+    let mut cursor = node.walk();
+    let mut names: Vec<tree_sitter::Node> =
+        node.children_by_field_name("name", &mut cursor).collect();
+    if let Some(pattern) = node.child_by_field_name("pattern") {
+        match pattern.kind() {
+            "identifiers" => names.extend(pattern.named_children(&mut cursor)),
+            _ => names.push(pattern),
+        }
+    }
+    names
+        .iter()
+        .filter(|name| is_name_leaf(name.kind()))
+        .map(|name| (name.start_byte(), name.end_byte()))
+        .collect()
 }
 
 /// A Java field that is `static final` is a constant, as every field of an interface is.
@@ -1247,9 +1279,7 @@ fn kind_contains(node_kind: &str, needle: &str) -> bool {
 /// repeats the name of the function or the variable its declaration starts,
 /// and a C++ `static_cast<U>(x)` is a call, so both are left out as well. The
 /// body of a TypeScript enum holds its members under the field `name`, so it
-/// would be declared under the name of its first one. A Scala `val` or `var`
-/// holds a value, and its kind only carries the needle `def`; its `type` field
-/// is the annotation, so it would be declared under the name of its type. A C
+/// would be declared under the name of its first one. A C
 /// or C++ `type_descriptor`, the type in a cast or a `sizeof`, is a use of its
 /// type. A C or C++ `#ifdef` or `#ifndef` carries the needle `def` and the name
 /// of its macro, so an include guard would declare a function that holds the
@@ -1278,8 +1308,6 @@ fn is_use(node_kind: &str) -> bool {
         "template_function",
         "template_method",
         "enum_body",
-        "val_definition",
-        "var_definition",
         "type_descriptor",
         "preproc_ifdef",
         "preproc_elifdef",

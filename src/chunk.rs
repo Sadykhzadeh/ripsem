@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 156;
+const REVISION: u32 = 157;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (156, expected),
+            (157, expected),
             "{seen}"
         );
     }
@@ -1848,12 +1848,18 @@ mod cutting {
     }
 
     #[test]
-    fn a_scala_value_is_not_declared_under_the_name_of_its_type() {
+    fn a_scala_value_is_declared_under_its_name_and_not_that_of_its_type() {
         let scala = "object Config {\n  val limit: Int = 5\n  var name: String = \"x\"\n  \
                      lazy val cache: Map[String, Int] = Map()\n  def area(r: Double): Double = r\n}\n";
         assert_eq!(
             declared_labels("a.scala", scala),
-            ["object Config", "fn Config::area"]
+            [
+                "object Config",
+                "val Config::limit",
+                "val Config::name",
+                "val Config::cache",
+                "fn Config::area",
+            ]
         );
     }
 
@@ -2133,7 +2139,7 @@ mod cutting {
         let scala = "object Geometry {\n  def area(r: Double): Double = r\n  val Pi = 3.14\n}\n";
         assert_eq!(
             declared_labels("a.scala", scala),
-            ["object Geometry", "fn Geometry::area"]
+            ["object Geometry", "fn Geometry::area", "val Geometry::Pi"]
         );
     }
 
@@ -2482,6 +2488,32 @@ mod cutting {
             declared_labels("Path.java", java),
             ["type Path", "fn Path::value", "fn Path::codes"]
         );
+    }
+
+    #[test]
+    fn a_scala_value_of_a_file_or_an_object_is_declared_and_a_local_one_is_not() {
+        let sbt = "lazy val core = project.settings(shared)\nval a, b = 1\nval (x, y) = pair()\n";
+        assert_eq!(
+            declared_labels("build.sbt", sbt),
+            ["val core", "val a", "val b"]
+        );
+        let scala = "trait Store {\n  val size: Int\n  def load() = {\n    val local = 1\n    local\n  }\n  private var hits = count { val inner = 2; inner }\n}\nobject Rows:\n  val all = read()\n  def one =\n    val local = 1\n    local\n";
+        assert_eq!(
+            declared_labels("a.scala", scala),
+            [
+                "trait Store",
+                "val Store::size",
+                "fn Store::load",
+                "val Store::hits",
+                "object Rows",
+                "val Rows::all",
+                "fn Rows::one",
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.scala")).unwrap();
+        let calls = crate::calls::call_sites(scala, &spec);
+        let within = calls.iter().find(|c| c.callee == "read").unwrap();
+        assert_eq!(within.enclosing.as_ref().unwrap().label(), "val Rows::all");
     }
 
     #[test]
