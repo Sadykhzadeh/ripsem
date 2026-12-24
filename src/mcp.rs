@@ -1602,7 +1602,9 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         filters.since.as_deref(),
     )?;
     let place = match lines {
-        None if crate::cli::is_symbol_name(file, root) => Place::Name(file.trim().to_string()),
+        None if crate::cli::is_symbol_name(file, root) => {
+            Place::Name(crate::cli::declared_name(file)?.to_string())
+        }
         _ => {
             let path =
                 scope_prefix(file, root)?.ok_or_else(|| anyhow!("'{file}' names no file"))?;
@@ -1819,7 +1821,7 @@ fn parse_symbol(args: &Value, root: &Path) -> Result<SymbolCall> {
         Some(Value::String(name)) if name.trim().is_empty() => {
             bail!("'name' is empty; say which declaration to find")
         }
-        Some(Value::String(name)) => name.trim().to_string(),
+        Some(Value::String(name)) => crate::cli::declared_name(name)?.to_string(),
         Some(other) => bail!("'name' must be a string, not {other}"),
     };
     let prefixes = scope_prefixes(&strings("path", given("path"))?, root)?;

@@ -2099,6 +2099,65 @@ fn symbol_names_the_declarations_that_differ_only_in_case() {
     );
 }
 
+/// `refresh()`, as prose names a function, is `refresh`, and a name with an
+/// empty part is refused with the reason, as `callers` refuses it, on the command
+/// line and over MCP.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_and_similar_take_empty_parentheses_and_refuse_a_name_with_an_empty_part() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&self) {}\n}\n",
+    );
+    dir.write(
+        "src/call.cpp",
+        "struct Call {\n  int operator()(int x) const { return x; }\n};\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for name in ["refresh()", "Session::refresh()", " Session.refresh() "] {
+        let out = ripsem(&dir.path, &["symbol", name]);
+        assert_eq!(
+            stdout(&out),
+            "src/auth.rs:4-4  fn Session::refresh\n",
+            "{name}: {}",
+            stderr(&out)
+        );
+        let similar = ripsem(&dir.path, &["similar", name]);
+        assert!(similar.status.success(), "{name}: {}", stderr(&similar));
+    }
+    let operator = stdout(&ripsem(&dir.path, &["symbol", "Call::operator()"]));
+    assert!(operator.contains("operator()"), "{operator}");
+
+    let call = |tool: &str, key: &str, name: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{{"{key}":"{name}"}}}}}}"#
+        )
+    };
+    for name in ["::refresh", "Session::", "Session::::refresh", "()"] {
+        let refused = format!("'{name}' is not a declaration's name; give a name such as");
+        for command in ["symbol", "similar"] {
+            let out = ripsem(&dir.path, &[command, name]);
+            assert_eq!(out.status.code(), Some(1), "{command} {name}");
+            assert!(stderr(&out).contains(&refused), "{}", stderr(&out));
+        }
+        let messages = [
+            call("symbol", "name", name),
+            call("find_similar", "path", name),
+        ];
+        let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+        for response in mcp_once_indexed(&dir.path, &messages) {
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            assert!(tool_text(&response).contains(&refused), "{response}");
+        }
+    }
+    let found = mcp_once_indexed(&dir.path, &[&call("symbol", "name", "refresh()")]);
+    assert_eq!(tool_text(&found[0]), "src/auth.rs:4-4  fn Session::refresh");
+}
+
 /// `r#type` is how Rust writes the name `type`, so either finds it, alone or
 /// as a part of a qualified name.
 #[cfg(feature = "treesitter")]

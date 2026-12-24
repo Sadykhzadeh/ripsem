@@ -1589,6 +1589,23 @@ pub(crate) fn is_symbol_name(raw: &str, root: &Path) -> bool {
     !raw.is_empty() && !raw.contains(['/', '\\']) && !root.join(from_here(raw, root)).exists()
 }
 
+/// The name `symbol` and `similar` look up for `raw`: `refresh` for the
+/// `refresh()` prose writes, and an error for one with an empty part, as
+/// `Session::`, which no declaration can have. The parentheses of a C++
+/// `operator()` are its name.
+pub(crate) fn declared_name(raw: &str) -> Result<&str> {
+    let raw = raw.trim();
+    let name = match raw.strip_suffix("()").map(str::trim_end) {
+        Some(rest) if rest.rsplit([':', '.']).next() != Some("operator") => rest,
+        _ => raw,
+    };
+    anyhow::ensure!(
+        name.split("::").all(|part| !part.trim().is_empty()),
+        "'{raw}' is not a declaration's name; give a name such as refresh or Session::refresh"
+    );
+    Ok(name)
+}
+
 fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     anyhow::ensure!(
         !target.trim().is_empty(),
@@ -1606,8 +1623,9 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     pipeline::build_first_index(&config)?;
     let named = match lines {
         None if is_symbol_name(raw, &config.root) => {
-            let found = pipeline::definitions_once(&config, raw.trim(), None)?;
-            pipeline::symbol_target(raw.trim(), &found)?
+            let name = declared_name(raw)?;
+            let found = pipeline::definitions_once(&config, name, None)?;
+            pipeline::symbol_target(name, &found)?
         }
         _ => None,
     };
@@ -1687,6 +1705,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         !name.trim().is_empty(),
         "the name is empty; say which declaration to find"
     );
+    let name = declared_name(name)?;
     let config = load_config(root)?;
     let scope = scope_from(
         &config,
@@ -1697,7 +1716,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
     )?;
     pipeline::build_first_index(&config)?;
     let pipeline::Definitions { found, other_case } =
-        pipeline::definitions_once(&config, name.trim(), scope.as_ref())?;
+        pipeline::definitions_once(&config, name, scope.as_ref())?;
     if opts.quiet {
         std::process::exit(i32::from(found.is_empty()));
     }
@@ -1716,7 +1735,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         };
         eprintln!(
             "no declaration named {} {kept}{}",
-            printable(name.trim()),
+            printable(name),
             other_case_note(&other_case)
         );
     }
