@@ -723,6 +723,11 @@ fn csharp_property(
             let this = parameters.prev_sibling()?;
             Some(("property", (this.start_byte(), parameters.end_byte())))
         }
+        // `record Point(int X)` makes a property of each parameter.
+        "parameter" if node.child_by_field_name("name").is_some() => {
+            let record = node.parent()?.parent()?.kind() == "record_declaration";
+            record.then(|| named("property"))?
+        }
         _ => None,
     }
 }

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A positional C# record, `record Point(int X, int Y);`, has the properties `property Point::X` and `property Point::Y` in `outline` and `symbol`, as it does in the language. The parameters of the constructor of a class are not properties and are not listed. The chunking revision moves from 163 to 164, so an index built before this change reads such files again.
 - A property that a PHP constructor promotes, `public function __construct(private Mailer $mailer)`, is declared as `property Sender::mailer`, as one written in the class body is. The chunking revision moves from 162 to 163, so an index built before this change reads such files again.
 - The fields of a Scala case class, `case class Point(x: Int, y: Int)`, are declared as `val Point::x` and `val Point::y`; a parameter of its second list, or of a class that is no case class and writes no `val`, is none. The chunking revision moves from 161 to 162, so an index built before this change reads such files again.
 - A property that a Kotlin or Scala class declares in its constructor, `data class User(val name: String, var age: Int)`, is declared as `val User::name`, as one in the class body is, where a data class had none. A parameter with no `val` or `var` is not. The chunking revision moves from 160 to 161, so an index built before this change reads such files again.

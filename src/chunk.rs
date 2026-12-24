@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 163;
+const REVISION: u32 = 164;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (163, expected),
+            (164, expected),
             "{seen}"
         );
     }
@@ -1790,7 +1790,12 @@ mod cutting {
             "public record Item(string Name, int Qty)\n{\n    public int Total() => Qty * 2;\n}\n";
         assert_eq!(
             declared_labels("a.cs", cs),
-            ["record Item", "fn Item::Total"]
+            [
+                "record Item",
+                "property Item::Name",
+                "property Item::Qty",
+                "fn Item::Total"
+            ]
         );
     }
 
@@ -2642,6 +2647,21 @@ mod cutting {
                 "property Sender::mailer",
                 "property Sender::tries",
                 "fn Sender::send",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_property_of_a_positional_csharp_record_is_declared() {
+        let cs = "public record Point(int X, int Y = 1) {\n    public int Sum(int z) => X;\n}\nclass Box(int size) { }\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            [
+                "record Point",
+                "property Point::X",
+                "property Point::Y",
+                "fn Point::Sum",
+                "class Box",
             ]
         );
     }
