@@ -1200,6 +1200,7 @@ thread_local! {
 #[cfg(feature = "treesitter")]
 const KINDS: &[(&str, &str)] = &[
     ("concept_definition", "concept"),
+    ("annotation_type_element", "fn"),
     ("preproc_function_def", "macro"),
     ("preproc_def", "macro"),
     ("object_definition", "object"),

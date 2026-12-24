@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 155;
+const REVISION: u32 = 156;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (155, expected),
+            (156, expected),
             "{seen}"
         );
     }
@@ -2472,6 +2472,15 @@ mod cutting {
         assert_eq!(
             declared_labels("a.rs", rs),
             ["impl S", "fn S::show", "fn check", "const N"]
+        );
+    }
+
+    #[test]
+    fn an_element_of_a_java_annotation_is_a_function() {
+        let java = "@interface Path {\n    String value() default \"\";\n    int[] codes();\n}\n";
+        assert_eq!(
+            declared_labels("Path.java", java),
+            ["type Path", "fn Path::value", "fn Path::codes"]
         );
     }
 

@@ -2502,8 +2502,8 @@ mod tests {
         assert_eq!(
             declared_lines("Ann.java", java),
             [
+                ("fn Marker::value".to_string(), 3, 3),
                 ("type Marker".to_string(), 2, 4),
-                ("type Marker::value".to_string(), 3, 3),
                 ("type Other".to_string(), 7, 7),
             ]
         );

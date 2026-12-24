@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- An element of a Java annotation, `String value() default "";` in `@interface Path`, is declared as `fn Path::value`, as a method of an interface is, where it was listed as `type Path::value`. The chunking revision moves from 155 to 156, so an index built before this change reads such files again.
 - A Rust `const _: () = assert!(..);` is no longer listed as `const _`, which names nothing, and an item inside one, `const _: () = { fn check() {} };`, is `fn check` and not `fn _::check`. The chunking revision moves from 154 to 155, so an index built before this change reads such files again.
 - A static data member of a C++ class, `static constexpr int kMax = 8;` or `static Pool pool;`, is declared as `var Buf::kMax`, as a variable of a namespace is, where only its definition outside the class was. Other fields are still not listed. The chunking revision moves from 153 to 154, so an index built before this change reads such files again.
 - A C typedef whose name the grammar takes for a primitive type, `typedef unsigned long size_t;`, `typedef unsigned int uint32_t;` or `typedef int bool;`, is declared as any other typedef is, where a header that defines the fixed-width types listed none of them. The chunking revision moves from 152 to 153, so an index built before this change reads such files again.
