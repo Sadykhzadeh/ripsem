@@ -592,11 +592,12 @@ fn symbol_schema() -> Value {
         "outputSchema": {
             "type": "object",
             "properties": {
-                "declarations": { "type": "array", "items": definition }
+                "declarations": { "type": "array", "items": definition },
+                "left_out": { "type": "integer", "minimum": 0, "description": "How many more declarations of the name there are than the ones listed." }
             },
             "required": ["declarations"]
         },
-        "description": "Find where a function, type or other declaration with this name is defined in this repository, with the file and line range of each one. Use it when you know a name and want its definition rather than the places that use it: `refresh` finds `fn Session::refresh`, and `Session::refresh` finds only that one. `path`, `lang`, `glob` and `since` narrow the answer as they do for `search`. For a question with no name in hand, use `search`.",
+        "description": format!("Find where a function, type or other declaration with this name is defined in this repository, with the file and line range of each one. Use it when you know a name and want its definition rather than the places that use it: `refresh` finds `fn Session::refresh`, and `Session::refresh` finds only that one. `path`, `lang`, `glob` and `since` narrow the answer as they do for `search`; of a name with more than {MAX_LIMIT} declarations, the first {MAX_LIMIT} are listed with how many are left out. For a question with no name in hand, use `search`."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1718,8 +1719,12 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         None => pipeline::definitions(config, &name, call.scope.as_ref()),
     };
     match found {
-        Ok(found) => {
-            let text = if found.is_empty() {
+        Ok(mut found) => {
+            // A name such as `new` can have thousands of declarations, which
+            // would fill the context of the agent that asked.
+            let left_out = found.len().saturating_sub(MAX_LIMIT);
+            found.truncate(MAX_LIMIT);
+            let mut text = if found.is_empty() {
                 format!(
                     "no declaration named {} {}",
                     crate::cli::printable(&name),
@@ -1740,11 +1745,19 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
                     .collect::<Vec<_>>()
                     .join("\n")
             };
+            if left_out > 0 {
+                text.push_str(&format!(
+                    "\n\n{} not shown; qualify the name, or narrow it with path, lang or glob.",
+                    crate::cli::plural(left_out, "more declaration")
+                ));
+            }
             let rows: Vec<Value> = found
                 .iter()
                 .map(|(path, d)| crate::cli::definition_row(path, d))
                 .collect();
-            declarations_result(id, text, rows)
+            let mut result = declarations_result(id, text, rows);
+            result["result"]["structuredContent"]["left_out"] = json!(left_out);
+            result
         }
         Err(e) => tool_error(id, &e),
     }
@@ -4989,6 +5002,40 @@ mod tests {
             rows["declarations"].as_array().unwrap().is_empty(),
             "{rows}"
         );
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn symbol_lists_the_first_declarations_of_a_common_name_and_counts_the_rest() {
+        let dir = crate::testutil::TempDir::new();
+        for i in 0..MAX_LIMIT + 7 {
+            dir.write(&format!("src/m{i:02}.rs"), "pub fn new() {}\n");
+        }
+        dir.write("lib/one.rs", "pub fn new() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+        let schema = symbol_schema()["outputSchema"].clone();
+
+        let all = call_tool(&config, "symbol", json!({ "name": "new", "path": "src" }));
+        let text = all["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("fn new").count(), MAX_LIMIT, "{text}");
+        assert!(text.contains("7 more declarations not shown"), "{text}");
+        let data = &all["result"]["structuredContent"];
+        conforms(data, &schema, "symbol").unwrap();
+        assert_eq!(data["declarations"].as_array().unwrap().len(), MAX_LIMIT);
+        assert_eq!(data["left_out"], 7);
+
+        let one = call_tool(&config, "symbol", json!({ "name": "new", "path": "lib" }));
+        assert_eq!(
+            one["result"]["content"][0]["text"],
+            "lib/one.rs:1-1  fn new"
+        );
+        assert_eq!(one["result"]["structuredContent"]["left_out"], 0);
     }
 
     /// A pattern is tried only on the best-ranked places, so an empty answer
