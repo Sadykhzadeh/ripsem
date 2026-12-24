@@ -4707,6 +4707,38 @@ fn callers_narrows_to_the_qualifier_a_call_was_written_with() {
     assert_eq!(other.status.code(), Some(1));
 }
 
+/// Calls of a name that are not written with the qualifier asked for are
+/// counted, so the answer does not read as if nothing called it.
+#[test]
+#[cfg(feature = "treesitter")]
+fn callers_of_a_qualifier_no_call_has_say_how_often_the_name_is_called() {
+    let dir = repository_with_calls();
+    let note = |args: &[&str]| stdout(&ripsem(&dir.path, args)).trim().to_string();
+    assert_eq!(
+        note(&["callers", "Index::load"]),
+        "no calls of Index::load found, but load is called 4 times with another qualifier or none; `ripsem callers load` lists them"
+    );
+    assert_eq!(
+        note(&["callers", "Index::load", "web", "--depth", "2"]),
+        "no calls of Index::load found, but load is called 1 time with another qualifier or none; `ripsem callers load` lists them"
+    );
+    assert_eq!(note(&["callers", "Index::load", "--json"]), "[]");
+
+    let asked = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"Index::load"}}}"#;
+    let responses = mcp_once_indexed(&dir.path, &[asked]);
+    assert_eq!(
+        tool_text(&responses[0]),
+        "No calls of Index::load found, but load is called 4 times with another qualifier or none; ask for load to list them."
+    );
+
+    // A script is asked for by its file name; `sh` alone is another command.
+    dir.write("bin/all.sh", "sh other.sh\n");
+    assert_eq!(
+        note(&["callers", "gone.sh"]),
+        "no calls of gone.sh found, and no declaration named sh in the index; check the spelling"
+    );
+}
+
 /// A repository where `Store::load` calls a method of its own type, a function
 /// declared twice in two files, one declared once and a library function.
 #[cfg(feature = "treesitter")]

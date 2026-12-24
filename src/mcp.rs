@@ -995,14 +995,21 @@ fn parse_callers(
 }
 
 /// The text of a `find_callers` answer with no call: a name that is declared
-/// but never called is told from one the index does not hold.
+/// but never called is told from one the index does not hold, and both from one
+/// that is called, but not with the qualifier asked for.
 #[cfg(feature = "treesitter")]
-fn no_calls_text(query: &crate::callers::Query, declared: usize) -> String {
+fn no_calls_text(query: &crate::callers::Query, page: &pipeline::CallPage) -> String {
     let (name, callee) = (
         crate::cli::printable(&query.raw),
         crate::cli::printable(&query.callee),
     );
-    match declared {
+    if page.otherwise_qualified > 0 {
+        return format!(
+            "No calls of {name} found, but {callee} is called {} with another qualifier or none; ask for {callee} to list them.",
+            crate::cli::plural(page.otherwise_qualified, "time")
+        );
+    }
+    match page.declared {
         0 => format!("No calls of {name} found, and no declaration named {callee} in the index."),
         n => format!(
             "No calls of {name} found, but {callee} is declared {} in the index; the symbol tool shows where.",
@@ -1028,7 +1035,7 @@ fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::caller
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_calls_text(query, page.declared) }],
+            "content": [{ "type": "text", "text": no_calls_text(query, &page) }],
             "isError": false
         }),
         false => {

@@ -1914,18 +1914,25 @@ fn cmd_callers(
         || opts.files_with_matches
         || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!("{}", no_calls_message(&query, page.declared));
+        out!("{}", no_calls_message(&query, &page));
         return Ok(());
     }
     show_places(page.hits, page.more, opts, shown(opts), &[])
 }
 
-/// What a `callers` lookup with no call says. A name the index declares but
-/// nothing calls is told from one it has never seen.
+/// What a `callers` lookup with no call says. A name that is called, but not
+/// with the qualifier asked for, is told from one the index declares but nothing
+/// calls, and that from one it has never seen.
 #[cfg(feature = "treesitter")]
-pub(crate) fn no_calls_message(query: &crate::callers::Query, declared: usize) -> String {
+pub(crate) fn no_calls_message(query: &crate::callers::Query, page: &pipeline::CallPage) -> String {
     let (name, callee) = (printable(&query.raw), printable(&query.callee));
-    match declared {
+    if page.otherwise_qualified > 0 {
+        return format!(
+            "no calls of {name} found, but {callee} is called {} with another qualifier or none; `ripsem callers {callee}` lists them",
+            plural(page.otherwise_qualified, "time")
+        );
+    }
+    match page.declared {
         0 => format!(
             "no calls of {name} found, and no declaration named {callee} in the index; check the spelling"
         ),

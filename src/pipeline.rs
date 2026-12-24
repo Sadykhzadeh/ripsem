@@ -1578,10 +1578,23 @@ impl Searcher {
             },
             false => (0, Vec::new()),
         };
+        // `callers run.sh` asks for a script, of which a command `sh` is no call.
+        let bare = match found.is_empty()
+            && offset == 0
+            && !query.qualifier.is_empty()
+            && crate::lang::detect(Path::new(&query.raw)).is_none()
+        {
+            true => crate::callers::Query::parse(&query.callee).ok(),
+            false => None,
+        };
+        let otherwise_qualified = bare.map_or(0, |bare| {
+            crate::callers::find(&self.root, &names, &bare).len()
+        });
         Ok(CallPage {
             more: found.len() > end,
             hits: found.into_iter().skip(offset).take(limit).collect(),
             declared,
+            otherwise_qualified,
             stale,
         })
     }
@@ -2093,6 +2106,10 @@ pub struct CallPage {
     /// index holds under the scope, wherever the paths asked about are, so a name that is never called can be told from one
     /// that does not exist. Zero otherwise.
     pub declared: usize,
+    /// When the first page has no call of a qualified name: how many calls of
+    /// its last part there are in the same files, qualified otherwise or not at
+    /// all. Zero otherwise.
+    pub otherwise_qualified: usize,
     /// Files that declare the name but changed since they were indexed, so
     /// `declared` was counted from text the files no longer hold.
     pub stale: Vec<String>,
