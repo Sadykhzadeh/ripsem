@@ -1237,6 +1237,23 @@ fn kotlin_extended_type(node: &Node, text: &str) -> Option<String> {
     Some(path.join("::"))
 }
 
+/// The base type a call on `super` names, `Base` in Kotlin's `super<Base>.go()` and Scala's
+/// `super[Base].go()`.
+fn named_base<'t>(node: &Node<'t>, text: &str) -> Option<Node<'t>> {
+    match node.kind() {
+        "super_expression" => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .find(|c| c.kind() == "user_type")
+        }
+        "generic_function" => node
+            .child_by_field_name("function")
+            .filter(|f| &text[f.byte_range()] == "super")
+            .and(node.child_by_field_name("type_arguments")?.named_child(0)),
+        _ => None,
+    }
+}
+
 /// The type a cast reads its value as, `Store` in Java's `(Store) o`, `o as Store`, Go's
 /// `o.(*Store)` and C++'s `static_cast<Store *>(o)`, without the pointer to it.
 fn cast_type<'t>(node: &Node<'t>, text: &str) -> Option<Node<'t>> {
@@ -1705,11 +1722,18 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     if depth > MAX_CHAIN {
         return None;
     }
+    if let Some(base) = named_base(node, text) {
+        return chain_within(&base, text, depth + 1);
+    }
     let mut node = unwrap(*node);
     // Parentheses do not change the receiver: `(new Store)` is a `Store`.
     while node.kind() == "parenthesized_expression" {
         let mut cursor = node.walk();
         node = unwrap(node.named_children(&mut cursor).next()?);
+    }
+    // Kotlin's `super@Outer` is the base of an outer class: no name, as `super` is none.
+    if node.kind() == "super_expression" {
+        return Some(vec!["super".to_string()]);
     }
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
@@ -4523,6 +4547,26 @@ mod tests {
                 "Shop::make",
                 "Shop::make",
             ]
+        );
+    }
+
+    #[test]
+    fn a_call_on_the_super_of_a_named_base_is_a_call_of_that_base() {
+        let kotlin = "class A : B, C {\n  fun f() {\n    super<B>.go(1)\n    super<db.C>.go(2)\n    super@A.go(3)\n    super.go(4)\n  }\n}\n";
+        assert_eq!(
+            sites("a.kt", kotlin),
+            [
+                "B::go 3:14 in fn A::f",
+                "db::C::go 4:17 in fn A::f",
+                "super::go 5:13 in fn A::f",
+                "super::go 6:11 in fn A::f",
+            ]
+        );
+        let scala =
+            "class A extends B with C {\n  def f() = { super[C].go(1); super.go(2) }\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            ["C::go 2:24 in fn A::f", "super::go 2:37 in fn A::f"]
         );
     }
 }

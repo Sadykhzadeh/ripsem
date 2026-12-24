@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A call on the `super` of a named base, `super<Base>.go()` in Kotlin and `super[Base].go()` in Scala, is a call of `Base`, so `callers Base::go` finds it; the qualifier was `super<Base>` in Kotlin and `super` in Scala.
 - `this.load()` in a Kotlin extension, `fun Store.reload() { this.load() }`, is a call of the type extended, `Store`; in an extension written inside a class it was taken for a call of that class.
 - A C# call after a null-forgiving mark, `store!.Load()`, keeps its receiver `store`, as the same call in TypeScript does.
 - A JavaScript call through a comma, `(0, util.load)(1)`, as a bundler and a transpiler write a call of an import, and a TypeScript one through a cast, `(load as any)(1)`, are calls of `load`; both were left out.
