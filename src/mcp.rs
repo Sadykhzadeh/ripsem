@@ -601,7 +601,7 @@ fn symbol_schema() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "The declaration's name, whole (`Session::refresh`) or its last part (`refresh`)." },
+                "name": { "type": "string", "description": "The declaration's name, whole (`Session::refresh`) or its last part (`refresh`), with or without the kind other results print before it (`fn Session::refresh`)." },
                 "path": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Optional subdirectory (relative to the repo) to limit the declarations to, e.g. 'src/embed'; a list keeps those under any of them." },
                 "lang": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only files of these languages or extensions, e.g. 'rust' or ['py', 'ts']; a '!' before a name leaves it out, e.g. '!json'. A file is matched by its name, so a script with no extension is not taken by 'bash'." },
                 "glob": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only paths matching these globs; a leading ! excludes, e.g. ['*.rs', '!*_test.rs']." },

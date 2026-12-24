@@ -2516,6 +2516,10 @@ fn definitions_of(
     check_scope(root, index, scope, prefixes)?;
     let dotted = (!name.contains("::") && name.contains('.')).then(|| name.replace('.', "::"));
     let dotted = dotted.as_deref().map(without_raw_prefixes);
+    // `fn Session::refresh`, as the answers of every command print it.
+    let label = name
+        .split_once(' ')
+        .map(|(kind, name)| (kind, without_raw_prefixes(name.trim_start())));
     let name = &*without_raw_prefixes(name);
     let is_named = |symbol: &Symbol| {
         let named = |symbol: &Symbol| {
@@ -2523,6 +2527,9 @@ fn definitions_of(
                 || dotted
                     .as_deref()
                     .is_some_and(|dotted| symbol.is_named(dotted))
+                || label
+                    .as_ref()
+                    .is_some_and(|(kind, name)| symbol.kind == *kind && symbol.is_named(name))
         };
         match without_raw_prefixes(&symbol.name) {
             Cow::Borrowed(_) => named(symbol),

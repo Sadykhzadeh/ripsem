@@ -2158,6 +2158,44 @@ fn symbol_and_similar_take_empty_parentheses_and_refuse_a_name_with_an_empty_par
     assert_eq!(tool_text(&found[0]), "src/auth.rs:4-4  fn Session::refresh");
 }
 
+/// A search hit and an outline print a declaration as `fn Session::refresh`,
+/// so that, pasted whole, finds it too, and only what is of that kind.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_and_similar_take_a_declaration_as_the_answers_print_it() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&self) {}\n}\n\nfn r#type() {}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for (name, line) in [
+        (
+            "fn Session::refresh",
+            "src/auth.rs:4-4  fn Session::refresh\n",
+        ),
+        ("fn refresh", "src/auth.rs:4-4  fn Session::refresh\n"),
+        ("struct Session", "src/auth.rs:1-1  struct Session\n"),
+        ("fn r#type", "src/auth.rs:7-7  fn r#type\n"),
+        ("struct refresh", ""),
+    ] {
+        let out = ripsem(&dir.path, &["symbol", name]);
+        assert_eq!(stdout(&out), line, "{name}: {}", stderr(&out));
+    }
+    let similar = ripsem(&dir.path, &["similar", "fn Session::refresh"]);
+    assert!(similar.status.success(), "{}", stderr(&similar));
+
+    let search = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"symbol","arguments":{"name":"fn Session::refresh"}}}"#;
+    let responses = mcp_once_indexed(&dir.path, &[search]);
+    assert_eq!(
+        tool_text(&responses[0]),
+        "src/auth.rs:4-4  fn Session::refresh"
+    );
+}
+
 /// `r#type` is how Rust writes the name `type`, so either finds it, alone or
 /// as a part of a qualified name.
 #[cfg(feature = "treesitter")]
