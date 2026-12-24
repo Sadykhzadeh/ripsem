@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `symbol session` and the MCP `symbol` tool name a declaration that differs only in case, `no declaration named session in the index, but Session is declared`, where the note did not mention it.
 - `similar NAME` and `find_similar` list the first 20 places of a name that is declared more than once and count the rest, where a common name such as `new` printed every one of them.
 - The MCP `symbol` tool lists the first 50 declarations of a name and says how many are left out, in its text and as `left_out` in the structured content, where a name with thousands of them was answered with every one, tens of kilobytes on one line.
 - A mistyped directory beside a right one, `search --in src --in nope`, `callers load src nope` or an MCP `path` of `["src", "nope"]`, is an error that names it, `nothing is indexed under 'nope'`, where the answer came from the other directory alone and did not say so. A path that exists but holds nothing indexed, such as the empty `__init__.py` a shell glob lists, is still let through beside others.

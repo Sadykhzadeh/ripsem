@@ -2048,6 +2048,57 @@ fn symbol_no_declaration_note_names_the_filters_when_they_leave_it_out() {
     );
 }
 
+/// A name that is declared, but in another case, is named in the note, with as
+/// many parts as were asked for, among the files the filters keep.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_names_the_declarations_that_differ_only_in_case() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&self) {}\n}\n\nconst SESSION: u8 = 1;\n",
+    );
+    dir.write("lib/job.py", "def run_job():\n    pass\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for (args, note) in [
+        (
+            &["symbol", "session"][..],
+            "no declaration named session in the index, but SESSION and Session are declared\n",
+        ),
+        (
+            &["symbol", "session.Refresh"],
+            "no declaration named session.Refresh in the index, but Session::refresh is declared\n",
+        ),
+        (
+            &["symbol", "RUN_JOB", "--in", "lib"],
+            "no declaration named RUN_JOB in the files the filters keep, but run_job is declared\n",
+        ),
+        (
+            &["symbol", "RUN_JOB", "--in", "src"],
+            "no declaration named RUN_JOB in the files the filters keep\n",
+        ),
+        (
+            &["symbol", "sessions"],
+            "no declaration named sessions in the index\n",
+        ),
+    ] {
+        let out = ripsem(&dir.path, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        assert_eq!(stdout(&out), "", "{args:?}");
+        assert!(stderr(&out).contains(note), "{args:?}: {}", stderr(&out));
+    }
+
+    let asked = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"symbol","arguments":{"name":"session"}}}"#;
+    let responses = mcp_once_indexed(&dir.path, &[asked]);
+    assert_eq!(
+        tool_text(&responses[0]),
+        "no declaration named session in the index, but SESSION and Session are declared"
+    );
+}
+
 /// `symbol -q` prints nothing and says by its exit status whether a declaration
 /// was found, as `search -q` does for a hit, so a script can branch on it.
 #[cfg(feature = "treesitter")]

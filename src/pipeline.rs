@@ -1570,7 +1570,7 @@ impl Searcher {
         let end = offset.saturating_add(limit);
         let (declared, stale) = match found.is_empty() && offset == 0 {
             true => match definitions_of(&self.root, &self.index, &query.callee, None) {
-                Ok(all) => (
+                Ok(Definitions { found: all, .. }) => (
                     all.len(),
                     stale_files(&self.root, &self.index, all.iter().map(|(p, _)| p.as_str())),
                 ),
@@ -1603,7 +1603,7 @@ impl Searcher {
         prefixes: &[String],
     ) -> Result<CalleePage> {
         check_scope(&self.root, &self.index, scope, prefixes)?;
-        let mut found = definitions_of(&self.root, &self.index, name, scope)?;
+        let mut found = definitions_of(&self.root, &self.index, name, scope)?.found;
         found.retain(|(path, _)| in_scope(path, None, prefixes));
         let Some(declaration) = crate::callees::choose(name, found)? else {
             return Ok(CalleePage::default());
@@ -2378,15 +2378,20 @@ fn declarations_of(index: &Index, path: &str) -> Result<Vec<Declaration>> {
     Ok(found)
 }
 
+/// What a lookup of a declaration's name finds.
+pub struct Definitions {
+    /// Each declaration of the name with the file it is in.
+    pub found: Vec<(String, Declaration)>,
+    /// When there is none, the first declared names that differ from the one
+    /// asked for in the case of their letters alone: `Session` for `session`.
+    pub other_case: Vec<String>,
+}
+
 /// The declarations the index holds under the name `name`, which is either
 /// the whole qualified name (`Session::refresh`) or its last part (`refresh`),
 /// each with the file it is in. The tree is read again first, as a search
 /// does, so the line ranges are the ones on disk.
-pub fn definitions(
-    config: &Config,
-    name: &str,
-    scope: Option<&Scope>,
-) -> Result<Vec<(String, Declaration)>> {
+pub fn definitions(config: &Config, name: &str, scope: Option<&Scope>) -> Result<Definitions> {
     definitions_in(config, name, scope, false)
 }
 
@@ -2425,11 +2430,7 @@ pub fn symbol_target(name: &str, found: &[(String, Declaration)]) -> Result<Opti
 }
 
 /// [`definitions`] for a process that exits soon after, such as `ripsem symbol`.
-pub fn definitions_once(
-    config: &Config,
-    name: &str,
-    scope: Option<&Scope>,
-) -> Result<Vec<(String, Declaration)>> {
+pub fn definitions_once(config: &Config, name: &str, scope: Option<&Scope>) -> Result<Definitions> {
     definitions_in(config, name, scope, true)
 }
 
@@ -2438,7 +2439,7 @@ fn definitions_in(
     name: &str,
     scope: Option<&Scope>,
     exiting: bool,
-) -> Result<Vec<(String, Declaration)>> {
+) -> Result<Definitions> {
     if !config.index_path().exists() {
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
@@ -2449,7 +2450,10 @@ fn definitions_in(
     };
     let mut found = definitions_of(&config.root, &index, name, scope);
     let stale = match &found {
-        Ok(all) => stale_files(&config.root, &index, all.iter().map(|(p, _)| p.as_str())),
+        Ok(all) => {
+            let paths = all.found.iter().map(|(path, _)| path.as_str());
+            stale_files(&config.root, &index, paths)
+        }
         Err(_) => Vec::new(),
     };
     if !stale.is_empty()
@@ -2471,7 +2475,7 @@ fn definitions_of(
     index: &Index,
     name: &str,
     scope: Option<&Scope>,
-) -> Result<Vec<(String, Declaration)>> {
+) -> Result<Definitions> {
     check_scope(root, index, scope, &[])?;
     let dotted = (!name.contains("::") && name.contains('.')).then(|| name.replace('.', "::"));
     let is_named = |symbol: &crate::symbol::Symbol| {
@@ -2510,7 +2514,39 @@ fn definitions_of(
     });
     found.dedup();
     anyhow::ensure!(cfg!(feature = "treesitter") || !found.is_empty(), NO_SYNTAX);
-    Ok(found)
+    let other_case = match found.is_empty() {
+        true => names_in_other_case(index, name, scope),
+        false => Vec::new(),
+    };
+    Ok(Definitions { found, other_case })
+}
+
+/// The first declared names, in alphabetical order, that are `name` but for the
+/// case of their letters, each with as many parts as were asked for.
+fn names_in_other_case(index: &Index, name: &str, scope: Option<&Scope>) -> Vec<String> {
+    const SHOWN: usize = 3;
+    let asked = name.to_lowercase();
+    let dotted = asked.replace('.', "::");
+    let mut names = std::collections::BTreeSet::new();
+    for record in index.records.iter() {
+        if !scope.is_none_or(|scope| scope.admits(&record.path)) {
+            continue;
+        }
+        for symbol in record.declarations.iter().map(|d| &d.symbol) {
+            let lower = symbol.name.to_lowercase();
+            let same = [&asked, &dotted].into_iter().find(|asked| {
+                lower
+                    .strip_suffix(asked.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
+            });
+            if let Some(asked) = same {
+                let parts: Vec<&str> = symbol.name.split("::").collect();
+                let wanted = asked.split("::").count().min(parts.len());
+                names.insert(parts[parts.len() - wanted..].join("::"));
+            }
+        }
+    }
+    names.into_iter().take(SHOWN).collect()
 }
 
 /// [`outline`] answered from `held`, while the file on disk is the text the
@@ -2529,7 +2565,7 @@ pub fn held_definitions(
     held: &Searcher,
     name: &str,
     scope: Option<&Scope>,
-) -> Option<Result<Vec<(String, Declaration)>>> {
+) -> Option<Result<Definitions>> {
     held.tree_matches(config)
         .then(|| definitions_of(&config.root, &held.index, name, scope))
 }
@@ -3255,7 +3291,8 @@ mod tests {
         assert_eq!(declarations[0].symbol.name, "refresh");
         let found = held_definitions(&config, &held, "refresh", None)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .found;
         assert_eq!(found[0].0, "auth.rs");
     }
 
@@ -3279,16 +3316,26 @@ mod tests {
         let declarations = outline(&config, "auth.rs").unwrap();
         assert_eq!(declarations[0].symbol.name, "renew");
         assert!(held_definitions(&config, &held, "added", None).is_none());
-        let found = definitions(&config, "added", None).unwrap();
+        let found = definitions(&config, "added", None).unwrap().found;
         assert_eq!(found[0].0, "new.rs");
-        assert!(definitions(&config, "refresh", None).unwrap().is_empty());
+        assert!(
+            definitions(&config, "refresh", None)
+                .unwrap()
+                .found
+                .is_empty()
+        );
 
         let held = open(&config).unwrap();
         std::fs::remove_file(dir.path().join("new.rs")).unwrap();
         assert!(held_definitions(&config, &held, "added", None).is_none());
         assert!(held_outline(&held, "new.rs").is_none());
         assert!(outline(&config, "new.rs").is_err());
-        assert!(definitions(&config, "added", None).unwrap().is_empty());
+        assert!(
+            definitions(&config, "added", None)
+                .unwrap()
+                .found
+                .is_empty()
+        );
     }
 
     #[cfg(feature = "hnsw")]
@@ -3596,7 +3643,7 @@ mod tests {
             .unwrap()
             .set_modified(aged)
             .unwrap();
-        let found = definitions(&config, "alpha_fn", None).unwrap();
+        let found = definitions(&config, "alpha_fn", None).unwrap().found;
         assert!(
             found.is_empty(),
             "alpha_fn is gone from the file: {found:?}"

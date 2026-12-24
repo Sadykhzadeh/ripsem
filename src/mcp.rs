@@ -751,7 +751,7 @@ fn search_result(
 /// a target that is not in the index when there is none, which `similar`
 /// answers with its usual message.
 fn named_target(config: &Config, name: &str) -> Result<pipeline::Target> {
-    let found = pipeline::definitions(config, name, None)?;
+    let found = pipeline::definitions(config, name, None)?.found;
     Ok(
         pipeline::symbol_target(name, &found)?.unwrap_or(pipeline::Target {
             path: name.to_string(),
@@ -1719,16 +1719,20 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         None => pipeline::definitions(config, &name, call.scope.as_ref()),
     };
     match found {
-        Ok(mut found) => {
+        Ok(pipeline::Definitions {
+            mut found,
+            other_case,
+        }) => {
             // A name such as `new` can have thousands of declarations, which
             // would fill the context of the agent that asked.
             let left_out = found.len().saturating_sub(MAX_LIMIT);
             found.truncate(MAX_LIMIT);
             let mut text = if found.is_empty() {
                 format!(
-                    "no declaration named {} {}",
+                    "no declaration named {} {}{}",
                     crate::cli::printable(&name),
-                    where_it_looked(filtered)
+                    where_it_looked(filtered),
+                    crate::cli::other_case_note(&other_case)
                 )
             } else {
                 found

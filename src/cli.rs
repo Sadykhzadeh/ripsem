@@ -1606,7 +1606,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     pipeline::build_first_index(&config)?;
     let named = match lines {
         None if is_symbol_name(raw, &config.root) => {
-            let found = pipeline::definitions_once(&config, raw.trim(), None)?;
+            let found = pipeline::definitions_once(&config, raw.trim(), None)?.found;
             pipeline::symbol_target(raw.trim(), &found)?
         }
         _ => None,
@@ -1696,7 +1696,8 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         opts.since.as_deref(),
     )?;
     pipeline::build_first_index(&config)?;
-    let found = pipeline::definitions_once(&config, name.trim(), scope.as_ref())?;
+    let pipeline::Definitions { found, other_case } =
+        pipeline::definitions_once(&config, name.trim(), scope.as_ref())?;
     if opts.quiet {
         std::process::exit(i32::from(found.is_empty()));
     }
@@ -1713,7 +1714,11 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
             true => "in the files the filters keep",
             false => "in the index",
         };
-        eprintln!("no declaration named {} {kept}", printable(name.trim()));
+        eprintln!(
+            "no declaration named {} {kept}{}",
+            printable(name.trim()),
+            other_case_note(&other_case)
+        );
     }
     if opts.vimgrep {
         print_vimgrep(&config, found.iter().map(|(path, d)| (path.as_str(), d)));
@@ -1751,6 +1756,17 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// What an answer that finds no declaration of a name adds when the name is
+/// declared in another case.
+pub(crate) fn other_case_note(names: &[String]) -> String {
+    let shown: Vec<Cow<str>> = names.iter().map(|name| printable(name)).collect();
+    match shown.len() {
+        0 => String::new(),
+        1 => format!(", but {} is declared", shown[0]),
+        _ => format!(", but {} are declared", shown.join(" and ")),
+    }
 }
 
 /// Prints each declaration as `path:line:column:text`, for an editor's quickfix
