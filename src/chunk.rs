@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 158;
+const REVISION: u32 = 159;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (158, expected),
+            (159, expected),
             "{seen}"
         );
     }
@@ -2531,6 +2531,24 @@ mod cutting {
                 "const Queue::VERSION",
                 "fn Queue::run",
                 "const Queue::STEP",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_constant_is_declared_and_other_variables_are_not() {
+        let py = "MAX_SIZE = 5\nTABLE: dict[str, int] = {}\nHOST = LOCAL_HOST = \"::1\"\nT = TypeVar(\"T\")\nlogger = get()\nif DEBUG:\n    LEVEL = 1\n\n\nclass Color(Enum):\n    RED = 1\n    size = 2\n\n    def f(self):\n        LOCAL = 3\n        self.LIMIT = 4\n        MAX_SIZE == 5\n";
+        assert_eq!(
+            declared_labels("a.py", py),
+            [
+                "const MAX_SIZE",
+                "const TABLE",
+                "const HOST",
+                "const LOCAL_HOST",
+                "const LEVEL",
+                "class Color",
+                "const Color::RED",
+                "fn Color::f",
             ]
         );
     }

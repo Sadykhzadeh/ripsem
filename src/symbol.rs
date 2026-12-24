@@ -221,7 +221,7 @@ pub fn raw_declaration(
     match is_binding(node_kind) {
         true => {
             let Some(name) = bound_function_name(node, text) else {
-                return bound_constant(node, node_kind);
+                return bound_constant(node, node_kind, text);
             };
             // `var Writer = class {}` declares a class, as a bundler writes one.
             let bound_class = node
@@ -808,6 +808,9 @@ const GO_BODIES: [&str; 3] = ["function_declaration", "method_declaration", "fun
 
 #[cfg(feature = "treesitter")]
 const RUST_BODIES: [&str; 1] = ["function_item"];
+
+#[cfg(feature = "treesitter")]
+const PYTHON_BODIES: [&str; 1] = ["function_definition"];
 
 #[cfg(feature = "treesitter")]
 const PHP_BODIES: [&str; 4] = [
@@ -1411,16 +1414,33 @@ pub fn held_function<'t>(
         .then_some(value)
 }
 
-/// The constant a binding that holds no function makes: Ruby's `MAX = 5` and `Queue::STEP ||= 2`.
+/// Whether a name is written as a constant is by convention, `MAX_SIZE`: in upper case, with more
+/// than the one letter of a type variable.
+#[cfg(feature = "treesitter")]
+fn is_constant_name(name: &str) -> bool {
+    name.bytes().filter(u8::is_ascii_uppercase).count() > 1
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The constant a binding that holds no function makes: Ruby's `MAX = 5` and `Queue::STEP ||= 2`,
+/// and Python's `MAX = 5` outside a function.
 #[cfg(feature = "treesitter")]
 fn bound_constant(
     node: &tree_sitter::Node,
     node_kind: &str,
+    text: &str,
 ) -> Option<(&'static str, (usize, usize))> {
     if !matches!(node_kind, "assignment" | "operator_assignment") {
         return None;
     }
     let left = node.child_by_field_name("left")?;
+    let (start, end) = (left.start_byte(), left.end_byte());
+    if left.kind() == "identifier" && is_constant_name(&text[start..end]) {
+        let python = node_kind == "assignment" && !inside_body(node, &PYTHON_BODIES);
+        return python.then_some(("const", (start, end)));
+    }
     let name = match left.kind() {
         "scope_resolution" => left.child_by_field_name("name")?,
         _ => left,

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Python constant, a name in upper case bound at the top of a module or in a class, `MAX_SIZE = 5` or `RED = 1` in an `Enum`, is declared as `const MAX_SIZE` and `const Color::RED`, where `symbol MAX_SIZE` found nothing. Other variables, a type variable of one letter and a name bound in a function are not. The chunking revision moves from 158 to 159, so an index built before this change reads such files again.
 - A Ruby constant, `MAX_RETRIES = 5` in a file, a class or a module, is declared as `const Queue::MAX_RETRIES`, as a constant is in PHP, Java, Go and Rust, where `symbol MAX_RETRIES` found nothing. One that holds a lambda is still a function and one built by `Struct.new` a struct. The chunking revision moves from 157 to 158, so an index built before this change reads such files again.
 - A Scala `val`, `var` or `lazy val` of a file, an object, a class or a trait is declared as `val Config::limit`, as a Kotlin property is, so `symbol` finds it, a call in it names it, and a project of a `.sbt` build, `lazy val core = project`, is in its outline. One inside a function is local and is not. The chunking revision moves from 156 to 157, so an index built before this change reads such files again.
 - An element of a Java annotation, `String value() default "";` in `@interface Path`, is declared as `fn Path::value`, as a method of an interface is, where it was listed as `type Path::value`. The chunking revision moves from 155 to 156, so an index built before this change reads such files again.
