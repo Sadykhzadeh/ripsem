@@ -175,7 +175,10 @@ pub fn raw_declaration(
     if let Some((kind, names)) = several_names(node, node_kind, text) {
         return names.first().map(|&name| (kind, name));
     }
-    if matches!(node_kind, "const_item" | "static_item") && inside_body(node, &RUST_BODIES) {
+    if matches!(node_kind, "const_item" | "static_item")
+        && (inside_body(node, &RUST_BODIES)
+            || declared_name(node).is_some_and(|(start, end)| &text[start..end] == "_"))
+    {
         return None;
     }
     if let Some(span) = module_object_function(node, node_kind) {
