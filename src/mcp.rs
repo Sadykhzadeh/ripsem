@@ -751,7 +751,7 @@ fn search_result(
 /// a target that is not in the index when there is none, which `similar`
 /// answers with its usual message.
 fn named_target(config: &Config, name: &str) -> Result<pipeline::Target> {
-    let found = pipeline::definitions(config, name, None)?.found;
+    let found = pipeline::definitions(config, name, None)?;
     Ok(
         pipeline::symbol_target(name, &found)?.unwrap_or(pipeline::Target {
             path: name.to_string(),
@@ -1010,7 +1010,10 @@ fn no_calls_text(query: &crate::callers::Query, page: &pipeline::CallPage) -> St
         );
     }
     match page.declared {
-        0 => format!("No calls of {name} found, and no declaration named {callee} in the index."),
+        0 => format!(
+            "No calls of {name} found, and no declaration named {callee} in the index{}.",
+            crate::cli::other_case_note(&page.other_case)
+        ),
         n => format!(
             "No calls of {name} found, but {callee} is declared {} in the index; the symbol tool shows where.",
             crate::cli::plural(n, "time")
@@ -1363,13 +1366,17 @@ fn callees_options(args: &Value) -> Result<(crate::callees::Walk, Value)> {
 #[cfg(feature = "treesitter")]
 fn no_callees_text(
     query: &crate::callers::Query,
-    declaration: Option<&crate::callees::Declared>,
+    page: &pipeline::CalleePage,
     filtered: bool,
     only: crate::callees::Only,
 ) -> String {
     let name = crate::cli::printable(&query.raw);
-    match declaration {
-        None => format!("No declaration named {name} {}.", where_it_looked(filtered)),
+    match &page.declaration {
+        None => format!(
+            "No declaration named {name} {}{}.",
+            where_it_looked(filtered),
+            crate::cli::other_case_note(&page.other_case)
+        ),
         Some((path, d)) => format!(
             "No{} calls found inside {} at {}:{}-{}.",
             match only {
@@ -1411,7 +1418,7 @@ fn callees_result(
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_callees_text(query, page.declaration.as_ref(), filtered, only) }],
+            "content": [{ "type": "text", "text": no_callees_text(query, &page, filtered, only) }],
             "isError": false
         }),
         false => {

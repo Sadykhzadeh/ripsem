@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `callers`, `callees` and `similar`, and their MCP tools, name a declaration that differs from the name asked for only in case, as `symbol` does, where they said to check the spelling or that the name is not a file in the index.
 - `callers A::g` that finds no call written with `A` says how often `g` is called with another qualifier or none and that `callers g` lists those calls, in the MCP `find_callers` tool too, where it said only how often `g` is declared.
 - `symbol session` and the MCP `symbol` tool name a declaration that differs only in case, `no declaration named session in the index, but Session is declared`, where the note did not mention it.
 - `similar NAME` and `find_similar` list the first 20 places of a name that is declared more than once and count the rest, where a common name such as `new` printed every one of them.

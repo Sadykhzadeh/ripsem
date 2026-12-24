@@ -1606,7 +1606,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     pipeline::build_first_index(&config)?;
     let named = match lines {
         None if is_symbol_name(raw, &config.root) => {
-            let found = pipeline::definitions_once(&config, raw.trim(), None)?.found;
+            let found = pipeline::definitions_once(&config, raw.trim(), None)?;
             pipeline::symbol_target(raw.trim(), &found)?
         }
         _ => None,
@@ -1766,6 +1766,16 @@ pub(crate) fn other_case_note(names: &[String]) -> String {
         0 => String::new(),
         1 => format!(", but {} is declared", shown[0]),
         _ => format!(", but {} are declared", shown.join(" and ")),
+    }
+}
+
+/// [`other_case_note`], or advice to look at the spelling when no declared name
+/// is that close.
+#[cfg(feature = "treesitter")]
+fn spelling_note(names: &[String]) -> String {
+    match names.is_empty() {
+        true => "; check the spelling".to_string(),
+        false => other_case_note(names),
     }
 }
 
@@ -1934,7 +1944,8 @@ pub(crate) fn no_calls_message(query: &crate::callers::Query, page: &pipeline::C
     }
     match page.declared {
         0 => format!(
-            "no calls of {name} found, and no declaration named {callee} in the index; check the spelling"
+            "no calls of {name} found, and no declaration named {callee} in the index{}",
+            spelling_note(&page.other_case)
         ),
         n => format!(
             "no calls of {name} found, but {callee} is declared {} in the index; `ripsem symbol {callee}` shows where",
@@ -1995,10 +2006,7 @@ fn cmd_callees(
         || opts.files_with_matches
         || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!(
-            "{}",
-            no_callees_message(&query, page.declaration.as_ref(), only, filtered)
-        );
+        out!("{}", no_callees_message(&query, &page, only, filtered));
         return Ok(());
     }
     let note = page.capped && !page.more && !opts.quiet;
@@ -2014,14 +2022,20 @@ fn cmd_callees(
 #[cfg(feature = "treesitter")]
 pub(crate) fn no_callees_message(
     query: &crate::callers::Query,
-    declaration: Option<&crate::callees::Declared>,
+    page: &pipeline::CalleePage,
     only: crate::callees::Only,
     filtered: bool,
 ) -> String {
     let name = printable(&query.raw);
-    match declaration {
-        None if filtered => format!("no declaration named {name} in the files the filters keep"),
-        None => format!("no declaration named {name} in the index; check the spelling"),
+    match &page.declaration {
+        None if filtered => format!(
+            "no declaration named {name} in the files the filters keep{}",
+            other_case_note(&page.other_case)
+        ),
+        None => format!(
+            "no declaration named {name} in the index{}",
+            spelling_note(&page.other_case)
+        ),
         Some((path, d)) => format!(
             "no{} calls found inside {} at {}:{}-{}",
             match only {

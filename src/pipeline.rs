@@ -1568,15 +1568,19 @@ impl Searcher {
         let names = self.files_to_read(scope, prefixes)?;
         let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
-        let (declared, stale) = match found.is_empty() && offset == 0 {
-            true => match definitions_of(&self.root, &self.index, &query.callee, None) {
-                Ok(Definitions { found: all, .. }) => (
+        let (declared, other_case, stale) = match found.is_empty() && offset == 0 {
+            true => match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
+                Ok(Definitions {
+                    found: all,
+                    other_case,
+                }) => (
                     all.len(),
+                    other_case,
                     stale_files(&self.root, &self.index, all.iter().map(|(p, _)| p.as_str())),
                 ),
-                Err(_) => (0, Vec::new()),
+                Err(_) => (0, Vec::new(), Vec::new()),
             },
-            false => (0, Vec::new()),
+            false => (0, Vec::new(), Vec::new()),
         };
         // `callers run.sh` asks for a script, of which a command `sh` is no call.
         let bare = match found.is_empty()
@@ -1594,6 +1598,7 @@ impl Searcher {
             more: found.len() > end,
             hits: found.into_iter().skip(offset).take(limit).collect(),
             declared,
+            other_case,
             otherwise_qualified,
             stale,
         })
@@ -1615,11 +1620,13 @@ impl Searcher {
         scope: Option<&Scope>,
         prefixes: &[String],
     ) -> Result<CalleePage> {
-        check_scope(&self.root, &self.index, scope, prefixes)?;
-        let mut found = definitions_of(&self.root, &self.index, name, scope)?.found;
-        found.retain(|(path, _)| in_scope(path, None, prefixes));
+        let Definitions { found, other_case } =
+            definitions_of(&self.root, &self.index, name, scope, prefixes)?;
         let Some(declaration) = crate::callees::choose(name, found)? else {
-            return Ok(CalleePage::default());
+            return Ok(CalleePage {
+                other_case,
+                ..CalleePage::default()
+            });
         };
         let stale = stale_files(
             &self.root,
@@ -1658,7 +1665,7 @@ impl Searcher {
             capped: tree.capped,
             hits: tree.calls.into_iter().skip(offset).take(limit).collect(),
             declaration: Some(declaration),
-            stale: Vec::new(),
+            ..CalleePage::default()
         })
     }
 
@@ -2106,6 +2113,9 @@ pub struct CallPage {
     /// index holds under the scope, wherever the paths asked about are, so a name that is never called can be told from one
     /// that does not exist. Zero otherwise.
     pub declared: usize,
+    /// When the index holds no declaration of the name either, the declared
+    /// names that differ from it only in case.
+    pub other_case: Vec<String>,
     /// When the first page has no call of a qualified name: how many calls of
     /// its last part there are in the same files, qualified otherwise or not at
     /// all. Zero otherwise.
@@ -2207,6 +2217,8 @@ pub struct CalleePage {
     /// The declaration the calls are in, None when the index holds none of
     /// the name asked about.
     pub declaration: Option<crate::callees::Declared>,
+    /// When it holds none, the declared names that differ from it only in case.
+    pub other_case: Vec<String>,
     pub hits: Vec<crate::callees::Callee>,
     pub more: bool,
     /// The tree was cut at its call limit, so calls past the last one are not listed.
@@ -2417,9 +2429,14 @@ const PLACES_SHOWN: usize = 20;
 
 /// The place `similar` looks from when its target is a declaration's name: the
 /// span of the one declaration `symbol` finds, None when it finds none, and a
-/// refusal listing the first places when there are several.
-pub fn symbol_target(name: &str, found: &[(String, Declaration)]) -> Result<Option<Target>> {
-    match found {
+/// refusal listing the first places when there are several, or naming the
+/// declarations that differ only in case when that is all there is.
+pub fn symbol_target(name: &str, lookup: &Definitions) -> Result<Option<Target>> {
+    match &lookup.found[..] {
+        [] if !lookup.other_case.is_empty() => anyhow::bail!(
+            "no declaration named {name} in the index{}",
+            crate::cli::other_case_note(&lookup.other_case)
+        ),
         [] => Ok(None),
         [(path, declaration)] => Ok(Some(Target {
             path: path.clone(),
@@ -2465,7 +2482,7 @@ fn definitions_in(
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
-    let mut found = definitions_of(&config.root, &index, name, scope);
+    let mut found = definitions_of(&config.root, &index, name, scope, &[]);
     let stale = match &found {
         Ok(all) => {
             let paths = all.found.iter().map(|(path, _)| path.as_str());
@@ -2476,7 +2493,7 @@ fn definitions_in(
     if !stale.is_empty()
         && let (Some(fresh), _) = refresh(config, &stale)
     {
-        found = definitions_of(&config.root, &fresh, name, scope);
+        found = definitions_of(&config.root, &fresh, name, scope, &[]);
         index = fresh;
     }
     if exiting {
@@ -2486,14 +2503,15 @@ fn definitions_in(
 }
 
 /// The declarations `index` holds under the name `name`, as [`definitions`]
-/// lists them.
+/// lists them, in the files under one of `prefixes` when there are any.
 fn definitions_of(
     root: &Path,
     index: &Index,
     name: &str,
     scope: Option<&Scope>,
+    prefixes: &[String],
 ) -> Result<Definitions> {
-    check_scope(root, index, scope, &[])?;
+    check_scope(root, index, scope, prefixes)?;
     let dotted = (!name.contains("::") && name.contains('.')).then(|| name.replace('.', "::"));
     let is_named = |symbol: &crate::symbol::Symbol| {
         symbol.is_named(name)
@@ -2504,7 +2522,7 @@ fn definitions_of(
     let mut found: Vec<(String, Declaration)> = index
         .records
         .iter()
-        .filter(|record| scope.is_none_or(|scope| scope.admits(&record.path)))
+        .filter(|record| in_scope(&record.path, scope, prefixes))
         .flat_map(|record| {
             record
                 .declarations
@@ -2532,7 +2550,7 @@ fn definitions_of(
     found.dedup();
     anyhow::ensure!(cfg!(feature = "treesitter") || !found.is_empty(), NO_SYNTAX);
     let other_case = match found.is_empty() {
-        true => names_in_other_case(index, name, scope),
+        true => names_in_other_case(index, name, scope, prefixes),
         false => Vec::new(),
     };
     Ok(Definitions { found, other_case })
@@ -2540,13 +2558,18 @@ fn definitions_of(
 
 /// The first declared names, in alphabetical order, that are `name` but for the
 /// case of their letters, each with as many parts as were asked for.
-fn names_in_other_case(index: &Index, name: &str, scope: Option<&Scope>) -> Vec<String> {
+fn names_in_other_case(
+    index: &Index,
+    name: &str,
+    scope: Option<&Scope>,
+    prefixes: &[String],
+) -> Vec<String> {
     const SHOWN: usize = 3;
     let asked = name.to_lowercase();
     let dotted = asked.replace('.', "::");
     let mut names = std::collections::BTreeSet::new();
     for record in index.records.iter() {
-        if !scope.is_none_or(|scope| scope.admits(&record.path)) {
+        if !in_scope(&record.path, scope, prefixes) {
             continue;
         }
         for symbol in record.declarations.iter().map(|d| &d.symbol) {
@@ -2584,7 +2607,7 @@ pub fn held_definitions(
     scope: Option<&Scope>,
 ) -> Option<Result<Definitions>> {
     held.tree_matches(config)
-        .then(|| definitions_of(&config.root, &held.index, name, scope))
+        .then(|| definitions_of(&config.root, &held.index, name, scope, &[]))
 }
 
 const NO_SYNTAX: &str = "this build has no syntax support, so it knows no declarations to list; build with the treesitter feature";

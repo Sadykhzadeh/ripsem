@@ -2099,6 +2099,60 @@ fn symbol_names_the_declarations_that_differ_only_in_case() {
     );
 }
 
+/// The other lookups by name say so too when the name is declared in another
+/// case, on the command line and over MCP.
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_callees_and_similar_name_the_declaration_in_another_case() {
+    let dir = repository_with_calls();
+    for (args, note) in [
+        (
+            &["callers", "SAVE"][..],
+            "no calls of SAVE found, and no declaration named SAVE in the index, but save is declared\n",
+        ),
+        (
+            &["callees", "Save"],
+            "no declaration named Save in the index, but save is declared\n",
+        ),
+        (
+            &["callees", "Save", "src"],
+            "no declaration named Save in the files the filters keep, but save is declared\n",
+        ),
+        (
+            &["callees", "Save", "web"],
+            "no declaration named Save in the files the filters keep\n",
+        ),
+    ] {
+        assert_eq!(stdout(&ripsem(&dir.path, args)), note, "{args:?}");
+    }
+    let similar = ripsem(&dir.path, &["similar", "Save"]);
+    assert_eq!(similar.status.code(), Some(1), "{}", stdout(&similar));
+    assert!(
+        stderr(&similar).contains("no declaration named Save in the index, but save is declared"),
+        "{}",
+        stderr(&similar)
+    );
+
+    let call = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, "find_callers", r#"{"name":"SAVE"}"#),
+        call(2, "find_callees", r#"{"name":"SAVE"}"#),
+        call(3, "find_similar", r#"{"path":"SAVE"}"#),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    for response in mcp_once_indexed(&dir.path, &messages) {
+        assert!(
+            tool_text(&response)
+                .contains("declaration named SAVE in the index, but save is declared"),
+            "{response}"
+        );
+    }
+}
+
 /// `symbol -q` prints nothing and says by its exit status whether a declaration
 /// was found, as `search -q` does for a hit, so a script can branch on it.
 #[cfg(feature = "treesitter")]
