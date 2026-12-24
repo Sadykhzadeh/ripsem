@@ -1498,10 +1498,17 @@ impl Emitter<'_> {
         let (kind, (start, end)) = self.raw_of(node)?;
         // PHP's `define('MAX', 1)` makes a global constant in any namespace.
         let enclosing = enclosing.filter(|_| node.kind() != "function_call_expression");
-        let owner = symbol::receiver_type(node, self.text).map(|name| Symbol {
-            kind: "type".into(),
-            name,
-        });
+        // A property that a PHP constructor promotes is one of the class around it.
+        let class = enclosing
+            .filter(|_| node.kind() == "property_promotion_parameter")
+            .and_then(|constructor| constructor.name.rsplit_once("::"))
+            .map(|(class, _)| class.to_string());
+        let owner = symbol::receiver_type(node, self.text)
+            .or(class)
+            .map(|name| Symbol {
+                kind: "type".into(),
+                name,
+            });
         Some(symbol::named(
             kind,
             &self.text[start..end],

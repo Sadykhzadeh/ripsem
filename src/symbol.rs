@@ -193,7 +193,10 @@ pub fn raw_declaration(
     if let Some(span) = ruby_dsl_method(node, node_kind, text) {
         return Some(("fn", span));
     }
-    if node_kind == "property_element" {
+    if matches!(
+        node_kind,
+        "property_element" | "property_promotion_parameter"
+    ) {
         return Some(("property", declared_name(node)?));
     }
     if let Some(span) = php_define(node, node_kind, text) {

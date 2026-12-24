@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 162;
+const REVISION: u32 = 163;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (162, expected),
+            (163, expected),
             "{seen}"
         );
     }
@@ -2627,6 +2627,21 @@ mod cutting {
                 "class Box",
                 "val Box::item",
                 "val Box::hits",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_property_a_php_constructor_promotes_is_declared_in_the_class() {
+        let php = "<?php\nclass Sender {\n    public function __construct(private readonly Mailer $mailer, protected int $tries = 3, int $plain = 1) {\n        go();\n    }\n    public function send() {}\n}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "class Sender",
+                "fn Sender::__construct",
+                "property Sender::mailer",
+                "property Sender::tries",
+                "fn Sender::send",
             ]
         );
     }
