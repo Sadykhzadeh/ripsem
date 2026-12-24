@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A search or a lookup whose index cannot be updated, because the model cannot be loaded for a changed file for example, tries once and warns once that changes since the index was built may be missing, where it tried and warned a second time for the changed file.
 - A search, `symbol`, `outline`, `similar`, `callers` or `callees` in a checkout whose `.ripsem` cannot be written to answers from the files as they are now and warns once that the index could not be saved, where it warned twice and answered from the old index, so a function just added was not found.
 - `status`, `status --json` and the errors of the MCP tools give the cause of a failure, `reading index .ripsem/index.bin: Permission denied (os error 13)`, where they named only the file.
 - `symbol` and `similar` and their MCP tools take `refresh()` for `refresh` and refuse a name with an empty part, `::refresh` or `Session::`, with the reason, where they answered that no such declaration exists.

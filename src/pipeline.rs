@@ -2004,6 +2004,46 @@ pub fn build_first_index(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The index as a command that asks one question reads it: brought up to date
+/// with the tree, or as it is on disk when that failed.
+struct Current {
+    searcher: Searcher,
+    unreadable: Vec<Skipped>,
+    updated: bool,
+}
+
+fn open_current(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Current> {
+    if !config.index_path().exists() {
+        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+    }
+    let refreshed = refresh(config, &[]);
+    let searcher = match refreshed.index {
+        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
+        None => open_with(config, embedder),
+    }?;
+    Ok(Current {
+        searcher,
+        unreadable: refreshed.unreadable,
+        updated: !refreshed.failed,
+    })
+}
+
+#[cfg(feature = "treesitter")]
+impl Current {
+    /// A searcher that has read the files in `stale` again, for asking once
+    /// more. `None` when there are none or the index cannot be updated.
+    fn reread(&self, config: &Config, stale: &[String]) -> Result<Option<Searcher>> {
+        if stale.is_empty() || !self.updated {
+            return Ok(None);
+        }
+        let Some(index) = refresh(config, stale).index else {
+            return Ok(None);
+        };
+        let mtime = file_mtime(&config.index_path());
+        searcher_over(config, index, self.searcher.embedder(), mtime).map(Some)
+    }
+}
+
 /// Like [`search_scoped`], for the page of `limit` hits that starts at place
 /// `offset` of the ranking, of the hits whose chunk matches `text` when there
 /// is one; see [`Searcher::query_page`].
@@ -2023,28 +2063,22 @@ pub fn search_page(
     // Loading the model and decoding the index are independent, so they run
     // side by side. Without an index there is nothing to search and no reason
     // to load (or download) a model.
-    let mut current = None;
-    let mut unreadable = Vec::new();
     if config.index_path().exists() {
         embedder.warm();
-        (current, unreadable) = refresh(config, &[]);
     }
-    let searcher = match current {
-        Some(index) => {
-            let mtime = file_mtime(&config.index_path());
-            searcher_over(config, index, Arc::clone(&embedder), mtime)
-        }
-        None => open_with(config, Arc::clone(&embedder)),
-    };
-    let found = searcher.and_then(|searcher| {
-        let found = search_answer(config, &searcher, query, limit, offset, scope, text);
-        leave_to_exit(searcher.index);
-        found
+    let found = open_current(config, Arc::clone(&embedder)).and_then(|current| {
+        let held = &current.searcher;
+        let found = match current.updated {
+            true => search_answer(config, held, query, limit, offset, scope, text),
+            false => held.query_page(query, limit, offset, scope, text),
+        };
+        leave_to_exit(current.searcher.index);
+        found.map(|page| (page, current.unreadable))
     });
     if found.is_err() {
         embedder.settle();
     }
-    found.map(|mut page| {
+    found.map(|(mut page, unreadable)| {
         page.unreadable.extend(unreadable);
         page.unreadable.sort_unstable();
         page.unreadable.dedup();
@@ -2065,14 +2099,14 @@ pub fn answer_with_reread(
     if page.stale.is_empty() {
         return Ok(page);
     }
-    let (index, unreadable) = refresh(config, &page.stale);
-    let Some(index) = index else {
+    let refreshed = refresh(config, &page.stale);
+    let Some(index) = refreshed.index else {
         return Ok(page);
     };
     let mtime = file_mtime(&config.index_path());
     let fresh = searcher_over(config, index, held.embedder(), mtime)?;
     let mut again = ask(&fresh)?;
-    again.unreadable = unreadable;
+    again.unreadable = refreshed.unreadable;
     Ok(again)
 }
 
@@ -2092,6 +2126,11 @@ pub fn similar_answer(
     let page = answer_with_reread(config, held, |s| {
         s.similar_page(target, limit, offset, scope, text)
     })?;
+    with_current_target(page, target)
+}
+
+/// `page`, unless it names its target as changed since it was indexed.
+fn with_current_target(page: Page, target: &Target) -> Result<Page> {
     if page.stale.contains(&target.path) {
         anyhow::bail!(
             "{} changed since it was indexed and the index could not be updated; run `ripsem index`",
@@ -2153,37 +2192,15 @@ pub fn callers_page(
     prefixes: &[String],
 ) -> Result<CallPage> {
     build_first_index(config)?;
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let mut found = searcher.callers_page(query, limit, offset, scope, prefixes);
-    let stale = match &found {
-        Ok(page) => page.stale.clone(),
-        Err(_) => Vec::new(),
-    };
-    let fresh = match stale.is_empty() {
-        true => None,
-        false => match refresh(config, &stale).0 {
-            Some(index) => Some(searcher_over(
-                config,
-                index,
-                searcher.embedder(),
-                file_mtime(&config.index_path()),
-            )?),
-            None => None,
-        },
-    };
-    if let Some(fresh) = fresh {
-        found = fresh.callers_page(query, limit, offset, scope, prefixes);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let ask = |searcher: &Searcher| searcher.callers_page(query, limit, offset, scope, prefixes);
+    let mut found = ask(&current.searcher);
+    let stale = found.as_ref().map_or(&[][..], |page| &page.stale);
+    if let Some(fresh) = current.reread(config, stale)? {
+        found = ask(&fresh);
         leave_to_exit(fresh.index);
     }
-    leave_to_exit(searcher.index);
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2209,17 +2226,11 @@ pub fn callers_up_page(
     prefixes: &[String],
 ) -> Result<UpPage> {
     build_first_index(config)?;
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let found = searcher.callers_up_page(query, depth, limit, offset, scope, prefixes);
-    leave_to_exit(searcher.index);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let found = current
+        .searcher
+        .callers_up_page(query, depth, limit, offset, scope, prefixes);
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2257,37 +2268,16 @@ pub fn callees_page(
     prefixes: &[String],
 ) -> Result<CalleePage> {
     build_first_index(config)?;
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let mut found = searcher.callees_page(name, walk, limit, offset, scope, prefixes);
-    let stale = match &found {
-        Ok(page) => page.stale.clone(),
-        Err(_) => Vec::new(),
-    };
-    let fresh = match stale.is_empty() {
-        true => None,
-        false => match refresh(config, &stale).0 {
-            Some(index) => Some(searcher_over(
-                config,
-                index,
-                searcher.embedder(),
-                file_mtime(&config.index_path()),
-            )?),
-            None => None,
-        },
-    };
-    if let Some(fresh) = fresh {
-        found = fresh.callees_page(name, walk, limit, offset, scope, prefixes);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let ask =
+        |searcher: &Searcher| searcher.callees_page(name, walk, limit, offset, scope, prefixes);
+    let mut found = ask(&current.searcher);
+    let stale = found.as_ref().map_or(&[][..], |page| &page.stale);
+    if let Some(fresh) = current.reread(config, stale)? {
+        found = ask(&fresh);
         leave_to_exit(fresh.index);
     }
-    leave_to_exit(searcher.index);
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2329,17 +2319,15 @@ pub fn similar_page(
     scope: Option<&Scope>,
     text: Option<&Regex>,
 ) -> Result<Page> {
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let found = similar_answer(config, &searcher, target, limit, offset, scope, text);
-    leave_to_exit(searcher.index);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let held = &current.searcher;
+    let found = match current.updated {
+        true => similar_answer(config, held, target, limit, offset, scope, text),
+        false => held
+            .similar_page(target, limit, offset, scope, text)
+            .and_then(|page| with_current_target(page, target)),
+    };
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2359,8 +2347,7 @@ fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declarat
     if !config.index_path().exists() {
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
-    let (refreshed, _) = refresh(config, &[path.to_string()]);
-    let index = match refreshed {
+    let index = match refresh(config, &[path.to_string()]).index {
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
@@ -2491,8 +2478,8 @@ fn definitions_in(
     if !config.index_path().exists() {
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
-    let (refreshed, _) = refresh(config, &[]);
-    let mut index = match refreshed {
+    let refreshed = refresh(config, &[]);
+    let mut index = match refreshed.index {
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
@@ -2505,7 +2492,8 @@ fn definitions_in(
         Err(_) => Vec::new(),
     };
     if !stale.is_empty()
-        && let (Some(fresh), _) = refresh(config, &stale)
+        && !refreshed.failed
+        && let Some(fresh) = refresh(config, &stale).index
     {
         found = definitions_of(&config.root, &fresh, name, scope, &[]);
         index = fresh;
@@ -2659,15 +2647,24 @@ pub fn rebuilt_line(reason: &str) -> String {
     )
 }
 
+/// What [`refresh`] ended with.
+struct Refreshed {
+    index: Option<Index>,
+    unreadable: Vec<Skipped>,
+    /// The index could not be brought up to date. Trying again for the same
+    /// question would fail, and warn, the same way.
+    failed: bool,
+}
+
 /// Brings the index up to date with the tree while the model loads, so an
 /// edit made since the last `ripsem index` is found where it is now. When
 /// nothing changed this only walks the tree and reads the files whose size or
 /// time moved. An index that cannot be saved, as in a read-only checkout, still
 /// answers this search, and that is only worth a warning when files had to be
 /// embedded for it; any other failure leaves the search to the index as it is
-/// on disk. Returns the index it ended with, when it has one. The files in
+/// on disk. The index it ended with is handed back when it has one. The files in
 /// `rehash` are read whatever their stat.
-fn refresh(config: &Config, rehash: &[String]) -> (Option<Index>, Vec<Skipped>) {
+fn refresh(config: &Config, rehash: &[String]) -> Refreshed {
     match update_index(config, false, rehash, Pace::default()) {
         Ok((stats, index, saved)) => {
             if let Err(e) = saved
@@ -2684,11 +2681,21 @@ fn refresh(config: &Config, rehash: &[String]) -> (Option<Index>, Vec<Skipped>) 
                     crate::cli::plural(stats.embedded, "file")
                 );
             }
-            (index, stats.unreadable)
+            Refreshed {
+                index,
+                unreadable: stats.unreadable,
+                failed: false,
+            }
         }
         Err(e) => {
-            eprintln!("warning: could not update the index: {e:#}");
-            (None, Vec::new())
+            eprintln!(
+                "warning: could not update the index, so changes since it was built may be missing: {e:#}"
+            );
+            Refreshed {
+                index: None,
+                unreadable: Vec::new(),
+                failed: true,
+            }
         }
     }
 }

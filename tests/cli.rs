@@ -4408,6 +4408,44 @@ fn an_index_that_cannot_be_saved_still_answers_from_the_files_as_they_are() {
     assert_eq!(index.status.code(), Some(1), "{}", stdout(&index));
 }
 
+/// An index that cannot be updated is tried once per question: the answer comes
+/// from the index as it is, with one warning that says what that means.
+#[cfg(all(unix, feature = "treesitter"))]
+#[test]
+fn an_index_that_cannot_be_updated_is_warned_about_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = repository_with_calls();
+    let data = dir.path.join(".ripsem");
+    // An update puts back a missing `.gitignore`, which it cannot here.
+    std::fs::remove_file(data.join(".gitignore")).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let restore =
+        || std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if std::fs::write(data.join("probe"), "").is_ok() {
+        restore();
+        return;
+    }
+    dir.write("src/store.rs", "pub fn save() {\n    open();\n}\n");
+    let outputs = [
+        &["search", "save"][..],
+        &["symbol", "save"],
+        &["similar", "src/store.rs"],
+        &["callers", "save"],
+        &["callees", "save"],
+    ]
+    .map(|args| (args, ripsem(&dir.path, args)));
+    restore();
+    for (args, out) in &outputs {
+        let warnings = stderr(out);
+        assert_eq!(
+            warnings.matches("could not update the index, so").count(),
+            1,
+            "{args:?}: {warnings}"
+        );
+    }
+}
+
 /// A file can carry terminal control sequences. The text a search prints shows
 /// them as escapes, so they cannot clear the screen, set a title or write the
 /// clipboard of the terminal that prints them.
