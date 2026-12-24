@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 164;
+const REVISION: u32 = 165;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (164, expected),
+            (165, expected),
             "{seen}"
         );
     }
@@ -2664,6 +2664,12 @@ mod cutting {
                 "class Box",
             ]
         );
+    }
+
+    #[test]
+    fn a_comment_before_the_function_a_wrapper_is_given_is_passed_over() {
+        let js = "const Row = memo(/* cheap */ (props) => {});\nconst Cell = React.memo(\n  // why\n  function () {},\n);\nconst none = memo(/* nothing */);\n";
+        assert_eq!(declared_labels("a.js", js), ["fn Row", "fn Cell"]);
     }
 
     #[test]

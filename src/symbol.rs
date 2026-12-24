@@ -1444,7 +1444,11 @@ pub fn held_function<'t>(
         if !WRAPPERS.contains(&&text[name.start_byte()..name.end_byte()]) {
             return None;
         }
-        value = value.child_by_field_name("arguments")?.named_child(0)?;
+        let arguments = value.child_by_field_name("arguments")?;
+        let mut cursor = arguments.walk();
+        value = arguments
+            .named_children(&mut cursor)
+            .find(|a| a.kind() != "comment")?;
     }
     (value.kind().contains("function") || matches!(value.kind(), "lambda" | "class"))
         .then_some(value)
