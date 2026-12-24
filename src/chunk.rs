@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 152;
+const REVISION: u32 = 153;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (152, expected),
+            (153, expected),
             "{seen}"
         );
     }
@@ -2434,6 +2434,20 @@ mod cutting {
             ["class K", "const K::JOB", "fn K::run"]
         );
         assert_eq!(within("K.java", java), "fn K::run");
+    }
+
+    #[test]
+    fn a_c_typedef_of_a_standard_name_is_declared() {
+        let c = "typedef unsigned long size_t;\ntypedef unsigned int uint32_t, *uint32_p;\ntypedef unsigned _Addr uintptr_t;\n";
+        assert_eq!(
+            declared_labels("a.c", c),
+            [
+                "type size_t",
+                "type uint32_t",
+                "type uint32_p",
+                "type uintptr_t"
+            ]
+        );
     }
 
     #[test]

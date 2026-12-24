@@ -439,12 +439,16 @@ fn csharp_field(
     Some((kind, names))
 }
 
-/// The name in each declarator of a node: `A` and `B` in `A = 1, B = 2`.
+/// The name in each declarator of a node: `A` and `B` in `A = 1, B = 2`. The `size_t` of `typedef
+/// unsigned long size_t;` is a primitive type to the grammar, as every C program has it.
 #[cfg(feature = "treesitter")]
 fn declarator_names(node: &tree_sitter::Node) -> Vec<(usize, usize)> {
     let mut cursor = node.walk();
     node.children_by_field_name("declarator", &mut cursor)
-        .filter_map(|declarator| identifier_span(&declarator))
+        .filter_map(|declarator| match declarator.kind() {
+            "primitive_type" => Some((declarator.start_byte(), declarator.end_byte())),
+            _ => identifier_span(&declarator),
+        })
         .collect()
 }
 
