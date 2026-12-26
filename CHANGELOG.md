@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+Declarations and calls: a new `callees` command, and the 362 entries below, most of them about what `outline`, `symbol`, `callers` and search find in each language. The main points:
+
+- **Every index is cut again, once.** The chunking revision goes from 31 to 167, so the first `ripsem index` after the upgrade reads every file, cuts it again and sends it to the model again; `status` says so before it happens.
+- **`ripsem callees` is new.** It lists the calls made inside one declaration and leads each to the declaration it names, `--depth` opens them as a tree, and `find_callees` does the same over MCP. A call it cannot settle on one declaration is refused with what would settle it, a call into the standard library or onto a type nothing declares is `external`, and a bare name is looked up in the scopes around it.
+- **What counts as a declaration, in each language.** Constants, properties, enum members, type aliases, fields a constructor promotes and the items written inside macros are declared now, in C, C++, Rust, Go, Java, C#, Kotlin, Scala, Python, Ruby, PHP, JavaScript, TypeScript, Bash and Markdown; a declaration is named under the type or namespace it sits in; and names that no code declares, `fn TEST`, `class exports`, `var _`, `const _`, are gone. A file that only a shebang or an uncommon extension identifies is read as the language it is.
+- **Which calls `callers` finds.** The calls in the body of a C or C++ `#define`, a call through `self`, `this` or a class keyword, the command a shell runner such as `env` or `sudo` starts, and the many calls the grammars had given to an operator or a keyword instead of to the function.
+- **Search and ranking.** A page that comes back short is filled from deeper in the ranking, so a short page means the last page again; both long declarations of a name that a file declares twice are shown; `--regex` is still tried on no more places than its help names.
+- **The MCP server.** It keeps the index current in a project that was indexed after it started, says why a background index failed instead of reporting none, and builds the index once when the system gives it no watcher.
+- **Broken files, unread files and speed.** One small file with thousands of `List<`, `<div>` or here-documents left open could take over 2 GB and leave a repository with no index; such a file is now cut by lines. `callers`, `callees`, `symbol`, `outline` and `similar` name the files they could not read. `symbol` of a common name and `outline --vimgrep` of a long file are several times faster.
+- **The walk.** POSIX character classes in ignore patterns, matching without regard to case on Windows and macOS as git does there, and a `.ripsemignore` whose rules could not be applied is an error instead of silence.
+
 - `outline --vimgrep` of a file with many declarations is no longer slower than `outline` itself: the start of each line is noted once instead of being counted from the top of the file for every declaration. A file of 20,000 functions took 2.3 s and now takes 0.08.
 - A file saved in the same second as the index is stored with no stat, and the server took that for a changed tree: every `symbol`, `callers` and `callees` then redid, from the index on disk, the update the watcher had already made. That one file's text is now compared with what the index holds, and a file whose text really did change is still seen as a change.
 - `symbol` of a name that many files declare is faster, since the files to check are looked up in one pass over the index instead of searching all of it once per file. With `new` declared in 2,000 files of an index of 82,000 chunks, `symbol new` took 0.45 s and now takes 0.16.
