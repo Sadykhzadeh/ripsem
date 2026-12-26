@@ -6037,6 +6037,60 @@ fn install_dry_run_prints_the_file_it_would_write() {
     );
 }
 
+/// After an upgrade the note an earlier version wrote described a server that
+/// has gained tools since. `install` used to leave it, and `uninstall` refused
+/// to take it out, calling it a note the user had changed.
+#[test]
+fn install_replaces_the_note_an_earlier_version_wrote_and_uninstall_removes_it() {
+    let old = "## Code search\n\nThis repository is indexed by ripsem. To find where something is\nimplemented, call the `search` tool of the `ripsem` MCP server first, with an\nidentifier, an error message or a plain description of the behaviour. Each hit\nnames a file and a line range; read those lines rather than the whole file. Use\ngrep when every occurrence of a string is needed.\n";
+
+    let dir = TempDir::new();
+    dir.write("CLAUDE.md", &format!("# Project\n\n{old}"));
+    let done = ripsem(&dir.path, &["install", "claude-code"]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(
+        stdout(&done).contains("updated the ripsem note"),
+        "{}",
+        stdout(&done)
+    );
+    let now = std::fs::read_to_string(dir.path.join("CLAUDE.md")).unwrap();
+    assert!(now.contains("find_callers"), "{now}");
+    assert_eq!(
+        now.matches("This repository is indexed by ripsem.").count(),
+        1,
+        "the old note was replaced, not added to: {now}"
+    );
+    assert!(now.starts_with("# Project\n"), "{now}");
+
+    let out = ripsem(&dir.path, &["uninstall", "claude-code"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(dir.path.join("CLAUDE.md")).unwrap(),
+        "# Project\n"
+    );
+
+    // A note the user changed is still nobody else's to touch.
+    dir.write(
+        "CLAUDE.md",
+        "# Project\n\n## Code search\n\nThis repository is indexed by ripsem. Ask Ann first.\n",
+    );
+    let kept = ripsem(&dir.path, &["install", "claude-code"]);
+    assert!(kept.status.success(), "{}", stderr(&kept));
+    assert!(stdout(&kept).contains("left as it is"), "{}", stdout(&kept));
+    assert!(
+        std::fs::read_to_string(dir.path.join("CLAUDE.md"))
+            .unwrap()
+            .contains("Ask Ann first")
+    );
+    let refused = ripsem(&dir.path, &["uninstall", "claude-code"]);
+    assert!(refused.status.success(), "{}", stderr(&refused));
+    assert!(
+        stdout(&refused).contains("was changed after it was added"),
+        "{}",
+        stdout(&refused)
+    );
+}
+
 #[test]
 fn uninstall_takes_out_what_install_put_in_and_says_so() {
     let dir = TempDir::new();

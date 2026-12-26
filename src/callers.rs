@@ -162,7 +162,11 @@ const READ_AT_ONCE: usize = 64;
 pub fn find_upto(root: &Path, files: &[&str], query: &Query, wanted: usize) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for batch in files.chunks(READ_AT_ONCE) {
-        out.par_extend(batch.par_iter().flat_map_iter(|rel| in_file(root, rel, query)));
+        out.par_extend(
+            batch
+                .par_iter()
+                .flat_map_iter(|rel| in_file(root, rel, query)),
+        );
         if out.len() > wanted {
             break;
         }

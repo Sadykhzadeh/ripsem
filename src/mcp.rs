@@ -42,6 +42,17 @@ grep when every occurrence of a string is needed. To see who calls a function, o
 what a function calls, use the `find_callers` and `find_callees` tools rather than
 grepping for its name; `depth` on `find_callers` goes up to the callers of the callers.";
 
+/// The note as earlier versions wrote it, so an upgrade replaces one it wrote
+/// rather than leaving words that no longer describe the server. Every release
+/// up to 0.4.0 wrote the same text, so one entry covers them all.
+pub(crate) const OLDER_INSTRUCTIONS: [&str; 1] = [
+    "This repository is indexed by ripsem. To find where something is
+implemented, call the `search` tool of the `ripsem` MCP server first, with an
+identifier, an error message or a plain description of the behaviour. Each hit
+names a file and a line range; read those lines rather than the whole file. Use
+grep when every occurrence of a string is needed.",
+];
+
 /// A directory with a `.ripsem` data directory has opted in, through `ripsem
 /// init`, `index` or `install`, and its index is kept current while the server
 /// runs. Anywhere else, such as a home directory a client happened to start
