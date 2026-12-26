@@ -291,6 +291,181 @@ fn shebang_extension(text: &str) -> Option<&'static str> {
     }
 }
 
+/// A file that has more constructs than this open at once is read by line
+/// windows rather than by its grammar. Real sources stay far below it: of the
+/// 29,401 sources this limit was measured on, the deepest page had 128 elements
+/// open and the deepest other file 64 type arguments, while the files whose
+/// parse runs away open ten thousand and more.
+#[cfg(feature = "treesitter")]
+pub const MAX_NESTING: usize = 1024;
+
+/// Whether `text` has so many constructs open at once that its grammar would
+/// cost time and memory in the square of its length. See [`nesting_depth`].
+#[cfg(feature = "treesitter")]
+pub fn too_deeply_nested(text: &str, name: &str) -> bool {
+    nesting_depth(text, name) > MAX_NESTING
+}
+
+/// How many constructs `text` has open where it has most open, read from the
+/// bytes alone: type arguments in a language that has them, elements and
+/// comments in a page, and here-documents in a shell script. A grammar holds one
+/// stack entry per open construct of these kinds and copies that stack as it
+/// recovers, so the parse of a file that opens thousands of them costs time and
+/// memory in the square of its length; this counts them before the parse, in one
+/// pass, and the same way on every machine. Brackets are not among them: a file
+/// nested thousands of brackets deep parses in milliseconds, and the tree walk
+/// already leaves such a subtree to line windows.
+///
+/// A file taken for a runaway loses its declarations, so where the bytes leave a
+/// doubt the count is the lower one.
+#[cfg(feature = "treesitter")]
+pub fn nesting_depth(text: &str, name: &str) -> usize {
+    match name {
+        "html" => open_elements(text),
+        "bash" => open_here_documents(text),
+        "java" | "typescript" | "tsx" | "cpp" | "csharp" | "rust" | "php" | "scala" | "kotlin" => {
+            open_type_arguments(text)
+        }
+        _ => 0,
+    }
+}
+
+/// The deepest run of type arguments: `List<List<`, and not `a < b`, `a << b` or
+/// `#include <stdio.h>`, as an opening has a name on either side and no space.
+/// `i<n` has that too, so a `;`, `{` or `}` starts the count again: type
+/// arguments seldom hold one, and without it every such loop of a long file
+/// would add to the count.
+#[cfg(feature = "treesitter")]
+fn open_type_arguments(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut deepest = 0usize;
+    for (at, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' => {
+                let before = at.checked_sub(1).map_or(b' ', |i| bytes[i]);
+                let after = bytes.get(at + 1).copied().unwrap_or(b' ');
+                if (before.is_ascii_alphanumeric() || before == b'_')
+                    && (after.is_ascii_alphabetic() || after == b'_' || after == b'?')
+                {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+            }
+            b'>' => depth = depth.saturating_sub(1),
+            b';' | b'{' | b'}' => depth = 0,
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// The most here-documents a shell script has open at once: `cat <<EOF`,
+/// `cat <<-'EOF'` and `cat << EOF` up to the line that holds the word alone, and
+/// not `<<<`, nor the shift in a line with `((`.
+#[cfg(feature = "treesitter")]
+fn open_here_documents(text: &str) -> usize {
+    let mut words: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut open = 0usize;
+    let mut deepest = 0usize;
+    for line in text.lines() {
+        if let Some(count) = words.get_mut(line.trim_start_matches('\t'))
+            && *count > 0
+        {
+            *count -= 1;
+            open -= 1;
+            continue;
+        }
+        if line.contains("((") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(at) = rest.find("<<") {
+            rest = &rest[at + 2..];
+            if rest.starts_with('<') {
+                rest = rest.trim_start_matches('<');
+                continue;
+            }
+            let word = rest.strip_prefix('-').unwrap_or(rest).trim_start();
+            let word = word.trim_start_matches(['\'', '"', '\\']);
+            let end = word
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-' || c == '.'))
+                .unwrap_or(word.len());
+            if end > 0 {
+                *words.entry(&word[..end]).or_default() += 1;
+                open += 1;
+                deepest = deepest.max(open);
+            }
+        }
+    }
+    deepest
+}
+
+/// The deepest run of elements a page has open, or the number of comments it
+/// opens and never closes, whichever is larger. A void element, a tag that closes
+/// itself and a doctype open nothing, and neither does an element whose end tag
+/// may be left out, as a long page of `<p>` or `<li>` is an ordinary one. What a
+/// script or a style holds is not markup.
+#[cfg(feature = "treesitter")]
+fn open_elements(text: &str) -> usize {
+    const NOT_COUNTED: [&str; 31] = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr", "p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody",
+        "tfoot", "option", "optgroup", "colgroup", "caption", "rt", "rp", "body",
+    ];
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut deepest = 0usize;
+    let mut comments = 0usize;
+    let mut at = 0usize;
+    while let Some(found) = bytes[at..].iter().position(|&b| b == b'<') {
+        at += found + 1;
+        let closing = bytes.get(at) == Some(&b'/');
+        let start = at + usize::from(closing);
+        if bytes[at..].starts_with(b"!--") {
+            comments += 1;
+            continue;
+        }
+        if !bytes.get(start).is_some_and(u8::is_ascii_alphabetic) {
+            continue;
+        }
+        let Some(end) = bytes[start..].iter().position(|&b| b == b'>') else {
+            break;
+        };
+        let tag = &text[start..start + end];
+        at = start + end + 1;
+        let name = tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        if NOT_COUNTED.iter().any(|v| name.eq_ignore_ascii_case(v)) {
+            continue;
+        }
+        if closing {
+            depth = depth.saturating_sub(1);
+        } else if !tag.ends_with('/') {
+            depth += 1;
+            deepest = deepest.max(depth);
+            if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") {
+                // Up to the end tag, which the next round reads.
+                let mut from = at;
+                at = loop {
+                    let Some(close) = text[from..].find("</") else {
+                        break bytes.len();
+                    };
+                    from += close + 2;
+                    if bytes[from..].len() >= name.len()
+                        && bytes[from..from + name.len()].eq_ignore_ascii_case(name.as_bytes())
+                    {
+                        break from - 2;
+                    }
+                };
+            }
+        }
+    }
+    deepest.max(comments.saturating_sub(text.matches("-->").count()))
+}
+
 /// Whether a header uses what only C++ has: a `class`, `enum class`, `namespace`,
 /// `template`, `virtual` or `constexpr` opening a line, an access label, or a `::` path, outside comments and
 /// preprocessor lines.
@@ -429,6 +604,9 @@ pub fn page_styles(text: &str) -> Vec<Script> {
 
 #[cfg(feature = "treesitter")]
 fn page_bodies(text: &str, element: &str) -> Vec<Script> {
+    if too_deeply_nested(text, "html") {
+        return Vec::new();
+    }
     let Some(html) = detect(Path::new("page.html")) else {
         return Vec::new();
     };
@@ -600,6 +778,66 @@ mod tests {
             detect_text(Path::new("run.py"), text).map(|s| s.name),
             Some("python")
         );
+    }
+
+    /// The shapes whose parse runs away are counted, and ordinary code is not.
+    /// The depths of the real sources in the comment on [`MAX_NESTING`] were
+    /// measured with this function.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn nesting_is_counted_where_a_parse_runs_away() {
+        let times = |unit: &str, n: usize| unit.repeat(n);
+        assert_eq!(nesting_depth("List<List<List<Integer", "java"), 3);
+        assert_eq!(nesting_depth(&times("List<", 5_000), "java"), 4_999);
+        assert_eq!(nesting_depth(&times("Array<", 5_000), "typescript"), 4_999);
+        assert_eq!(nesting_depth(&times("<div>", 5_000), "html"), 5_000);
+        assert_eq!(nesting_depth(&times("<!--", 5_000), "html"), 5_000);
+        assert_eq!(nesting_depth(&times("cat <<A\n", 5_000), "bash"), 5_000);
+        // A line break after the `<` is a comparison cut in two, not an opening,
+        // and a file of those parses in milliseconds.
+        assert_eq!(nesting_depth(&times("List<\n", 5_000), "java"), 0);
+        // Ordinary code of each kind, including the spellings a count of `<` and
+        // `>` alone would take for an opening.
+        let java = "class A {\n  Map<String, List<Integer>> m;\n  boolean go(int a, int b) { return a < b && b > a; }\n}\n";
+        assert_eq!(nesting_depth(java, "java"), 2);
+        assert_eq!(
+            nesting_depth(
+                "std::cout << a << b;\nfor (int i = 0; i < n; i++) {}\n",
+                "cpp"
+            ),
+            0
+        );
+        assert_eq!(nesting_depth("#include <stdio.h>\n", "cpp"), 0);
+        assert_eq!(
+            nesting_depth("x=$(( 1 << 3 ))\ncat <<EOF\nhi\nEOF\n", "bash"),
+            1
+        );
+        let page = "<html><body><p>hi</p><br><img src=\"a.png\"><!-- a note --></body></html>\n";
+        assert_eq!(nesting_depth(page, "html"), 1);
+        // What a long ordinary file repeats adds nothing: loops written without
+        // spaces, here-documents that end, elements whose end tag is left out,
+        // and the comparisons of a page's script.
+        let loops = times("for (int i=0;i<n;i++) { a+=i<m ? 1 : 0; }\n", 5_000);
+        for name in ["java", "cpp", "typescript", "csharp", "php"] {
+            assert_eq!(nesting_depth(&loops, name), 1, "{name}");
+        }
+        let script = "cat <<EOF\nhi\nEOF\ncat <<-'END' | sh\n\thi\n\tEND\nread a <<<\"$b\"\n";
+        assert_eq!(nesting_depth(&times(script, 5_000), "bash"), 1);
+        assert_eq!(nesting_depth(&times("x=$((1<<n))\n", 5_000), "bash"), 0);
+        assert_eq!(nesting_depth(&times("cat << A\n", 5_000), "bash"), 5_000);
+        let list = format!("<html><ul>{}</ul>", times("<li>one<p>two\n", 5_000));
+        assert_eq!(nesting_depth(&list, "html"), 2);
+        let compact = format!(
+            "<SCRIPT>{}</SCRIPT><div></div>",
+            times("if(a<b)c();\n", 5_000)
+        );
+        assert_eq!(nesting_depth(&compact, "html"), 1);
+        // A language whose parse does not run away on nesting is not counted at
+        // all, however deep its brackets go.
+        assert_eq!(nesting_depth(&times("[", 5_000), "json"), 0);
+        assert_eq!(nesting_depth(&times("f(", 5_000), "c"), 0);
+        assert!(too_deeply_nested(&times("List<", MAX_NESTING + 2), "java"));
+        assert!(!too_deeply_nested(&times("List<", MAX_NESTING + 1), "java"));
     }
 
     #[cfg(feature = "treesitter")]

@@ -73,8 +73,14 @@ fn chunk_parts(
 /// The tree of `text`. A C or C++ file that does not parse is parsed again with its `#if`, `#else`,
 /// `#endif`, `#line` and `#pragma` lines blanked, as braces opened in one branch and closed after the
 /// `#endif`, or a `#line` inside an initializer, leave the grammar lost; the second tree is kept when it
-/// has no error. Both read the same offsets.
+/// has no error. Both read the same offsets. A file that opens thousands of
+/// constructs and closes none of them is not parsed at all, as the grammar would
+/// cost time and memory in the square of its length; see
+/// [`crate::lang::too_deeply_nested`].
 pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
+    if crate::lang::too_deeply_nested(text, spec.name) {
+        return None;
+    }
     let mut parser = Parser::new();
     parser.set_language(&spec.language).ok()?;
     let negated = (spec.name == "bash")
@@ -2686,6 +2692,65 @@ mod tests {
         }
         let shallow = format!("const x = {}1{};\n", "[".repeat(100), "]".repeat(100));
         assert!(!chunk_source("c.js", &shallow, 50).is_empty());
+    }
+
+    /// A file that opens thousands of type arguments, elements, comments or
+    /// here-documents and closes none of them takes quadratic time and memory to
+    /// parse, enough that one 100 KB file leaves a repository with no index at
+    /// all. Such a file is not parsed; its lines are cut into windows, as a file
+    /// in a language with no grammar is.
+    #[test]
+    fn a_file_that_opens_thousands_of_constructs_is_not_parsed() {
+        let deep = crate::lang::MAX_NESTING + 2;
+        for (file, src) in [
+            (
+                "A.java",
+                format!("class A {{\n{}\n}}\n", "List<".repeat(deep)),
+            ),
+            ("a.ts", format!("let x: {}\n", "Array<".repeat(deep))),
+            ("a.html", format!("<html>\n{}\n", "<div>".repeat(deep))),
+            ("a.html", format!("<html>\n{}\n", "<!--".repeat(deep))),
+            ("a.sh", format!("#!/bin/sh\n{}", "cat <<A\n".repeat(deep))),
+        ] {
+            let spec = crate::lang::detect(Path::new(file)).unwrap();
+            assert!(parse(&src, &spec).is_none(), "{file}");
+            assert!(chunk(&src, &spec, 50, 4).is_none(), "{file}");
+        }
+        // The same constructs, within the limit, are read as ever.
+        for (file, src) in [
+            (
+                "A.java",
+                format!(
+                    "class A {{\n  {}Integer{} m;\n  void go() {{}}\n}}\n",
+                    "List<".repeat(100),
+                    ">".repeat(100)
+                ),
+            ),
+            (
+                "a.html",
+                format!(
+                    "{}<p>hi</p>{}\n",
+                    "<div>".repeat(100),
+                    "</div>".repeat(100)
+                ),
+            ),
+            ("a.sh", format!("{}\n", "cat <<A\nhi\nA\n".repeat(100))),
+        ] {
+            let spec = crate::lang::detect(Path::new(file)).unwrap();
+            assert!(parse(&src, &spec).is_some(), "{file}");
+        }
+        let spec = crate::lang::detect(Path::new("A.java")).unwrap();
+        let src = format!(
+            "class A {{\n  {}Integer{} m;\n  void go() {{}}\n}}\n",
+            "List<".repeat(100),
+            ">".repeat(100)
+        );
+        let named: Vec<String> = chunk(&src, &spec, 50, 4)
+            .unwrap()
+            .iter()
+            .flat_map(|c| c.declarations.iter().map(|d| d.symbol.name.clone()))
+            .collect();
+        assert!(named.iter().any(|name| name == "A::go"), "{named:?}");
     }
 
     #[test]
