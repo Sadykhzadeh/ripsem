@@ -288,18 +288,6 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
     (!is_network(&path)).then_some(path)
 }
 
-/// Keeps one searcher open across requests, taking it as soon as an index
-/// exists. The server often starts before the first `ripsem index` finishes;
-/// once it has the index it only re-reads the file when it changes.
-///
-/// `tried` holds the mtimes of the index and the config at the last failed
-/// attempt. Opening decodes the whole file and can fail for a lasting reason
-/// (another model, an older format), so a retry waits for either to change.
-///
-/// `ripsem model` followed by `ripsem index` rebuilds the index for
-/// another model while the server runs. The held index cannot take it, so the
-/// configuration is read again, and when it names another model or backend the
-/// server opens the new index under it.
 /// Starts keeping the index of `config`'s project current, and says whether it
 /// did. `watched` is the project this server already keeps current, so no
 /// directory gets a second watcher. A directory without a `.ripsem` data
@@ -314,6 +302,18 @@ fn keep_current(config: &Config, watched: &mut Option<PathBuf>, watch: &impl Fn(
     true
 }
 
+/// Keeps one searcher open across requests, taking it as soon as an index
+/// exists. The server often starts before the first `ripsem index` finishes;
+/// once it has the index it only re-reads the file when it changes.
+///
+/// `tried` holds the mtimes of the index and the config at the last failed
+/// attempt. Opening decodes the whole file and can fail for a lasting reason
+/// (another model, an older format), so a retry waits for either to change.
+///
+/// `ripsem model` followed by `ripsem index` rebuilds the index for
+/// another model while the server runs. The held index cannot take it, so the
+/// configuration is read again, and when it names another model or backend the
+/// server opens the new index under it.
 fn hold_the_index(
     session: &mut Option<pipeline::Searcher>,
     tried: &mut Option<[Option<std::time::SystemTime>; 2]>,
