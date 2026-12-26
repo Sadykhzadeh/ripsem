@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0
+## 0.5.0 (2026-12-27)
 
 Declarations and calls: a new `callees` command, and the 362 entries below, most of them about what `outline`, `symbol`, `callers` and search find in each language. The main points:
 
