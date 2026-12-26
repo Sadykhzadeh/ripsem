@@ -1016,8 +1016,12 @@ fn cmd_status(root: &Path, as_json: bool, verify: bool) -> Result<()> {
 
 /// `n` with its noun, in the plural unless `n` is 1: "1 file", "3 files".
 pub(crate) fn plural(n: usize, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
+    if n == 1 {
+        return format!("1 {noun}");
+    }
+    // "directory" is the one noun here that does not take a plain "s".
+    match noun.strip_suffix('y') {
+        Some(stem) if !stem.ends_with(['a', 'e', 'i', 'o', 'u']) => format!("{n} {stem}ies"),
         _ => format!("{n} {noun}s"),
     }
 }
@@ -2497,41 +2501,65 @@ fn check_inside_root(root: &Path, path: &Path) -> Result<()> {
 /// names ripsem in passing does not contain it.
 const NOTE_MARKER: &str = "This repository is indexed by ripsem.";
 
-/// The file `install` adds its note to, and the note.
-fn note_for(root: &Path, target: &InstallCmd) -> (PathBuf, String) {
+/// The file `install` adds its note to, this version's note, and the notes
+/// earlier versions wrote there.
+fn notes_for(root: &Path, target: &InstallCmd) -> (PathBuf, String, Vec<String>) {
+    let (path, note) = note_for(root, target, mcp::INSTRUCTIONS);
+    let older = mcp::OLDER_INSTRUCTIONS
+        .iter()
+        .map(|text| note_for(root, target, text).1)
+        .collect();
+    (path, note, older)
+}
+
+/// Where one of `notes` stands in `text`, as `install` wrote it with either
+/// line break: where it starts, how long it is, and that line break. The notes
+/// are tried in the order given, this version's first.
+fn note_span(text: &str, notes: &[String]) -> Option<(usize, usize, &'static str)> {
+    notes.iter().find_map(|note| {
+        ["\n", "\r\n"].into_iter().find_map(|newline| {
+            let note = note.replace('\n', newline);
+            text.find(&note).map(|at| (at, note.len(), newline))
+        })
+    })
+}
+
+/// The file `install` adds its note to, and the note as it reads with
+/// `instructions` in it.
+fn note_for(root: &Path, target: &InstallCmd, instructions: &str) -> (PathBuf, String) {
     match target {
         InstallCmd::ClaudeCode => (
             root.join("CLAUDE.md"),
-            format!("## Code search\n\n{}\n", mcp::INSTRUCTIONS),
+            format!("## Code search\n\n{}\n", instructions),
         ),
         InstallCmd::Cursor => (
             root.join(".cursor/rules/ripsem.mdc"),
             format!(
                 "---\ndescription: Finding code in this repository\nalwaysApply: true\n---\n\n{}\n",
-                mcp::INSTRUCTIONS
+                instructions
             ),
         ),
         InstallCmd::Vscode => (
             root.join(".github/copilot-instructions.md"),
-            format!("## Code search\n\n{}\n", mcp::INSTRUCTIONS),
+            format!("## Code search\n\n{}\n", instructions),
         ),
         InstallCmd::Gemini => (
             root.join("GEMINI.md"),
-            format!("## Code search\n\n{}\n", mcp::INSTRUCTIONS),
+            format!("## Code search\n\n{}\n", instructions),
         ),
         InstallCmd::OpenCode | InstallCmd::Codex => (
             root.join("AGENTS.md"),
-            format!("## Code search\n\n{}\n", mcp::INSTRUCTIONS),
+            format!("## Code search\n\n{}\n", instructions),
         ),
         InstallCmd::Roo => (
             root.join(".roo/rules/ripsem.md"),
-            format!("## Code search\n\n{}\n", mcp::INSTRUCTIONS),
+            format!("## Code search\n\n{}\n", instructions),
         ),
     }
 }
 
 fn add_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
-    let (path, note) = note_for(root, target);
+    let (path, note, older) = notes_for(root, target);
     check_inside_root(root, &path)?;
     let existing = match crate::config::read_config(&path) {
         Ok(text) => text,
@@ -2539,8 +2567,29 @@ fn add_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("reading {}", show_path(&path))),
     };
     if existing.contains(NOTE_MARKER) {
+        // The note of an earlier version is replaced, so an upgrade leaves the
+        // file saying what this version's server can do. A note the user
+        // changed matches none of them and is left as it is.
+        let Some((at, len, newline)) = note_span(&existing, &older) else {
+            out!(
+                "{} already has the ripsem note; left as it is",
+                show_path(&path)
+            );
+            return Ok(());
+        };
+        let text = format!(
+            "{}{}{}",
+            &existing[..at],
+            note.replace('\n', newline),
+            &existing[at + len..]
+        );
+        put(&path, &text, dry)?;
         out!(
-            "{} already has the ripsem note; left as it is",
+            "{} the ripsem note in {} to this version's",
+            match dry {
+                true => "would update",
+                false => "updated",
+            },
             show_path(&path)
         );
         return Ok(());
@@ -3000,7 +3049,7 @@ fn without_codex_table(text: &str) -> Result<Option<Edited>, String> {
 /// Takes the ripsem note out of the agent's notes file. The result says whether
 /// there was one to take out, or would be.
 fn remove_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<bool> {
-    let (path, note) = note_for(root, target);
+    let (path, note, older) = notes_for(root, target);
     check_inside_root(root, &path)?;
     let text = match crate::config::read_config(&path) {
         Ok(text) => text,
@@ -3014,12 +3063,10 @@ fn remove_note(root: &Path, target: &InstallCmd, dry: bool) -> Result<bool> {
         out!("{} has no ripsem note; left as it is", show_path(&path));
         return Ok(false);
     }
-    // The note is found as `install` wrote it, with either line break.
-    let found = ["\n", "\r\n"].into_iter().find_map(|newline| {
-        let note = note.replace('\n', newline);
-        text.find(&note).map(|at| (at, note.len(), newline))
-    });
-    let Some((at, len, newline)) = found else {
+    // The note of an earlier version is taken out too, so a note nobody
+    // touched is never left behind by an upgrade.
+    let notes: Vec<String> = std::iter::once(note).chain(older).collect();
+    let Some((at, len, newline)) = note_span(&text, &notes) else {
         out!(
             "the ripsem note in {} was changed after it was added; remove it by hand",
             show_path(&path)
@@ -3143,6 +3190,9 @@ mod tests {
         assert_eq!(plural(1, "chunk"), "1 chunk");
         assert_eq!(plural(0, "file"), "0 files");
         assert_eq!(plural(3, "file"), "3 files");
+        assert_eq!(plural(1, "directory"), "1 directory");
+        assert_eq!(plural(3, "directory"), "3 directories");
+        assert_eq!(plural(2, "day"), "2 days");
     }
 
     #[test]

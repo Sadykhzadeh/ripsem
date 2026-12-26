@@ -1349,6 +1349,53 @@ fn pages_are_disjoint_and_together_make_one_big_page() {
     assert_eq!(joined, places(&big.hits));
 }
 
+/// A long declaration is reported as the whole of itself, which covers the
+/// records inside it, and those records are what ranks next. The page has to
+/// be filled from further down the ranking: ending it early says that nothing
+/// follows, and the next offset then says the same.
+#[cfg(feature = "treesitter")]
+#[test]
+fn a_page_whose_next_places_lie_inside_the_first_hit_is_filled_from_deeper() {
+    let dir = TempDir::new();
+    let mut store = String::from("export function createStore(reducer) {\n");
+    for k in 0..14 {
+        store.push_str(&format!(
+            "  function storeAction{k}(store) {{\n    // create store reducer action\n"
+        ));
+        for i in 0..42 {
+            store.push_str(&format!("    const store{k}_{i} = reducer(store, {i});\n"));
+        }
+        store.push_str("    return store;\n  }\n\n");
+    }
+    store.push_str("  return { storeAction0 };\n}\n");
+    dir.write("store.js", &store);
+    for k in 0..12 {
+        dir.write(
+            &format!("use{k}.js"),
+            &format!("export function openPage{k}(a) {{\n  const store = a.reducer;\n  return store;\n}}\n"),
+        );
+    }
+    let config = config_for(&dir.path);
+    pipeline::index_repo(&config, false).unwrap();
+
+    let big = pipeline::search_page(&config, "createStore", 50, 0, None, None).unwrap();
+    assert_eq!(big.hits.len(), 13);
+    assert!(big.next.is_none());
+
+    let first = pipeline::search_page(&config, "createStore", 5, 0, None, None).unwrap();
+    assert_eq!(places(&first.hits), places(&big.hits[..5]));
+    assert!(first.next.is_some(), "eight more places follow this page");
+
+    let second = pipeline::search_page(&config, "createStore", 5, 5, None, None).unwrap();
+    assert_eq!(places(&second.hits), places(&big.hits[5..10]));
+
+    // The same with a pattern that all of these places match.
+    let text = regex::Regex::new("store").unwrap();
+    let matching = pipeline::search_page(&config, "createStore", 5, 0, None, Some(&text)).unwrap();
+    assert_eq!(places(&matching.hits), places(&big.hits[..5]));
+    assert!(matching.next.is_some());
+}
+
 #[test]
 fn an_offset_past_the_last_hit_is_an_empty_page() {
     let dir = TempDir::new();

@@ -164,6 +164,13 @@ const FULL_BYTES: usize = 3000;
 /// above them covers.
 const SPARE_HITS: usize = 5;
 
+/// How many times deeper a page that came back short is ranked next round. A
+/// page that lost a few hits to a wider one fills on the second round; one
+/// whose whole first stretch was covered needs the index to be used up before
+/// it can be called the last page, and gets there in a few rounds rather than
+/// one scan per hit.
+const DEEPER: usize = 4;
+
 /// How deep into the ranking a text pattern looks, in places, and the factor
 /// of the end of the page it grows by when a page reaches further. Each place
 /// costs a read of its file, once per file, so this is a few hundred reads at
@@ -347,7 +354,8 @@ fn update_index(
     let mut prev_floor = None;
     let mut embedded_since_floor = 0;
     let mut reusable = false;
-    let mut recut: Vec<Record> = Vec::new();
+    let mut recut: HashMap<String, Vec<Record>> = HashMap::new();
+    let mut recut_from = None;
     let mut prev_order: Vec<String> = Vec::new();
     let mut prev_empties = Vec::new();
     if let Some(prev) = prev
@@ -356,23 +364,15 @@ fn update_index(
     {
         prev_floor = prev.noise_floor;
         embedded_since_floor = prev.embedded_since_floor;
+        prev_empties = prev.empties;
         if prev.chunking == chunking {
             reusable = true;
             prev_ann = prev.ann;
-            prev_empties = prev.empties;
             prev_order = file_order(&prev.records);
-            // Looked up by `&str`, so a path is copied once per file rather
-            // than once per record.
-            for record in prev.records {
-                match prev_chunks.get_mut(record.path.as_str()) {
-                    Some(records) => records.push(record),
-                    None => {
-                        prev_chunks.insert(record.path.to_string(), vec![record]);
-                    }
-                }
-            }
+            prev_chunks = by_file(prev.records);
         } else {
-            recut = prev.records;
+            recut_from = Some(prev.chunking);
+            recut = by_file(prev.records);
         }
     }
     let prev_hash: HashMap<&str, u64> = prev_chunks
@@ -399,7 +399,7 @@ fn update_index(
         .iter()
         .filter(|(path, _)| !unchanged.contains(path.as_str()))
         .flat_map(|(_, records)| records)
-        .chain(&recut)
+        .chain(recut.values().flatten())
         .map(|r| (r.text_hash, r.vector.clone()))
         .collect();
 
@@ -424,45 +424,7 @@ fn update_index(
                 if !changed && prev_chunks.contains_key(&rel) {
                     return Prepared::Unchanged(rel, *stat);
                 }
-                let Ok(bytes) = std::fs::read(path) else {
-                    return Prepared::Skipped;
-                };
-                let text = walk::decode_text(&bytes);
-                let chunks = chunk::chunk_source(path, &text, config);
-                if chunks.is_empty() {
-                    return Prepared::Empty(rel, hash, *stat);
-                }
-                let pending = chunks
-                    .into_iter()
-                    .map(|c| {
-                        let label = c
-                            .symbol
-                            .as_ref()
-                            .filter(|s| !s.is_heading())
-                            .map(|s| s.label());
-                        let input = embed::document_input(&rel, label.as_deref(), &c.text);
-                        let text_hash = fingerprint::content_hash(input.as_bytes());
-                        let pending = Pending {
-                            path: rel.clone(),
-                            start_line: c.start_line,
-                            end_line: c.end_line,
-                            snippet: truncate(&dedent(&c.text), SNIPPET_BYTES),
-                            file_hash: hash,
-                            stat: *stat,
-                            terms: crate::lexical::TermVector::new(
-                                &c.text,
-                                &rel,
-                                c.symbol.as_ref().map(|s| s.name.as_str()),
-                            ),
-                            symbol: c.symbol,
-                            declarations: c.declarations,
-                            text_hash,
-                            vector: known_vectors.get(&text_hash).cloned(),
-                        };
-                        (pending, input)
-                    })
-                    .collect();
-                Prepared::Cut(pending)
+                prepare_file(config, path, rel, hash, *stat, &known_vectors)
             })
             .collect();
 
@@ -504,18 +466,34 @@ fn update_index(
                 // holds for them, so a search meanwhile still finds them.
                 let carried: Vec<Record> = scanned[done..]
                     .iter()
-                    .filter_map(|&(i, _, _)| prev_chunks.get(&relative(&config.root, &files[i].0)))
+                    .filter_map(|&(i, _, _)| {
+                        let rel = relative(&config.root, &files[i].0);
+                        prev_chunks.get(&rel).or_else(|| recut.get(&rel))
+                    })
                     .flatten()
                     .cloned()
                     .collect();
                 let kept = index.records.len();
                 index.records.extend(carried);
-                index.empties = empties.clone();
+                // A run that is cutting every file again carries records made
+                // under the settings it is leaving, so it saves the index
+                // under those: the next run cuts every file again and keeps
+                // the vector of every chunk whose text it still holds, rather
+                // than taking the files this one never reached for gone.
+                let settings = match recut_from {
+                    Some(before) => std::mem::replace(&mut index.chunking, before),
+                    None => chunking,
+                };
+                index.empties = match recut_from {
+                    Some(_) => prev_empties.clone(),
+                    None => empties.clone(),
+                };
                 index.noise_floor = prev_floor;
                 index.embedded_since_floor = embedded_since_floor + queue.embedded;
                 let began = std::time::Instant::now();
                 index.save(&config.index_path())?;
                 save_took = began.elapsed();
+                index.chunking = settings;
                 index.records.truncate(kept);
                 saved = embedded;
                 last_save = std::time::Instant::now();
@@ -589,6 +567,82 @@ fn update_index(
 
     let saved = index.save(&config.index_path());
     Ok((stats, Some(index), saved))
+}
+
+/// Groups records by the file they came from. Looked up by `&str`, so a path
+/// is copied once per file rather than once per record.
+fn by_file(records: Vec<Record>) -> HashMap<String, Vec<Record>> {
+    let mut by_path: HashMap<String, Vec<Record>> = HashMap::new();
+    for record in records {
+        match by_path.get_mut(record.path.as_str()) {
+            Some(held) => held.push(record),
+            None => {
+                by_path.insert(record.path.to_string(), vec![record]);
+            }
+        }
+    }
+    by_path
+}
+
+/// Reads and cuts one file of a build, taking the vector of every chunk whose
+/// text has one already. `hash` and `stat` are what the walk saw. The bytes
+/// read here are the bytes that are cut, so they decide the hash that is
+/// stored: a file written between the walk and this read would otherwise be
+/// indexed under the hash of text it no longer holds, and every later run would
+/// trust that text. A stat of unknown then has the next run read the file
+/// again, so the index converges on whatever the file settles at.
+fn prepare_file(
+    config: &Config,
+    path: &Path,
+    rel: String,
+    hash: u64,
+    stat: FileStat,
+    known_vectors: &HashMap<u64, crate::quant::QuantizedVector>,
+) -> Prepared {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Prepared::Skipped;
+    };
+    let read_hash = fingerprint::content_hash(&bytes);
+    let (hash, stat) = match read_hash == hash {
+        true => (hash, stat),
+        false => (read_hash, FileStat::UNKNOWN),
+    };
+    let text = walk::decode_text(&bytes);
+    let chunks = chunk::chunk_source(path, &text, config);
+    if chunks.is_empty() {
+        return Prepared::Empty(rel, hash, stat);
+    }
+    let pending = chunks
+        .into_iter()
+        .map(|c| {
+            let label = c
+                .symbol
+                .as_ref()
+                .filter(|s| !s.is_heading())
+                .map(|s| s.label());
+            let input = embed::document_input(&rel, label.as_deref(), &c.text);
+            let text_hash = fingerprint::content_hash(input.as_bytes());
+            let pending = Pending {
+                path: rel.clone(),
+                start_line: c.start_line,
+                end_line: c.end_line,
+                snippet: truncate(&dedent(&c.text), SNIPPET_BYTES),
+                file_hash: hash,
+                stat,
+                terms: crate::lexical::TermVector::new(
+                    &c.text,
+                    &rel,
+                    c.symbol.as_ref().map(|s| s.name.as_str()),
+                ),
+                symbol: c.symbol,
+                declarations: c.declarations,
+                text_hash,
+                vector: known_vectors.get(&text_hash).cloned(),
+            };
+            (pending, input)
+        })
+        .collect();
+    Prepared::Cut(pending)
 }
 
 /// A file with nothing to index: its path, content hash and stat.
@@ -1208,7 +1262,7 @@ pub fn open(config: &Config) -> Result<Searcher> {
 fn open_with(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Searcher> {
     let index_path = config.index_path();
     if !index_path.exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     // Taken before the decode: a rebuild landing during it leaves a newer
     // mtime than the one recorded, so the next refresh still picks it up.
@@ -1398,24 +1452,62 @@ impl Searcher {
         let terms = crate::lexical::query_terms(query);
         let names = crate::lexical::query_names(query);
         let words = query_words(query);
+        Ok(self.page_of(limit, offset, text, &names, &words, |k| {
+            self.ranked(&qv, &terms, &names, k, scope)
+        }))
+    }
+
+    /// The page `offset` to `offset + limit` of a ranking, taken deeper
+    /// whenever the page comes back short. `rank` gives the best `k` places;
+    /// [`Searcher::places`] then drops those a wider hit already covers and
+    /// those whose file has changed, so the best `k` places can hold fewer
+    /// than one page of them. Without going deeper, a short page is
+    /// indistinguishable from the end of the results, which is what the caller
+    /// is told it is.
+    ///
+    /// A `text` pattern is still tried on no more places than [`TEXT_DEPTH`]
+    /// says, since each costs a read of its file: a page that is short because
+    /// few of them match stays short.
+    fn page_of(
+        &self,
+        limit: usize,
+        offset: usize,
+        text: Option<&Regex>,
+        names: &[TermHash],
+        words: &[String],
+        rank: impl Fn(usize) -> Vec<crate::index::Hit>,
+    ) -> Page {
         let end = offset.saturating_add(limit);
         // Chunk text is not in memory when the ranking is cut, so a pattern
         // is tried on a deeper stretch of it than the page asks for.
-        let wanted = match text {
-            Some(_) => end.saturating_mul(TEXT_DEPTH_FACTOR).max(TEXT_DEPTH),
-            None => end,
-        };
-        let k = wanted.saturating_add(SPARE_HITS);
-
-        let mut hits = self.ranked(&qv, &terms, &names, k, scope);
-        let mut stale = Vec::new();
-        if let Some(text) = text {
-            (hits, stale) = self.matching(hits, text, end.saturating_add(SPARE_HITS));
+        let text_depth = end
+            .saturating_mul(TEXT_DEPTH_FACTOR)
+            .max(TEXT_DEPTH)
+            .saturating_add(SPARE_HITS);
+        // No ranking holds more places than the index holds records, so this
+        // is the depth at which the results are certainly used up.
+        let deepest = self.index.records.len();
+        let mut needed = end.saturating_add(SPARE_HITS);
+        loop {
+            // Fewer hits than were asked for are all there are to have.
+            let (hits, stale, more) = match text {
+                Some(text) => {
+                    let (hits, stale) = self.matching(rank(text_depth), text, needed);
+                    let more = hits.len() >= needed;
+                    (hits, stale, more)
+                }
+                None => {
+                    let hits = rank(needed);
+                    let more = hits.len() >= needed && needed < deepest;
+                    (hits, Vec::new(), more)
+                }
+            };
+            let page = with_stale(self.places(hits, names, words, offset, end), stale);
+            if !more || page.hits.len() >= limit {
+                return page;
+            }
+            needed = needed.saturating_mul(DEEPER);
         }
-        Ok(with_stale(
-            self.places(hits, &names, &words, offset, end),
-            stale,
-        ))
     }
 
     /// The page of places nearest to the code at `target`. The chunks the
@@ -1508,23 +1600,14 @@ impl Searcher {
         }
         check_scope(&self.root, &self.index, scope, &[])?;
 
-        let end = offset.saturating_add(limit);
-        let wanted = match text {
-            Some(_) => end.saturating_mul(TEXT_DEPTH_FACTOR).max(TEXT_DEPTH),
-            None => end,
-        };
-        let k = wanted.saturating_add(SPARE_HITS);
-        let mut hits = self.index.similar(
-            &query,
-            k,
-            |r| same_file(&r.path, &target.path) && covered(r),
-            scope,
-        );
-        let mut stale = Vec::new();
-        if let Some(text) = text {
-            (hits, stale) = self.matching(hits, text, end.saturating_add(SPARE_HITS));
-        }
-        Ok(with_stale(self.places(hits, &[], &[], offset, end), stale))
+        Ok(self.page_of(limit, offset, text, &[], &[], |k| {
+            self.index.similar(
+                &query,
+                k,
+                |r| same_file(&r.path, &target.path) && covered(r),
+                scope,
+            )
+        }))
     }
 
     /// The indexed files `scope` admits that lie under one of `prefixes`, or
@@ -1584,8 +1667,11 @@ impl Searcher {
         note: bool,
     ) -> Result<CallPage> {
         let names = self.files_to_read(scope, prefixes)?;
-        let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
+        // One more call than the page shows says that another page follows, and
+        // reading the files it would take to find further calls answers nothing
+        // that is asked here.
+        let found = crate::callers::find_upto(&self.root, &names, query, end);
         let (declared, other_case, stale) = match found.is_empty() && offset == 0 {
             true => match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
                 Ok(Definitions {
@@ -2020,7 +2106,7 @@ struct Current {
 
 fn open_current(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Current> {
     if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     let refreshed = refresh(config, &[]);
     let searcher = match refreshed.index {
@@ -2354,7 +2440,7 @@ pub fn outline_once(config: &Config, path: &str) -> Result<Vec<Declaration>> {
 
 fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declaration>> {
     if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     let index = match refresh(config, &[path.to_string()]).index {
         Some(index) => index,
@@ -2485,7 +2571,7 @@ fn definitions_in(
     exiting: bool,
 ) -> Result<Definitions> {
     if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     let refreshed = refresh(config, &[]);
     let mut index = match refreshed.index {
@@ -2713,6 +2799,17 @@ fn refresh(config: &Config, rehash: &[String]) -> Refreshed {
                 failed: true,
             }
         }
+    }
+}
+
+/// There is no index file. A server keeps the index current in a thread of
+/// its own, so when that failed, its reason is why there is none and nothing
+/// else would reach whoever asked.
+fn no_index_yet(config: &Config) -> anyhow::Error {
+    let advice = "no index yet; run `ripsem index` in this directory first";
+    match crate::watch::last_failure(&config.root) {
+        Some(why) => anyhow::anyhow!("{advice}. Building it here failed: {why}"),
+        None => anyhow::anyhow!("{advice}"),
     }
 }
 
@@ -3269,6 +3366,116 @@ mod tests {
         let (stats, updated) = index_and_keep(&config, false, &[], Pace::default()).unwrap();
         assert_eq!(stats.embedded, 1);
         assert_eq!(updated.unwrap().encode_body().unwrap(), on_disk());
+    }
+
+    /// Each place a pattern is tried on costs a read of its file, so a pattern
+    /// that nothing matches is given up at the depth `TEXT_DEPTH` says, and
+    /// not after every file of the repository has been read.
+    #[test]
+    fn a_pattern_nothing_matches_is_not_tried_on_the_whole_index() {
+        let dir = crate::testutil::TempDir::new();
+        for i in 0..TEXT_DEPTH * 2 {
+            dir.write(&format!("f{i}.rs"), &format!("fn step{i}() {{}}\n"));
+        }
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+        let searcher = open(&config).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let absent = Regex::new("no such text").unwrap();
+        let page = searcher.page_of(5, 0, Some(&absent), &[], &[], |k| {
+            asked.borrow_mut().push(k);
+            (0..k.min(searcher.index.records.len()))
+                .map(|record_idx| crate::index::Hit {
+                    record_idx,
+                    score: 1.0,
+                })
+                .collect()
+        });
+        assert!(page.hits.is_empty());
+        assert_eq!(asked.into_inner(), [TEXT_DEPTH + SPARE_HITS]);
+    }
+
+    /// A file written between the walk that hashed it and the read that cuts
+    /// it: the records hold the text that was cut, so they have to hold the
+    /// hash of that text, and a stat that sends the next run back to the file.
+    #[test]
+    fn a_file_cut_from_other_bytes_than_the_walk_hashed_is_stored_under_the_bytes_that_were_cut() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() {}\n");
+        dir.write("blank.rs", "\n\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        let walked = |name: &str| {
+            let path = dir.path().join(name);
+            let stat = FileStat::of(&std::fs::metadata(&path).unwrap());
+            let hash = fingerprint::content_hash(&std::fs::read(&path).unwrap());
+            (path, hash, stat)
+        };
+
+        let (path, hash, stat) = walked("a.rs");
+        let elsewhere = fingerprint::content_hash(b"fn alpha() { something_else() }\n");
+        let known = HashMap::new();
+        let moved = prepare_file(&config, &path, "a.rs".into(), elsewhere, stat, &known);
+        let Prepared::Cut(chunks) = moved else {
+            panic!("a.rs holds a declaration, so it is cut");
+        };
+        assert_eq!(chunks[0].0.file_hash, hash, "the hash of what was cut");
+        assert_eq!(chunks[0].0.stat, FileStat::UNKNOWN, "read again next run");
+
+        let still = prepare_file(&config, &path, "a.rs".into(), hash, stat, &known);
+        let Prepared::Cut(chunks) = still else {
+            panic!("a.rs holds a declaration, so it is cut");
+        };
+        assert_eq!((chunks[0].0.file_hash, chunks[0].0.stat), (hash, stat));
+
+        let (path, hash, stat) = walked("blank.rs");
+        let moved = prepare_file(&config, &path, "blank.rs".into(), elsewhere, stat, &known);
+        let Prepared::Empty(_, stored, kept) = moved else {
+            panic!("a blank file is cut into nothing");
+        };
+        assert_eq!((stored, kept), (hash, FileStat::UNKNOWN));
+    }
+
+    /// A release that cuts files differently reads every file again. Stopping
+    /// that run has to leave the records of the files it never reached where
+    /// the next run can take their vectors up, not an index that looks
+    /// complete and sends the next run to the model for everything.
+    #[test]
+    fn a_stopped_recut_keeps_the_records_of_the_files_it_did_not_reach() {
+        let dir = crate::testutil::TempDir::new();
+        for i in 0..10 {
+            dir.write(
+                &format!("f{i}.rs"),
+                &format!("fn item_{i}() {{ gravel_{i}() }}\n"),
+            );
+        }
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+        let before = chunk_keys(&config);
+
+        let after = Config {
+            max_chunk_lines: config.max_chunk_lines + 10,
+            ..config.clone()
+        };
+        let halted = Pace {
+            every: std::time::Duration::ZERO,
+            halt_after: Some(4),
+        };
+        assert!(index_and_keep(&after, false, &[], halted).is_err());
+        assert_eq!(chunk_keys(&after), before, "every file still answers");
+
+        let (stats, _) = index_and_keep(&after, false, &[], Pace::default()).unwrap();
+        assert_eq!(stats.embedded, 10, "every file is cut again");
+        assert_eq!(stats.vectors, 0, "and none of it goes to the model again");
+        assert_eq!(chunk_keys(&after), before);
     }
 
     fn chunk_keys(config: &Config) -> Vec<(String, usize, usize, u64, u64)> {

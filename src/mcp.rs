@@ -42,6 +42,17 @@ grep when every occurrence of a string is needed. To see who calls a function, o
 what a function calls, use the `find_callers` and `find_callees` tools rather than
 grepping for its name; `depth` on `find_callers` goes up to the callers of the callers.";
 
+/// The note as earlier versions wrote it, so an upgrade replaces one it wrote
+/// rather than leaving words that no longer describe the server. Every release
+/// up to 0.4.0 wrote the same text, so one entry covers them all.
+pub(crate) const OLDER_INSTRUCTIONS: [&str; 1] = [
+    "This repository is indexed by ripsem. To find where something is
+implemented, call the `search` tool of the `ripsem` MCP server first, with an
+identifier, an error message or a plain description of the behaviour. Each hit
+names a file and a line range; read those lines rather than the whole file. Use
+grep when every occurrence of a string is needed.",
+];
+
 /// A directory with a `.ripsem` data directory has opted in, through `ripsem
 /// init`, `index` or `install`, and its index is kept current while the server
 /// runs. Anywhere else, such as a home directory a client happened to start
@@ -68,10 +79,8 @@ fn serve_on(
     mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> Result<()> {
-    let watching = config.data_dir().is_dir();
-    if watching {
-        watch(config.clone());
-    }
+    let mut watched = None;
+    let watching = keep_current(&config, &mut watched, &watch);
     let mut roots = Roots {
         follow: !explicit && !watching,
         ..Default::default()
@@ -118,10 +127,12 @@ fn serve_on(
                         session = None;
                         tried = None;
                     }
-                    if dir == config.root && config.data_dir().is_dir() {
-                        watch(config.clone());
-                        roots.follow = false;
-                    }
+                }
+                // `ripsem index` or `ripsem init` may have been run beside the
+                // server since the last message, here or in a root the client
+                // has just named.
+                if keep_current(&config, &mut watched, &watch) {
+                    roots.follow = false;
                 }
                 hold_the_index(&mut session, &mut tried, &mut config);
                 reply(&config, session.as_ref(), &request)
@@ -275,6 +286,20 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
         &path
     });
     (!is_network(&path)).then_some(path)
+}
+
+/// Starts keeping the index of `config`'s project current, and says whether it
+/// did. `watched` is the project this server already keeps current, so no
+/// directory gets a second watcher. A directory without a `.ripsem` data
+/// directory has not opted in and is left alone; the check is made again at
+/// every message, because the project may be indexed while the server runs.
+fn keep_current(config: &Config, watched: &mut Option<PathBuf>, watch: &impl Fn(Config)) -> bool {
+    if watched.as_deref() == Some(config.root.as_path()) || !config.data_dir().is_dir() {
+        return false;
+    }
+    *watched = Some(config.root.clone());
+    watch(config.clone());
+    true
 }
 
 /// Keeps one searcher open across requests, taking it as soon as an index
@@ -1884,6 +1909,14 @@ fn index_status(config: &Config, id: Value, args: &Value) -> Value {
     }
     let mut report = crate::cli::status_report(config);
     report["updating"] = json!(crate::watch::indexing());
+    // Why there is no index, when this server tried to build one and could
+    // not. `ripsem status` reads a file and has no such reason to give.
+    if report["index"]["present"] == json!(false)
+        && report["index"]["error"].is_null()
+        && let Some(why) = crate::watch::last_failure(&config.root)
+    {
+        report["index"]["error"] = json!(why);
+    }
     let text = serde_json::to_string_pretty(&report).unwrap_or_default();
     ok(
         id,
@@ -3769,6 +3802,52 @@ mod tests {
             buf[..bytes.len()].copy_from_slice(&bytes);
             Ok(bytes.len())
         }
+    }
+
+    /// A client may start the server in a project that has no index yet, and
+    /// the user then builds one with `ripsem index` beside it. Nothing else
+    /// tells the server about it, so it has to notice and start keeping that
+    /// index current instead of answering from the file for as long as it runs.
+    #[test]
+    fn a_project_indexed_after_the_server_started_is_kept_current() {
+        let project = crate::testutil::TempDir::new();
+        let opened = Config::load(project.path()).unwrap();
+        let root = opened.root.clone();
+        let indexed = root.clone();
+        let nothing = || -> Box<dyn FnOnce()> { Box::new(|| {}) };
+        let [initialize, initialized] = opening(json!({}));
+        let steps = Steps(
+            [
+                (initialize, nothing()),
+                (
+                    initialized,
+                    Box::new(move || {
+                        let config = Config {
+                            backend: crate::config::Backend::Hash,
+                            root: indexed,
+                            ..Default::default()
+                        };
+                        config.save().unwrap();
+                        std::fs::write(config.root.join("auth.rs"), "fn authenticate() {}\n")
+                            .unwrap();
+                        pipeline::index_repo(&config, false).unwrap();
+                    }) as Box<dyn FnOnce()>,
+                ),
+                (search_call(), nothing()),
+            ]
+            .into(),
+        );
+        let watched = std::cell::RefCell::new(Vec::new());
+        let mut out = Vec::new();
+        serve_on(
+            opened,
+            true,
+            |config: Config| watched.borrow_mut().push(config.root),
+            std::io::BufReader::new(steps),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(watched.into_inner(), [root]);
     }
 
     /// The user runs `ripsem init` in the project the server has already moved

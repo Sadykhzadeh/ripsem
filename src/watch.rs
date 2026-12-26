@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -15,19 +15,51 @@ use crate::walk;
 
 static INDEXING: AtomicBool = AtomicBool::new(false);
 
+/// Why the last attempt to bring a root's index up to date failed, until one
+/// succeeds. A server reports it, since nothing else here reaches the client,
+/// and it is held per root because one server moves between projects.
+static FAILURES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 /// Whether this process is building or updating the index right now.
 pub fn indexing() -> bool {
     INDEXING.load(Ordering::Relaxed)
 }
 
+/// Why the index under `root` could not be brought up to date, when this
+/// process last tried and failed. `None` once one of its attempts succeeded.
+pub fn last_failure(root: &Path) -> Option<String> {
+    failures().get(root).cloned()
+}
+
+fn failures() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, String>> {
+    FAILURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A line for whoever reads the terminal or the log.
+enum Note {
+    /// What was indexed, or what is no longer being watched.
+    Said(String),
+    /// The index could not be brought up to date, or not kept current.
+    Failed(String),
+}
+
+impl Note {
+    fn line(&self) -> &str {
+        match self {
+            Note::Said(line) | Note::Failed(line) => line,
+        }
+    }
+}
+
 /// The reports are for whoever reads the terminal or the log. A reader that has
 /// gone, such as a pipe closed by `| head`, does not stop the index being kept.
 pub fn run(config: Config) -> Result<()> {
-    keep_current(config, true, |line| {
+    keep_current(config, true, |note: Note| {
         let _ = writeln!(
             std::io::stderr(),
             "{}",
-            crate::cli::printable_message(&line)
+            crate::cli::printable_message(note.line())
         );
     })
 }
@@ -41,9 +73,19 @@ pub fn run(config: Config) -> Result<()> {
 /// index is on its way instead of that there is none.
 pub fn spawn(config: Config) {
     INDEXING.store(true, Ordering::Relaxed);
+    let root = config.root.clone();
     std::thread::spawn(move || {
-        if let Err(e) = keep_current(config, false, |line| tracing::info!("{line}")) {
-            tracing::warn!("stopped keeping the index current: {e:#}");
+        // A failure is logged as one: the default filter shows warnings only,
+        // so at `info` the reason an agent's searches find no index would be
+        // nowhere at all.
+        let report = |note: Note| match &note {
+            Note::Said(line) => tracing::info!("{line}"),
+            Note::Failed(line) => tracing::warn!("{line}"),
+        };
+        if let Err(e) = keep_current(config, false, report) {
+            let line = format!("stopped keeping the index current: {e:#}");
+            failures().insert(root, line.clone());
+            tracing::warn!("{line}");
         }
         // A watch that never got as far as an index must not leave searches
         // waiting for one.
@@ -51,21 +93,65 @@ pub fn spawn(config: Config) {
     });
 }
 
-/// `strict` ends the watch when the first index fails, as a command run by hand
-/// should, where a server answering an agent keeps watching and retries on the
-/// next change, as it does after any later failure.
-fn keep_current(config: Config, strict: bool, report: impl Fn(String)) -> Result<()> {
-    // Watching starts first, so an edit made while the first index is built
-    // still reaches it.
-    let (tx, rx) = channel();
-    let mut watcher = RecommendedWatcher::new(
+/// What to look at when the system gives this process no watcher. The limits
+/// are per user, and a container often has low ones.
+const WATCHER_LIMIT: &str = "a system allows each user only so many watchers; on Linux see `fs.inotify.max_user_instances` and `fs.inotify.max_user_watches`";
+
+/// Makes the watcher that sends what it sees to `tx`. Taken as an argument of
+/// [`keep_current_with`], so a test can see what a system that gives none
+/// leads to; the number of them is limited for all of a user's processes
+/// together, which a test run beside others cannot arrange.
+type NewWatcher = fn(
+    std::sync::mpsc::Sender<notify::Result<notify::Event>>,
+) -> notify::Result<RecommendedWatcher>;
+
+fn watcher_sending_to(
+    tx: std::sync::mpsc::Sender<notify::Result<notify::Event>>,
+) -> notify::Result<RecommendedWatcher> {
+    RecommendedWatcher::new(
         move |res: notify::Result<notify::Event>| {
             if !is_read(&res) {
                 let _ = tx.send(res);
             }
         },
         notify::Config::default().with_follow_symlinks(false),
-    )?;
+    )
+}
+
+/// `strict` ends the watch when the first index fails, as a command run by hand
+/// should, where a server answering an agent keeps watching and retries on the
+/// next change, as it does after any later failure.
+fn keep_current(config: Config, strict: bool, report: impl Fn(Note)) -> Result<()> {
+    keep_current_with(config, strict, report, watcher_sending_to)
+}
+
+fn keep_current_with(
+    config: Config,
+    strict: bool,
+    report: impl Fn(Note),
+    new_watcher: NewWatcher,
+) -> Result<()> {
+    // Watching starts first, so an edit made while the first index is built
+    // still reaches it.
+    let (tx, rx) = channel();
+    let mut watcher = match new_watcher(tx) {
+        Ok(watcher) => watcher,
+        // `ripsem watch` is run by hand and reports back to whoever ran it, so
+        // it stops. A server has an agent waiting on searches and no index to
+        // answer them from, so it builds one and goes on without keeping it
+        // current: the sender went with the watcher, so the walk below ends
+        // once that index is built.
+        Err(e) if strict => {
+            return Err(anyhow::Error::new(e))
+                .with_context(|| format!("could not watch for changes; {WATCHER_LIMIT}"));
+        }
+        Err(e) => {
+            report(Note::Failed(format!(
+                "could not watch for changes, so the index is built once and not kept current: {e}; {WATCHER_LIMIT}"
+            )));
+            return follow(config, strict, &report, &rx, |_| {});
+        }
+    };
     let recursive = watch_tree(&mut watcher, &config.root, &report);
     follow(config, strict, &report, &rx, |paths| {
         // Directories made since the watch began get their own watches when
@@ -88,23 +174,34 @@ fn keep_current(config: Config, strict: bool, report: impl Fn(String)) -> Result
 fn follow(
     mut config: Config,
     strict: bool,
-    report: impl Fn(String),
+    report: &impl Fn(Note),
     events: &Receiver<notify::Result<notify::Event>>,
     mut watch_new: impl FnMut(&[PathBuf]),
 ) -> Result<()> {
+    // Every failure is kept, so a server can say why it has no index to
+    // search: its thread reports to a log that shows warnings only.
+    let root = config.root.clone();
+    let report = |note: Note| {
+        if let Note::Failed(line) = &note {
+            failures().insert(root.clone(), line.clone());
+        }
+        report(note);
+    };
     match index(&config) {
         Ok(stats) => {
             if let Some(reason) = &stats.rebuilt {
-                report(pipeline::rebuilt_line(reason));
+                report(Note::Said(pipeline::rebuilt_line(reason)));
             }
-            report(format!(
+            report(Note::Said(format!(
                 "indexed {} ({}); watching for changes",
                 plural(stats.files, "file"),
                 plural(stats.chunks, "chunk")
-            ))
+            )))
         }
         Err(e) if strict => return Err(e),
-        Err(e) => report(format!("indexing failed, still watching: {e:#}")),
+        Err(e) => report(Note::Failed(format!(
+            "indexing failed, still watching: {e:#}"
+        ))),
     }
 
     while let Ok(first) = events.recv() {
@@ -120,7 +217,7 @@ fn follow(
         if !config.data_dir().is_dir() {
             let data_dir = config.data_dir();
             let gone = crate::cli::printable(&crate::cli::show_path(&data_dir)).into_owned();
-            report(format!("stopped watching: {gone} is gone"));
+            report(Note::Said(format!("stopped watching: {gone} is gone")));
             return Ok(());
         }
         watch_new(&burst.paths);
@@ -128,9 +225,9 @@ fn follow(
         // burst. Indexing under the old settings would overwrite that index.
         match Config::load_again(&config.root, &config) {
             Ok(fresh) => config = fresh,
-            Err(e) => report(format!(
+            Err(e) => report(Note::Failed(format!(
                 "config unreadable, keeping the previous one: {e:#}"
-            )),
+            ))),
         }
         // Writes under an ignored `target/` or inside `.git` cannot change the
         // index, so they should not cost a walk of the whole tree.
@@ -140,14 +237,19 @@ fn follow(
         match index(&config) {
             Ok(stats) => {
                 if let Some(reason) = &stats.rebuilt {
-                    report(pipeline::rebuilt_line(reason));
+                    report(Note::Said(pipeline::rebuilt_line(reason)));
                 }
-                report(format!("reindexed: {}", plural(stats.chunks, "chunk")))
+                report(Note::Said(format!(
+                    "reindexed: {}",
+                    plural(stats.chunks, "chunk")
+                )))
             }
             // Failures are often transient (a file removed mid-scan, a scanner
             // holding the index open). Quitting would leave the index frozen
             // while a running session keeps querying it.
-            Err(e) => report(format!("reindex failed, still watching: {e:#}")),
+            Err(e) => report(Note::Failed(format!(
+                "reindex failed, still watching: {e:#}"
+            ))),
         }
     }
     Ok(())
@@ -157,7 +259,7 @@ fn follow(
 /// directory, as it does one the process cannot read, the tree is watched one
 /// directory at a time instead, so the rest of it stays watched. Returns whether
 /// the recursive watch holds.
-fn watch_tree(watcher: &mut RecommendedWatcher, root: &Path, report: &impl Fn(String)) -> bool {
+fn watch_tree(watcher: &mut RecommendedWatcher, root: &Path, report: &impl Fn(Note)) -> bool {
     if watcher.watch(root, RecursiveMode::Recursive).is_ok() {
         return true;
     }
@@ -168,8 +270,8 @@ fn watch_tree(watcher: &mut RecommendedWatcher, root: &Path, report: &impl Fn(St
 
 /// Watches each directory under `dir` on its own, without following symbolic
 /// links, and reports the ones that could not be watched.
-fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl Fn(String)) {
-    let mut failed: Vec<PathBuf> = Vec::new();
+fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl Fn(Note)) {
+    let mut failed: Vec<(PathBuf, notify::Error)> = Vec::new();
     for entry in ignore::WalkBuilder::new(dir)
         .standard_filters(false)
         .hidden(false)
@@ -177,25 +279,23 @@ fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl
         .flatten()
     {
         if entry.file_type().is_some_and(|t| t.is_dir())
-            && watcher
-                .watch(entry.path(), RecursiveMode::NonRecursive)
-                .is_err()
+            && let Err(e) = watcher.watch(entry.path(), RecursiveMode::NonRecursive)
         {
-            failed.push(entry.into_path());
+            failed.push((entry.into_path(), e));
         }
     }
-    let Some(first) = failed.first() else {
+    let Some((first, why)) = failed.first() else {
         return;
     };
     let shown = crate::cli::printable(&crate::cli::show_path(first)).into_owned();
     match failed.len() {
-        1 => report(format!(
-            "could not watch {shown}; changes in it will not be seen"
-        )),
-        n => report(format!(
-            "could not watch {}, starting with {shown}; changes in them will not be seen",
+        1 => report(Note::Failed(format!(
+            "could not watch {shown}: {why}; changes in it will not be seen"
+        ))),
+        n => report(Note::Failed(format!(
+            "could not watch {}, starting with {shown}: {why}; {WATCHER_LIMIT}; changes in them will not be seen",
             plural(n, "directory")
-        )),
+        ))),
     }
 }
 
@@ -203,6 +303,9 @@ fn index(config: &Config) -> Result<IndexStats> {
     INDEXING.store(true, Ordering::Relaxed);
     let result = pipeline::index_repo(config, false);
     INDEXING.store(false, Ordering::Relaxed);
+    if result.is_ok() {
+        failures().remove(&config.root);
+    }
     result
 }
 
@@ -322,8 +425,8 @@ mod tests {
 
         let (tx, reports) = channel();
         std::thread::spawn(move || {
-            let _ = keep_current(config, false, |line| {
-                let _ = tx.send(line);
+            let _ = keep_current(config, false, |note: Note| {
+                let _ = tx.send(note.line().to_string());
             });
         });
         let wait = Duration::from_secs(20);
@@ -373,8 +476,8 @@ mod tests {
             let _ = follow(
                 config,
                 false,
-                |line| {
-                    let _ = tx.send(line);
+                &|note: Note| {
+                    let _ = tx.send(note.line().to_string());
                 },
                 &incoming,
                 |_| {},
@@ -409,6 +512,96 @@ mod tests {
         );
     }
 
+    /// A system with no watcher left to give used to leave a server with no
+    /// index at all, and a search there said to run `ripsem index`, which is
+    /// what the server was doing. It builds the index once instead, and says
+    /// that it is not kept current and what limit to look at.
+    #[test]
+    fn a_server_the_system_gives_no_watcher_still_builds_the_index_once() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() {}\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            backend: crate::config::Backend::Hash,
+            ..Default::default()
+        };
+        config.create_data_dir().unwrap();
+        let none = |_tx| Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch));
+
+        let reports = std::sync::Mutex::new(Vec::new());
+        keep_current_with(
+            config.clone(),
+            false,
+            |note: Note| reports.lock().unwrap().push(note.line().to_string()),
+            none,
+        )
+        .expect("a server goes on without a watch");
+        let reports = reports.into_inner().unwrap();
+        let said = reports.join("\n");
+        assert!(said.contains("not kept current"), "{said}");
+        assert!(said.contains("max_user_instances"), "{said}");
+        assert!(
+            reports.iter().any(|line| line.starts_with("indexed")),
+            "{said}"
+        );
+        assert!(config.index_path().is_file());
+
+        // Run by hand it still fails, and names the same limit.
+        let refused = match keep_current_with(config, true, |_| {}, none) {
+            Err(e) => format!("{e:#}"),
+            Ok(()) => panic!("`ripsem watch` has nothing to watch with"),
+        };
+        assert!(refused.contains("max_user_instances"), "{refused}");
+    }
+
+    /// A server builds the first index in a thread of its own, where a failure
+    /// reaches nobody: the log shows warnings only, and a search then says
+    /// there is no index without saying that building one failed, or why. The
+    /// reason is kept for the search to name. Here the data directory is a
+    /// file; in practice it is one the process may not write.
+    #[test]
+    fn the_reason_the_first_index_failed_is_kept_for_a_search_to_name() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() {}\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            backend: crate::config::Backend::Hash,
+            ..Default::default()
+        };
+        std::fs::write(config.data_dir(), "not a directory").unwrap();
+        assert!(last_failure(&config.root).is_none());
+
+        let (tx, reports) = channel();
+        let (_events, incoming) = channel();
+        let watched = config.clone();
+        std::thread::spawn(move || {
+            let _ = follow(
+                watched,
+                false,
+                &|note: Note| {
+                    let _ = tx.send((matches!(note, Note::Failed(_)), note.line().to_string()));
+                },
+                &incoming,
+                |_| {},
+            );
+        });
+        let (failed, line) = reports
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a report of the failure");
+        assert!(failed, "reported as a failure: {line}");
+        assert!(line.contains("is not a directory"), "{line}");
+
+        let kept = last_failure(&config.root).expect("the reason is kept");
+        assert!(kept.contains("is not a directory"), "{kept}");
+        let refused = match pipeline::definitions(&config, "alpha", None) {
+            Err(e) => e,
+            Ok(_) => panic!("there is no index to answer from"),
+        };
+        let message = format!("{refused:#}");
+        assert!(message.contains("no index yet"), "{message}");
+        assert!(message.contains("is not a directory"), "{message}");
+    }
+
     /// A scanner holding the index file open fails a save, and the server
     /// that watches for an agent's edits must not stop watching for it.
     #[test]
@@ -433,8 +626,8 @@ mod tests {
             let _ = follow(
                 config,
                 false,
-                |line| {
-                    let _ = tx.send(line);
+                &|note: Note| {
+                    let _ = tx.send(note.line().to_string());
                 },
                 &incoming,
                 |_| {},
