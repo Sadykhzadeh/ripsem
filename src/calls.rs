@@ -1021,6 +1021,12 @@ fn call_of<'t>(
         // The script a shell or `source` runs is called by its file name.
         ("bash", "word") => {
             let command = parent.filter(|p| p.kind() == "command")?;
+            // Telling whether this word is the program reads every argument in front of it, so a
+            // command of thousands of them, as a generated script has, would be read once an
+            // argument. The program a runner starts stands at its front.
+            if node.start_byte().saturating_sub(command.start_byte()) > COMMAND_HEAD {
+                return None;
+            }
             let word = |n: &Node| program_name(&text[n.start_byte()..n.end_byte()]);
             let mut runner = word(&command.child_by_field_name("name")?);
             if !starts_another(runner) {
@@ -1317,6 +1323,9 @@ fn program_name(word: &str) -> &str {
     let name = word.rsplit('/').next().unwrap_or(word);
     name.strip_prefix('\\').unwrap_or(name)
 }
+
+/// How far into a shell command the program a runner starts is looked for.
+const COMMAND_HEAD: usize = 4096;
 
 /// Whether a command runs another one, or a script, that it is given as an argument.
 fn starts_another(runner: &str) -> bool {
