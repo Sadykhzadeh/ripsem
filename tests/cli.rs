@@ -3957,7 +3957,7 @@ fn a_search_that_refreshes_the_index_names_the_unreadable_files_once_and_not_wit
 /// `outline` of the file itself named every reason but the real one. Each
 /// command now says what it could not read, as `search` does, and says nothing
 /// with `-q`.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "treesitter"))]
 #[test]
 fn the_lookups_name_the_files_they_could_not_read_and_say_nothing_with_q() {
     use std::os::unix::fs::PermissionsExt;
