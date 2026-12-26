@@ -585,6 +585,7 @@ impl<'a> Sources<'a> {
                     let within = c.declaration.symbol.name.rsplit_once("::");
                     within.is_some_and(|(owner, _)| ends_in(owner, name) || ends_in(name, owner))
                 })
+                .filter(|c| belongs_to(c.path, class.path, lang))
                 .filter(|c| c.declaration.symbol.kind == "fn" && !self.gives_way(c))
                 .collect();
             if built.is_empty() {
@@ -731,6 +732,17 @@ fn ends_in(path: &str, end: &str) -> bool {
 
 fn same_place(a: &Candidate, b: &Candidate) -> bool {
     a.path == b.path && a.declaration == b.declaration
+}
+
+/// Whether a constructor written in `one` can be the one of a class written in `other`: the same
+/// file, or the header and the source C++ splits a class over. Two packages that both declare a
+/// `class A` are two classes, and the constructor of the one is none of the other.
+fn belongs_to(one: &str, other: &str, lang: Option<&str>) -> bool {
+    fn stem(path: &str) -> &str {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+    }
+    one == other || lang == Some("cpp") && stem(one) == stem(other)
 }
 
 /// The most declarations of one name that are read to tell which of them have
@@ -1599,6 +1611,17 @@ mod tests {
         let kotlin = "class A(val x: Int) {\n    constructor() : this(1) {\n    }\n}\n\
                       fun run() {\n    A(1)\n}\n";
         assert_eq!(leads(&[("a.kt", kotlin)], "run"), ["A -> a.kt:1"]);
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn building_one_of_two_classes_of_a_name_leads_nowhere_in_particular() {
+        let files = [
+            ("p/A.java", "package p;\nclass A {\n  A(int x) {\n    init();\n  }\n}\n"),
+            ("q/A.java", "package q;\nclass A {\n}\n"),
+            ("M.java", "class M {\n  void run() {\n    new A(1);\n  }\n}\n"),
+        ];
+        assert_eq!(leads(&files, "M::run"), ["A -> 2"]);
     }
 
     #[cfg(feature = "treesitter")]
