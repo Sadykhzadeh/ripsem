@@ -538,10 +538,16 @@ fn attribute_code<'t>(attribute: &Node<'t>, text: &str) -> Vec<(Node<'t>, Node<'
                 "token_tree" if in_code => code.push((node, group)),
                 "token_tree" => words.push(node),
                 "identifier" => {
+                    // `#[case(sample_data())]`: a word a cfg predicate names holds other words,
+                    // never an empty pair of parentheses, so this one is a call.
+                    let called = |n: &Node| {
+                        n.kind() == "token_tree" && text[n.byte_range()].trim() == "()"
+                    };
                     in_code = !own_name
                         && (matches!(before, "." | "::" | "=")
                             || text[node.byte_range()].starts_with(char::is_uppercase)
-                            || node.next_sibling().is_some_and(|n| n.kind() == "!"));
+                            || node.next_sibling().is_some_and(|n| n.kind() == "!")
+                            || node.next_sibling().as_ref().is_some_and(called));
                     if in_code {
                         code.push((node, group));
                     }
@@ -4396,6 +4402,12 @@ mod tests {
         let c = "int f(const char *s, ...) __attribute__((format(printf, 1, 2)));\nstruct S { int x; } __attribute__((aligned(16)));\nint g(void) { return f(\"a\"); }\n";
         assert_eq!(sites("a.c", c), ["f 3:22 in fn g"]);
         assert_eq!(sites("a.cpp", c), ["f 3:22 in fn g"]);
+    }
+
+    #[test]
+    fn a_name_an_attribute_calls_with_no_argument_is_a_call() {
+        let rust = "#[case(sample_data())]\n#[cfg(any(unix))]\nfn t() {}\n";
+        assert_eq!(sites("a.rs", rust), ["sample_data 1:8 in -"]);
     }
 
     #[test]
