@@ -2700,6 +2700,19 @@ mod cutting {
     }
 
     #[test]
+    fn the_constructor_of_a_cpp_class_named_in_upper_case_is_declared() {
+        let cpp = "class MY_WIDGET {\n public:\n    MY_WIDGET(int size);\n    int width() const;\n private:\n    DISALLOW_COPY_AND_ASSIGN(MY_WIDGET);\n};\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "class MY_WIDGET",
+                "fn MY_WIDGET::MY_WIDGET",
+                "fn MY_WIDGET::width"
+            ]
+        );
+    }
+
+    #[test]
     fn a_c_variable_with_an_attribute_after_its_name_is_declared() {
         let c = "static const struct of_device_id ids[] __initconst = {\n    { .compatible = \"x\" },\n};\nstatic int debug __read_mostly = 1;\nint count __percpu;\nint after(void) { return 1; }\n";
         assert_eq!(

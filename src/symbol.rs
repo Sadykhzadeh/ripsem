@@ -145,7 +145,7 @@ pub fn raw_declaration(
     }
     if is_prototype(node, node_kind) {
         let (start, end) = declared_name(node)?;
-        return (!is_macro_member(node, &text[start..end])).then_some(("fn", (start, end)));
+        return (!is_macro_member(node, text, &text[start..end])).then_some(("fn", (start, end)));
     }
     // `operator int();` in a class has no function declarator, only what it converts to.
     if node_kind == "operator_cast" && node.parent().is_some_and(|p| p.kind() == "declaration") {
@@ -425,13 +425,33 @@ fn is_macro_block(node: &tree_sitter::Node, text: &str) -> bool {
 /// Whether a prototype in a C++ class is a macro call, `DISALLOW_COPY_AND_ASSIGN(Box);`: only a
 /// constructor has no return type, and it is named as its class is.
 #[cfg(feature = "treesitter")]
-fn is_macro_member(node: &tree_sitter::Node, name: &str) -> bool {
+fn is_macro_member(node: &tree_sitter::Node, text: &str, name: &str) -> bool {
     is_constant_name(name)
         && name.contains('_')
+        && !names_its_class(node, text, name)
         && node.parent().is_some_and(|declaration| {
             matches!(declaration.kind(), "declaration" | "field_declaration")
                 && declaration.child_by_field_name("type").is_none()
         })
+}
+
+/// Whether a prototype is named as the class or struct it sits in, so it is that constructor and no
+/// macro call however the class is spelled: `class MY_WIDGET { MY_WIDGET(int size); };`.
+#[cfg(feature = "treesitter")]
+fn names_its_class(node: &tree_sitter::Node, text: &str, name: &str) -> bool {
+    let mut above = node.parent();
+    while let Some(one) = above {
+        if matches!(
+            one.kind(),
+            "class_specifier" | "struct_specifier" | "union_specifier"
+        ) {
+            return one
+                .child_by_field_name("name")
+                .is_some_and(|of| &text[of.start_byte()..of.end_byte()] == name);
+        }
+        above = one.parent();
+    }
+    false
 }
 
 /// The names a node declares after the one [`raw_declaration`] gives, which are of the same kind:
