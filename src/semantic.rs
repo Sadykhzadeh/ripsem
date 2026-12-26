@@ -2803,11 +2803,7 @@ mod tests {
             ),
             (
                 "a.html",
-                format!(
-                    "{}<p>hi</p>{}\n",
-                    "<div>".repeat(100),
-                    "</div>".repeat(100)
-                ),
+                format!("{}<p>hi</p>{}\n", "<div>".repeat(100), "</div>".repeat(100)),
             ),
             ("a.sh", format!("{}\n", "cat <<A\nhi\nA\n".repeat(100))),
         ] {
@@ -3175,7 +3171,12 @@ mod tests {
         let run = chunks
             .iter()
             .find(|c| c.text.starts_with("Line of the run."))
-            .unwrap_or_else(|| panic!("got {:?}", chunks.iter().map(|c| &c.text).collect::<Vec<_>>()));
+            .unwrap_or_else(|| {
+                panic!(
+                    "got {:?}",
+                    chunks.iter().map(|c| &c.text).collect::<Vec<_>>()
+                )
+            });
         assert!(run.text.ends_with("Last line of the run."), "{}", run.text);
         assert_eq!(run.text.matches("Line of the run.").count(), 2_000);
     }

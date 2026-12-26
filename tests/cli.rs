@@ -3976,7 +3976,10 @@ fn the_lookups_name_the_files_they_could_not_read_and_say_nothing_with_q() {
         return;
     }
     // The file has to be read again for the update to meet it.
-    dir.write("src/keep.rs", "fn helper() {}\nfn other() { helper(); }\n// a line\n");
+    dir.write(
+        "src/keep.rs",
+        "fn helper() {}\nfn other() { helper(); }\n// a line\n",
+    );
 
     let warning = "skipped 1 unreadable file: src/locked.rs";
     for args in [
