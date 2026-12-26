@@ -1631,9 +1631,15 @@ mod tests {
     #[test]
     fn building_one_of_two_classes_of_a_name_leads_nowhere_in_particular() {
         let files = [
-            ("p/A.java", "package p;\nclass A {\n  A(int x) {\n    init();\n  }\n}\n"),
+            (
+                "p/A.java",
+                "package p;\nclass A {\n  A(int x) {\n    init();\n  }\n}\n",
+            ),
             ("q/A.java", "package q;\nclass A {\n}\n"),
-            ("M.java", "class M {\n  void run() {\n    new A(1);\n  }\n}\n"),
+            (
+                "M.java",
+                "class M {\n  void run() {\n    new A(1);\n  }\n}\n",
+            ),
         ];
         assert_eq!(leads(&files, "M::run"), ["A -> 2"]);
     }

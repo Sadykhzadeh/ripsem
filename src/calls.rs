@@ -540,9 +540,8 @@ fn attribute_code<'t>(attribute: &Node<'t>, text: &str) -> Vec<(Node<'t>, Node<'
                 "identifier" => {
                     // `#[case(sample_data())]`: a word a cfg predicate names holds other words,
                     // never an empty pair of parentheses, so this one is a call.
-                    let called = |n: &Node| {
-                        n.kind() == "token_tree" && text[n.byte_range()].trim() == "()"
-                    };
+                    let called =
+                        |n: &Node| n.kind() == "token_tree" && text[n.byte_range()].trim() == "()";
                     in_code = !own_name
                         && (matches!(before, "." | "::" | "=")
                             || text[node.byte_range()].starts_with(char::is_uppercase)
@@ -4601,8 +4600,7 @@ mod tests {
                 "super::go 6:11 in fn A::f",
             ]
         );
-        let scala =
-            "class A extends B with C {\n  def f() = { super[C].go(1); super.go(2) }\n}\n";
+        let scala = "class A extends B with C {\n  def f() = { super[C].go(1); super.go(2) }\n}\n";
         assert_eq!(
             sites("a.scala", scala),
             ["C::go 2:24 in fn A::f", "super::go 2:37 in fn A::f"]
