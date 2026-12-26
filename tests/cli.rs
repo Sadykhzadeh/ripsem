@@ -365,6 +365,29 @@ fn similar_takes_a_symbol_name_as_symbol_finds_it() {
     );
 }
 
+#[cfg(feature = "treesitter")]
+#[test]
+fn similar_lists_the_first_places_of_a_common_name_and_counts_the_rest() {
+    let dir = TempDir::new();
+    for i in 0..23 {
+        dir.write(&format!("src/m{i:02}.rs"), "pub fn new() {}\n");
+    }
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["similar", "new"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let message = stderr(&out);
+    assert!(message.contains("declared 23 times"), "{message}");
+    assert!(message.contains("src/m19.rs:1  fn new\n"), "{message}");
+    assert!(!message.contains("src/m20.rs"), "{message}");
+    assert!(
+        message.contains("and 3 more; `ripsem symbol new` lists them"),
+        "{message}"
+    );
+}
+
 #[cfg(all(feature = "treesitter", windows))]
 #[test]
 fn similar_takes_a_windows_path_with_backslashes_as_the_forward_one() {
@@ -593,6 +616,27 @@ fn mcp_over_stdio(dir: &Path, messages: &[&str]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The responses of a server in `dir` to each message in turn. A request that
+/// arrives while the server makes its first pass over the tree is told to try
+/// again, and is sent again.
+#[cfg(feature = "treesitter")]
+fn mcp_once_indexed(dir: &Path, messages: &[&str]) -> Vec<serde_json::Value> {
+    let mut server = McpServer::start(dir);
+    messages
+        .iter()
+        .map(|message| {
+            for _ in 0..200 {
+                let response = server.request(message);
+                if !tool_text(&response).contains("being built") {
+                    return response;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("the index was never ready");
+        })
+        .collect()
+}
+
 /// A `ripsem mcp` server that stays up between requests, so a file can change
 /// while its session is open.
 struct McpServer {
@@ -770,22 +814,7 @@ fn in_can_be_repeated_and_the_mcp_fields_take_a_list() {
         call(5, "search", r#"{"query":"verify_password","path":["a",3]}"#),
     ];
     let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
-    // A request that arrives while the server makes its first pass over the
-    // tree is told to try again.
-    let mut server = McpServer::start(&dir.path);
-    let responses: Vec<serde_json::Value> = messages
-        .iter()
-        .map(|message| {
-            for _ in 0..200 {
-                let response = server.request(message);
-                if !tool_text(&response).contains("being built") {
-                    return response;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            panic!("the index was never ready");
-        })
-        .collect();
+    let responses = mcp_once_indexed(&dir.path, &messages);
     let paths = |i: usize, key: &str| -> Vec<String> {
         let result = &responses[i]["result"];
         assert_eq!(result["isError"], false, "{result}");
@@ -805,6 +834,83 @@ fn in_can_be_repeated_and_the_mcp_fields_take_a_list() {
     assert_eq!(paths(3, "hits"), ["a/x.rs", "b/x.rs"]);
     assert_eq!(responses[4]["result"]["isError"], true);
     assert!(tool_text(&responses[4]).contains("'path' must hold strings"));
+}
+
+/// A mistyped directory beside a right one is an error that names it, on the
+/// command line and over MCP, instead of an answer from half of what was asked.
+/// A path that is there but holds nothing indexed, as a shell glob lists, is not.
+#[cfg(feature = "treesitter")]
+#[test]
+fn a_mistyped_directory_beside_a_right_one_is_named() {
+    let dir = repository_with_calls();
+    dir.write("app/__init__.py", "");
+    for args in [
+        &["search", "load", "--in", "src", "--in", "nope"][..],
+        &[
+            "search", "load", "--in", "src", "--in", "nope", "-t", "rust",
+        ],
+        &["similar", "app/handlers.py", "--in", "src", "--in", "nope"],
+        &["symbol", "load", "--in", "src", "--in", "nope"],
+        &["callers", "load", "src", "nope"],
+        &["callers", "load", "src", "nope", "--depth", "2"],
+        &["callees", "save", "src", "nope"],
+        &["callees", "save", "nope", "--in", "src"],
+    ] {
+        let out = ripsem(&dir.path, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", stdout(&out));
+        assert!(
+            stderr(&out).contains("nothing is indexed under 'nope'\n"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+    let two = ripsem(&dir.path, &["callers", "load", "src", "nope", "gone"]);
+    assert!(
+        stderr(&two).contains("nothing is indexed under 'nope' or 'gone'"),
+        "{}",
+        stderr(&two)
+    );
+
+    let listed = [
+        "callers",
+        "load",
+        "app/__init__.py",
+        "app/handlers.py",
+        "-l",
+    ];
+    assert_eq!(
+        stdout(&ripsem(&dir.path, &listed)),
+        "app/handlers.py\n",
+        "an empty file is on disk, so its name is not mistyped"
+    );
+
+    let call = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, "search", r#"{"query":"load","path":["src","nope"]}"#),
+        call(2, "symbol", r#"{"name":"load","path":["src","nope"]}"#),
+        call(
+            3,
+            "find_callers",
+            r#"{"name":"load","path":["src","nope"]}"#,
+        ),
+        call(
+            4,
+            "find_callees",
+            r#"{"name":"save","path":["src","nope"]}"#,
+        ),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    for response in mcp_once_indexed(&dir.path, &messages) {
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(
+            tool_text(&response).contains("nothing is indexed under 'nope'"),
+            "{response}"
+        );
+    }
 }
 
 /// `similar --in DIR` keeps the hits under a directory, and so does the
@@ -1940,6 +2046,237 @@ fn symbol_no_declaration_note_names_the_filters_when_they_leave_it_out() {
         "{}",
         stderr(&plain)
     );
+}
+
+/// A name that is declared, but in another case, is named in the note, with as
+/// many parts as were asked for, among the files the filters keep.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_names_the_declarations_that_differ_only_in_case() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&self) {}\n}\n\nconst SESSION: u8 = 1;\n",
+    );
+    dir.write("lib/job.py", "def run_job():\n    pass\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for (args, note) in [
+        (
+            &["symbol", "session"][..],
+            "no declaration named session in the index, but SESSION and Session are declared\n",
+        ),
+        (
+            &["symbol", "session.Refresh"],
+            "no declaration named session.Refresh in the index, but Session::refresh is declared\n",
+        ),
+        (
+            &["symbol", "RUN_JOB", "--in", "lib"],
+            "no declaration named RUN_JOB in the files the filters keep, but run_job is declared\n",
+        ),
+        (
+            &["symbol", "RUN_JOB", "--in", "src"],
+            "no declaration named RUN_JOB in the files the filters keep\n",
+        ),
+        (
+            &["symbol", "sessions"],
+            "no declaration named sessions in the index\n",
+        ),
+    ] {
+        let out = ripsem(&dir.path, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        assert_eq!(stdout(&out), "", "{args:?}");
+        assert!(stderr(&out).contains(note), "{args:?}: {}", stderr(&out));
+    }
+
+    let asked = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"symbol","arguments":{"name":"session"}}}"#;
+    let responses = mcp_once_indexed(&dir.path, &[asked]);
+    assert_eq!(
+        tool_text(&responses[0]),
+        "no declaration named session in the index, but SESSION and Session are declared"
+    );
+}
+
+/// `refresh()`, as prose names a function, is `refresh`, and a name with an
+/// empty part is refused with the reason, as `callers` refuses it, on the command
+/// line and over MCP.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_and_similar_take_empty_parentheses_and_refuse_a_name_with_an_empty_part() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&self) {}\n}\n",
+    );
+    dir.write(
+        "src/call.cpp",
+        "struct Call {\n  int operator()(int x) const { return x; }\n};\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for name in ["refresh()", "Session::refresh()", " Session.refresh() "] {
+        let out = ripsem(&dir.path, &["symbol", name]);
+        assert_eq!(
+            stdout(&out),
+            "src/auth.rs:4-4  fn Session::refresh\n",
+            "{name}: {}",
+            stderr(&out)
+        );
+        let similar = ripsem(&dir.path, &["similar", name]);
+        assert!(similar.status.success(), "{name}: {}", stderr(&similar));
+    }
+    let operator = stdout(&ripsem(&dir.path, &["symbol", "Call::operator()"]));
+    assert!(operator.contains("operator()"), "{operator}");
+
+    let call = |tool: &str, key: &str, name: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{{"{key}":"{name}"}}}}}}"#
+        )
+    };
+    for name in ["::refresh", "Session::", "Session::::refresh", "()"] {
+        let refused = format!("'{name}' is not a declaration's name; give a name such as");
+        for command in ["symbol", "similar"] {
+            let out = ripsem(&dir.path, &[command, name]);
+            assert_eq!(out.status.code(), Some(1), "{command} {name}");
+            assert!(stderr(&out).contains(&refused), "{}", stderr(&out));
+        }
+        let messages = [
+            call("symbol", "name", name),
+            call("find_similar", "path", name),
+        ];
+        let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+        for response in mcp_once_indexed(&dir.path, &messages) {
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            assert!(tool_text(&response).contains(&refused), "{response}");
+        }
+    }
+    let found = mcp_once_indexed(&dir.path, &[&call("symbol", "name", "refresh()")]);
+    assert_eq!(tool_text(&found[0]), "src/auth.rs:4-4  fn Session::refresh");
+}
+
+/// A search hit and an outline print a declaration as `fn Session::refresh`,
+/// so that, pasted whole, finds it too, and only what is of that kind.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_and_similar_take_a_declaration_as_the_answers_print_it() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session {}\n\nimpl Session {\n    fn refresh(&self) {}\n}\n\nfn r#type() {}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for (name, line) in [
+        (
+            "fn Session::refresh",
+            "src/auth.rs:4-4  fn Session::refresh\n",
+        ),
+        ("fn refresh", "src/auth.rs:4-4  fn Session::refresh\n"),
+        ("struct Session", "src/auth.rs:1-1  struct Session\n"),
+        ("fn r#type", "src/auth.rs:7-7  fn r#type\n"),
+        ("struct refresh", ""),
+    ] {
+        let out = ripsem(&dir.path, &["symbol", name]);
+        assert_eq!(stdout(&out), line, "{name}: {}", stderr(&out));
+    }
+    let similar = ripsem(&dir.path, &["similar", "fn Session::refresh"]);
+    assert!(similar.status.success(), "{}", stderr(&similar));
+
+    let search = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"symbol","arguments":{"name":"fn Session::refresh"}}}"#;
+    let responses = mcp_once_indexed(&dir.path, &[search]);
+    assert_eq!(
+        tool_text(&responses[0]),
+        "src/auth.rs:4-4  fn Session::refresh"
+    );
+}
+
+/// `r#type` is how Rust writes the name `type`, so either finds it, alone or
+/// as a part of a qualified name.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_finds_a_raw_identifier_by_the_name_it_stands_for() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/lib.rs",
+        "pub fn r#type() {\n    helper();\n}\n\nfn helper() {}\n\nmod r#match {\n    pub fn arm() {}\n}\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for (name, line) in [
+        ("type", "src/lib.rs:1-3  fn r#type\n"),
+        ("r#type", "src/lib.rs:1-3  fn r#type\n"),
+        ("match::arm", "src/lib.rs:8-8  fn r#match::arm\n"),
+        ("match.arm", "src/lib.rs:8-8  fn r#match::arm\n"),
+        ("r#match::arm", "src/lib.rs:8-8  fn r#match::arm\n"),
+        ("r#helper", "src/lib.rs:5-5  fn helper\n"),
+    ] {
+        let out = ripsem(&dir.path, &["symbol", name]);
+        assert_eq!(stdout(&out), line, "{name}: {}", stderr(&out));
+    }
+    let callees = stdout(&ripsem(&dir.path, &["callees", "type", "--context", "0"]));
+    assert!(callees.contains("fn helper"), "{callees}");
+}
+
+/// The other lookups by name say so too when the name is declared in another
+/// case, on the command line and over MCP.
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_callees_and_similar_name_the_declaration_in_another_case() {
+    let dir = repository_with_calls();
+    for (args, note) in [
+        (
+            &["callers", "SAVE"][..],
+            "no calls of SAVE found, and no declaration named SAVE in the index, but save is declared\n",
+        ),
+        (
+            &["callees", "Save"],
+            "no declaration named Save in the index, but save is declared\n",
+        ),
+        (
+            &["callees", "Save", "src"],
+            "no declaration named Save in the files the filters keep, but save is declared\n",
+        ),
+        (
+            &["callees", "Save", "web"],
+            "no declaration named Save in the files the filters keep\n",
+        ),
+    ] {
+        assert_eq!(stdout(&ripsem(&dir.path, args)), note, "{args:?}");
+    }
+    let similar = ripsem(&dir.path, &["similar", "Save"]);
+    assert_eq!(similar.status.code(), Some(1), "{}", stdout(&similar));
+    assert!(
+        stderr(&similar).contains("no declaration named Save in the index, but save is declared"),
+        "{}",
+        stderr(&similar)
+    );
+
+    let call = |id: u32, tool: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, "find_callers", r#"{"name":"SAVE"}"#),
+        call(2, "find_callees", r#"{"name":"SAVE"}"#),
+        call(3, "find_similar", r#"{"path":"SAVE"}"#),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    for response in mcp_once_indexed(&dir.path, &messages) {
+        assert!(
+            tool_text(&response)
+                .contains("declaration named SAVE in the index, but save is declared"),
+            "{response}"
+        );
+    }
 }
 
 /// `symbol -q` prints nothing and says by its exit status whether a declaration
@@ -4037,6 +4374,116 @@ fn an_unreadable_directory_is_named_with_the_skipped_files() {
     assert_eq!(stderr(&out).matches("skipped").count(), 1);
 }
 
+/// `status` says why an index cannot be read, in both outputs. A test run as
+/// root can read anything, so it checks nothing there.
+#[cfg(unix)]
+#[test]
+fn status_says_why_an_index_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = indexed_repository();
+    let index = dir.path.join(".ripsem/index.bin");
+    std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&index).is_ok() {
+        return;
+    }
+    let plain = stdout(&ripsem(&dir.path, &["status"]));
+    assert!(plain.contains("index:  unreadable (reading"), "{plain}");
+    assert!(plain.contains("Permission denied"), "{plain}");
+    let json = stdout(&ripsem(&dir.path, &["status", "--json"]));
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let error = report["index"]["error"].as_str().unwrap();
+    assert!(error.contains("Permission denied"), "{error}");
+}
+
+/// A checkout whose `.ripsem` cannot be written to is searched as its files are
+/// now, with one warning that the index was not saved. A test run as root can
+/// write anywhere, so it checks nothing there.
+#[cfg(all(unix, feature = "treesitter"))]
+#[test]
+fn an_index_that_cannot_be_saved_still_answers_from_the_files_as_they_are() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = indexed_repository();
+    let data = dir.path.join(".ripsem");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let restore =
+        || std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if std::fs::write(data.join("probe"), "").is_ok() {
+        restore();
+        return;
+    }
+    // A file whose time moved is the same file, so nothing has to be said.
+    std::fs::File::options()
+        .write(true)
+        .open(dir.path.join("src/auth.rs"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(100))
+        .unwrap();
+    let touched = ripsem(&dir.path, &["symbol", "authenticate"]);
+
+    dir.write("src/gamma.rs", "fn gamma() { sigma(); }\nfn sigma() {}\n");
+    let outputs = [
+        &["search", "gamma", "-k", "1"][..],
+        &["symbol", "gamma"],
+        &["outline", "src/gamma.rs"],
+        &["similar", "src/auth.rs"],
+        &["callers", "sigma"],
+        &["callees", "gamma"],
+    ]
+    .map(|args| (args, ripsem(&dir.path, args)));
+    let index = ripsem(&dir.path, &["index"]);
+    restore();
+    assert!(stdout(&touched).contains("authenticate"), "{touched:?}");
+    assert_eq!(stderr(&touched), "");
+    for (args, out) in &outputs {
+        assert!(stdout(out).contains("gamma"), "{args:?}: {}", stdout(out));
+        let warnings = stderr(out);
+        let saved = warnings.matches("could not save the updated index").count();
+        assert_eq!(saved, 1, "{args:?}: {warnings}");
+        assert!(warnings.contains("Permission denied"), "{warnings}");
+    }
+    assert_eq!(index.status.code(), Some(1), "{}", stdout(&index));
+}
+
+/// An index that cannot be updated is tried once per question: the answer comes
+/// from the index as it is, with one warning that says what that means.
+#[cfg(all(unix, feature = "treesitter"))]
+#[test]
+fn an_index_that_cannot_be_updated_is_warned_about_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = repository_with_calls();
+    let data = dir.path.join(".ripsem");
+    // An update puts back a missing `.gitignore`, which it cannot here.
+    std::fs::remove_file(data.join(".gitignore")).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let restore =
+        || std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if std::fs::write(data.join("probe"), "").is_ok() {
+        restore();
+        return;
+    }
+    dir.write("src/store.rs", "pub fn save() {\n    open();\n}\n");
+    let outputs = [
+        &["search", "save"][..],
+        &["symbol", "save"],
+        &["similar", "src/store.rs"],
+        &["callers", "save"],
+        &["callees", "save"],
+    ]
+    .map(|args| (args, ripsem(&dir.path, args)));
+    restore();
+    for (args, out) in &outputs {
+        let warnings = stderr(out);
+        assert_eq!(
+            warnings.matches("could not update the index, so").count(),
+            1,
+            "{args:?}: {warnings}"
+        );
+    }
+}
+
 /// A file can carry terminal control sequences. The text a search prints shows
 /// them as escapes, so they cannot clear the screen, set a title or write the
 /// clipboard of the terminal that prints them.
@@ -4548,6 +4995,38 @@ fn callers_narrows_to_the_qualifier_a_call_was_written_with() {
     );
     let other = ripsem(&dir.path, &["callers", "Index::load", "-q"]);
     assert_eq!(other.status.code(), Some(1));
+}
+
+/// Calls of a name that are not written with the qualifier asked for are
+/// counted, so the answer does not read as if nothing called it.
+#[test]
+#[cfg(feature = "treesitter")]
+fn callers_of_a_qualifier_no_call_has_say_how_often_the_name_is_called() {
+    let dir = repository_with_calls();
+    let note = |args: &[&str]| stdout(&ripsem(&dir.path, args)).trim().to_string();
+    assert_eq!(
+        note(&["callers", "Index::load"]),
+        "no calls of Index::load found, but load is called 4 times with another qualifier or none; `ripsem callers load` lists them"
+    );
+    assert_eq!(
+        note(&["callers", "Index::load", "web", "--depth", "2"]),
+        "no calls of Index::load found, but load is called 1 time with another qualifier or none; `ripsem callers load` lists them"
+    );
+    assert_eq!(note(&["callers", "Index::load", "--json"]), "[]");
+
+    let asked = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"Index::load"}}}"#;
+    let responses = mcp_once_indexed(&dir.path, &[asked]);
+    assert_eq!(
+        tool_text(&responses[0]),
+        "No calls of Index::load found, but load is called 4 times with another qualifier or none; ask for load to list them."
+    );
+
+    // A script is asked for by its file name; `sh` alone is another command.
+    dir.write("bin/all.sh", "sh other.sh\n");
+    assert_eq!(
+        note(&["callers", "gone.sh"]),
+        "no calls of gone.sh found, and no declaration named sh in the index; check the spelling"
+    );
 }
 
 /// A repository where `Store::load` calls a method of its own type, a function

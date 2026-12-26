@@ -59,12 +59,14 @@ const LANGS: &[Lang] = &[
     Lang {
         name: "cpp",
         aliases: &["c++"],
-        exts: &["cc", "cpp", "cxx", "hpp", "hh", "hxx", "ipp", "tpp"],
+        exts: &[
+            "cc", "cpp", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "tpp", "inl",
+        ],
     },
     Lang {
         name: "ruby",
         aliases: &["rb"],
-        exts: &["rb", "rake", "gemspec", "ru", "rbw"],
+        exts: &["rb", "rake", "gemspec", "podspec", "ru", "rbw"],
     },
     Lang {
         name: "csharp",
@@ -79,7 +81,7 @@ const LANGS: &[Lang] = &[
     Lang {
         name: "scala",
         aliases: &[],
-        exts: &["scala", "sc"],
+        exts: &["scala", "sc", "sbt"],
     },
     Lang {
         name: "kotlin",
@@ -89,7 +91,7 @@ const LANGS: &[Lang] = &[
     Lang {
         name: "bash",
         aliases: &["sh", "shell"],
-        exts: &["sh", "bash", "zsh"],
+        exts: &["sh", "bash", "zsh", "ksh"],
     },
     Lang {
         name: "json",
@@ -176,13 +178,19 @@ pub fn admits(path: &Path, exts: &[String], loose: bool) -> bool {
     })
 }
 
-/// Files that name their language by their whole name, as Ruby's build files do.
+/// Files that name their language by their whole name, as Ruby's build files and
+/// an Arch Linux package recipe do.
 const NAMED_FILES: &[(&str, &str)] = &[
     ("rakefile", "ruby"),
     ("gemfile", "ruby"),
     ("guardfile", "ruby"),
     ("vagrantfile", "ruby"),
     ("podfile", "ruby"),
+    ("dangerfile", "ruby"),
+    ("brewfile", "ruby"),
+    ("fastfile", "ruby"),
+    ("capfile", "ruby"),
+    ("pkgbuild", "bash"),
 ];
 
 #[cfg(feature = "treesitter")]
@@ -259,26 +267,32 @@ pub fn detect_text(path: &Path, text: &str) -> Option<LangSpec> {
 #[cfg(feature = "treesitter")]
 fn shebang_extension(text: &str) -> Option<&'static str> {
     let line = text.lines().next()?.strip_prefix("#!")?;
-    let mut words = line.split_whitespace();
+    let mut words = line.split_whitespace().peekable();
     let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
     let mut program = base(words.next()?);
     if program == "env" {
         let named = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
         program = base(named);
+        // `env -S uv run --script` and `env -S deno run` start a script through a command.
+        if program == "uv" {
+            return (words.peek() == Some(&"run")).then_some("py");
+        }
     }
     let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     match name {
-        "bash" | "sh" | "dash" | "ash" | "ksh" => Some("sh"),
-        "ruby" => Some("rb"),
+        "bash" | "sh" | "dash" | "ash" | "ksh" | "mksh" | "zsh" => Some("sh"),
+        "ruby" | "jruby" => Some("rb"),
         "php" => Some("php"),
-        "python" => Some("py"),
+        "python" | "pypy" => Some("py"),
         "node" | "nodejs" => Some("js"),
+        // These run JavaScript too, which the grammar of TypeScript reads.
+        "bun" | "deno" | "tsx" | "ts-node" => Some("ts"),
         _ => None,
     }
 }
 
-/// Whether a header uses what only C++ has: a `class`, `namespace` or `template`
-/// opening a line, an access label, or a `::` path, outside comments and
+/// Whether a header uses what only C++ has: a `class`, `enum class`, `namespace`,
+/// `template`, `virtual` or `constexpr` opening a line, an access label, or a `::` path, outside comments and
 /// preprocessor lines.
 #[cfg(feature = "treesitter")]
 fn looks_like_cpp(text: &str) -> bool {
@@ -296,8 +310,12 @@ fn looks_like_cpp(text: &str) -> bool {
         if line.starts_with("//") || line.starts_with('#') || line.starts_with('*') {
             return false;
         }
-        const OPENERS: [&str; 9] = [
+        const OPENERS: [&str; 13] = [
             "class ",
+            "enum class ",
+            "enum struct ",
+            "virtual ",
+            "constexpr ",
             "namespace ",
             "template<",
             "template <",
@@ -467,7 +485,7 @@ mod tests {
         assert_eq!(extensions("tsx"), ["tsx"]);
         assert_eq!(extensions("c++"), extensions("cpp"));
         assert_eq!(extensions("c#"), ["cs", "csx"]);
-        assert_eq!(extensions("shell"), ["sh", "bash", "zsh"]);
+        assert_eq!(extensions("shell"), ["sh", "bash", "zsh", "ksh"]);
         assert_eq!(extensions("kt"), ["kt", "kts"]);
         assert_eq!(extensions("md"), ["md", "markdown", "mdx"]);
         assert_eq!(extensions("markdown"), extensions("md"));
@@ -530,6 +548,14 @@ mod tests {
             ("config.ru", "ruby"),
             ("view.phtml", "php"),
             ("script.csx", "csharp"),
+            ("Brewfile", "ruby"),
+            ("ios/fastlane/Fastfile", "ruby"),
+            ("Kit.podspec", "ruby"),
+            ("pkg/PKGBUILD", "bash"),
+            ("tool.ksh", "bash"),
+            ("build.sbt", "scala"),
+            ("main.c++", "cpp"),
+            ("vec.inl", "cpp"),
         ] {
             assert_eq!(
                 detect(Path::new(file)).map(|s| s.name),
@@ -555,7 +581,13 @@ mod tests {
             ("#!/usr/bin/env php", Some("php")),
             ("#!/usr/bin/env node", Some("javascript")),
             ("#!/usr/bin/env perl", None),
-            ("#!/bin/zsh", None),
+            ("#!/bin/zsh", Some("bash")),
+            ("#!/usr/bin/env -S uv run --script", Some("python")),
+            ("#!/usr/bin/env -S uv tool", None),
+            ("#!/usr/bin/env pypy3", Some("python")),
+            ("#!/usr/bin/env bun", Some("typescript")),
+            ("#!/usr/bin/env -S deno run --allow-net", Some("typescript")),
+            ("#!/usr/bin/env tsx", Some("typescript")),
             ("# not a shebang", None),
         ] {
             let text = format!("{first}\nx\n");

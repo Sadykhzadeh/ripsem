@@ -23,9 +23,6 @@ fn chunk_parts(
     may_split: bool,
 ) -> Option<Vec<Chunk>> {
     let tree = parse(text, spec)?;
-    if deeper_than(tree.root_node(), MAX_DEPTH) {
-        return None;
-    }
     if may_split && has_error_child(tree.root_node()) {
         let mut starts = top_level_starts(text);
         // A line inside a raw string or a block comment starts nothing, whatever it says.
@@ -65,6 +62,7 @@ fn chunk_parts(
         prefix: None,
         raw: RefCell::new(HashMap::default()),
         holds: RefCell::new(HashMap::default()),
+        deep: too_deep(tree.root_node()),
     };
     emitter.walk(tree.root_node(), None);
     fill_gaps(text, &mut emitter.out, emitter.max_lines, emitter.overlap);
@@ -83,8 +81,26 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         .then(|| blank_negated_groups(text))
         .flatten();
     let bash_text = negated.as_deref().unwrap_or(text);
+    let defined = matches!(spec.name, "c" | "cpp")
+        .then(|| read_macro_definitions(text))
+        .flatten();
+    let text = defined.as_deref().unwrap_or(text);
+    let bash_text = defined.as_deref().unwrap_or(bash_text);
     let tree = parser.parse(bash_text.as_bytes(), None)?;
+    if spec.name == "rust" {
+        return Some(open_item_macros(text, tree, &mut parser));
+    }
     if tree.root_node().has_error() && matches!(spec.name, "c" | "cpp") {
+        let sections = (spec.name == "cpp")
+            .then(|| blank_qt_sections(text))
+            .flatten();
+        if let Some(sections) = &sections
+            && let Some(again) = parser.parse(sections.as_bytes(), None)
+            && !again.root_node().has_error()
+        {
+            return Some(again);
+        }
+        let text = sections.as_deref().unwrap_or(text);
         let blanked = blank_conditionals(text);
         if blanked != text
             && let Some(again) = parser.parse(blanked.as_bytes(), None)
@@ -184,6 +200,217 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         return Some(again);
     }
     Some(tree)
+}
+
+/// The grammar keeps what a macro is given as tokens, so the functions in
+/// `cfg_rt! { pub fn load() {} }` are none. The tree of `text` with each macro call that holds items
+/// where an item can stand written as an empty call followed by its items, `cfg_rt!{} pub fn load()
+/// {}`, which keeps every byte offset. A macro inside one is opened in the next round.
+fn open_item_macros(
+    text: &str,
+    mut tree: tree_sitter::Tree,
+    parser: &mut Parser,
+) -> tree_sitter::Tree {
+    const NESTED: usize = 4;
+    let mut source = std::borrow::Cow::Borrowed(text);
+    for _ in 0..NESTED {
+        let mut out: Option<Vec<u8>> = None;
+        for call in item_macros(tree.root_node()) {
+            if let Some((from, opened)) = opened_macro(&source, &call, parser) {
+                out.get_or_insert_with(|| source.as_bytes().to_vec())[from..from + opened.len()]
+                    .copy_from_slice(opened.as_bytes());
+            }
+        }
+        let Some(next) = out.and_then(|bytes| String::from_utf8(bytes).ok()) else {
+            break;
+        };
+        match parser.parse(next.as_bytes(), None) {
+            Some(again) if tree.root_node().has_error() || !again.root_node().has_error() => {
+                tree = again;
+            }
+            _ => break,
+        }
+        source = next.into();
+    }
+    tree
+}
+
+/// The macro calls of a Rust file that stand where an item can: at its top level and in the body of
+/// a module, an `impl`, a trait or an `extern` block.
+fn item_macros(root: Node) -> Vec<Node> {
+    let mut found = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "macro_invocation" => found.push(node),
+            "source_file"
+            | "mod_item"
+            | "impl_item"
+            | "trait_item"
+            | "foreign_mod_item"
+            | "declaration_list"
+            | "expression_statement" => {
+                let mut cursor = node.walk();
+                pending.extend(node.named_children(&mut cursor));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The text of a macro call from behind its `!` to its closing bracket, with the call made empty and
+/// its brackets gone, when what it holds reads as items. None for any other call, and for one with
+/// no blank beside its opening bracket, as there is no room for an empty call then.
+fn opened_macro(source: &str, call: &Node, parser: &mut Parser) -> Option<(usize, String)> {
+    let mut cursor = call.walk();
+    let tokens = call
+        .named_children(&mut cursor)
+        .find(|c| c.kind() == "token_tree")?;
+    let open = tokens.start_byte();
+    // The parser puts in a closing bracket that a file still being written has not.
+    if tokens
+        .child(tokens.child_count().saturating_sub(1))?
+        .is_missing()
+    {
+        return None;
+    }
+    let from = tokens.prev_sibling()?.end_byte();
+    let held = held_items(source, &tokens);
+    let is_blank = |b: u8| matches!(b, b' ' | b'\t' | b'\r');
+    let skipped = match open > from {
+        true if source[from..open].bytes().all(is_blank) => 0,
+        false if held.bytes().next().is_some_and(is_blank) => 1,
+        _ => return None,
+    };
+    let body = item_text(&held[skipped..], parser)?;
+    let blanks = open + 1 + skipped - from - 2;
+    Some((from, format!("{{}}{:blanks$}{body}", "")))
+}
+
+/// The text between the brackets of a macro call, byte for byte, with what a few macros write
+/// around their items gone.
+fn held_items(source: &str, tokens: &Node) -> String {
+    let (open, close) = (tokens.start_byte() + 1, tokens.end_byte() - 1);
+    let mut held = source.as_bytes()[open..close].to_vec();
+    let mut cursor = tokens.walk();
+    let children: Vec<Node> = tokens.children(&mut cursor).collect();
+    let mut blank = |from: usize, to: usize| {
+        for b in &mut held[from - open..to - open] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    };
+    // `cfg_if! { if #[cfg(unix)] { .. } else { .. } }` holds the items of every branch.
+    if children.get(1).is_some_and(|c| c.kind() == "if")
+        && children.get(2).is_some_and(|c| c.kind() == "#")
+    {
+        let mut from = open;
+        for branch in &children[1..] {
+            if source[branch.start_byte()..].starts_with('{') {
+                blank(from, branch.start_byte() + 1);
+                from = branch.end_byte() - 1;
+            }
+        }
+        blank(from, close);
+    }
+    let word = |node: &Node| &source[node.start_byte()..node.end_byte()];
+    let mut puts: Vec<(usize, &str)> = Vec::new();
+    for pair in children.windows(2) {
+        // `lazy_static! { static ref TABLE: Map = load(); }`
+        if word(&pair[0]) == "static" && word(&pair[1]) == "ref" {
+            blank(pair[1].start_byte(), pair[1].end_byte());
+        }
+    }
+    // `bitflags! { struct Flags: u32 { const A = 1; } }` reads as an enum with the constants for
+    // its variants; the declaration is still named a struct and its constants, by the source.
+    for (at, item) in children.iter().enumerate() {
+        if matches!(word(item), "struct" | "impl")
+            && children.get(at + 2).is_some_and(|c| c.kind() == ":")
+            && let Some(body) = children[at + 2..].iter().find(|c| c.kind() == "token_tree")
+        {
+            blank(item.start_byte(), item.end_byte());
+            blank(children[at + 2].start_byte(), body.start_byte());
+            puts.push((item.start_byte(), "enum"));
+            let mut cursor = body.walk();
+            for token in body.children(&mut cursor) {
+                match word(&token) {
+                    "const" => blank(token.start_byte(), token.end_byte()),
+                    ";" => puts.push((token.start_byte(), ",")),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // `proptest! { fn p(a in 0..9, b in any::<u8>()) {} }`: a strategy becomes the length of an
+    // array type, `a:[u;0..9]`, so the calls in it are still read.
+    for part in children.windows(3) {
+        if word(&part[0]) == "fn" && word(&part[2]).starts_with('(') {
+            puts.extend(strategies_as_types(source, &part[2]));
+        }
+    }
+    for (at, put) in puts {
+        if let Some(room) = held.get_mut(at - open..at - open + put.len()) {
+            room.copy_from_slice(put.as_bytes());
+        }
+    }
+    String::from_utf8(held).unwrap_or_default()
+}
+
+/// What to write where so that the parameters of a `proptest!` function, `(a in 0..9, b in any())`,
+/// have types. The brackets take the place of the blanks around `in`, of the comma or the closing
+/// parenthesis, and of the blank after that.
+fn strategies_as_types(source: &str, parameters: &Node) -> Vec<(usize, &'static str)> {
+    let bytes = source.as_bytes();
+    let mut puts = Vec::new();
+    let mut open = false;
+    let mut cursor = parameters.walk();
+    for token in parameters.children(&mut cursor) {
+        let (start, end) = (token.start_byte(), token.end_byte());
+        let last = end == parameters.end_byte();
+        match &source[start..end] {
+            "in" if bytes[start - 1] == b' ' && bytes.get(end) == Some(&b' ') => {
+                puts.push((start - 1, ":[u;"));
+                open = true;
+            }
+            "," | ")" if open => {
+                open = false;
+                puts.push((start, "]"));
+                let next = source[end..].find(|c: char| c != '\n').map(|n| end + n);
+                match next.filter(|&n| bytes[n] == b' ') {
+                    Some(next) if last => puts.push((next, ")")),
+                    Some(next) => puts.push((next, ",")),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    puts
+}
+
+/// What a macro holds and its closing bracket, written as items that parse, or None when they do
+/// not. The last item of a `thread_local!` may leave out its semicolon, which the bracket gives way
+/// to then.
+fn item_text(body: &str, parser: &mut Parser) -> Option<String> {
+    const ITEMS: [&str; 10] = [
+        "fn ", "struct ", "enum ", "union ", "trait ", "impl", "mod ", "type ", "static ", "const ",
+    ];
+    if !ITEMS.iter().any(|word| body.contains(word)) {
+        return None;
+    }
+    [' ', ';'].into_iter().find_map(|end| {
+        let items = format!("{body}{end}");
+        let tree = parser.parse(items.as_bytes(), None)?;
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+        let holds_items = root.named_children(&mut cursor).any(|c| {
+            c.kind().ends_with("_item")
+                || matches!(c.kind(), "macro_invocation" | "macro_definition")
+        });
+        (holds_items && !root.has_error()).then_some(items)
+    })
 }
 
 /// The Bash grammar reads the `{` of `! { cmd; }`, a negated group, as a command of its own and
@@ -456,15 +683,32 @@ fn join_constructor_lines(text: &str) -> Option<String> {
 
 /// The grammar loses the class around two nested classes written on a line each, such as
 /// `class B { fun build() = Repo(1) }`, because it wants a separator before the closing brace of a
-/// member it cannot end by a line break. `text` with the space before each such brace written as a
-/// `;`, which keeps every byte offset, or `None` when no line has one.
+/// member it cannot end by a line break, and one between two members on a line, as in
+/// `class C { init { open() } companion object {} }`. `text` with the space before each such brace,
+/// and the one between a brace and a member, written as a `;`, which keeps every byte offset, or
+/// `None` when no line has one.
 fn close_one_line_bodies(text: &str) -> Option<String> {
+    const MEMBERS: [&str; 7] = [
+        "companion ",
+        "fun ",
+        "val ",
+        "var ",
+        "init ",
+        "override ",
+        "private ",
+    ];
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
     for line in text.split_inclusive('\n') {
         let mut bytes = line.as_bytes().to_vec();
         for at in line.match_indices(" }").map(|(at, _)| at) {
             if !line[..at].trim().is_empty() {
+                bytes[at] = b';';
+                changed = true;
+            }
+        }
+        for at in line.match_indices("} ").map(|(at, _)| at + 1) {
+            if MEMBERS.iter().any(|word| line[at + 1..].starts_with(word)) {
                 bytes[at] = b';';
                 changed = true;
             }
@@ -562,6 +806,60 @@ fn blank_bare_macros(text: &str) -> String {
     out
 }
 
+/// `text` with the section words Qt adds to a class replaced by spaces, `slots` in `public slots:`
+/// and the whole of `signals:`, which leave the class an error, or `None` when it has none.
+fn blank_qt_sections(text: &str) -> Option<String> {
+    let mut out = text.as_bytes().to_vec();
+    let mut changed = false;
+    for word in ["slots", "Q_SLOTS", "signals", "Q_SIGNALS"] {
+        for (at, _) in text.match_indices(word) {
+            let end = at + word.len();
+            let before = text[..at].trim_end();
+            let after = &text[end..];
+            if !after.starts_with(':') || after.starts_with("::") {
+                continue;
+            }
+            let opens = match word {
+                "slots" | "Q_SLOTS" => ["public", "protected", "private"]
+                    .iter()
+                    .any(|access| before.ends_with(access) && before.len() < at),
+                _ => before.ends_with(['{', ';', '}', ':', ')']),
+            };
+            if opens {
+                // The colon of `public slots:` stays, that of `signals:` goes with the word.
+                let colon = usize::from(!word.ends_with("slots") && !word.ends_with("SLOTS"));
+                out[at..end + colon].fill(b' ');
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+/// The grammar reads `SYSCALL_DEFINE3(read, unsigned int, fd) {..}` and `TEST_CASE("adds") {..}` as
+/// a call and a block. `text` with the second letter of such a macro and its arguments written as
+/// spaces, `S SCALL_DEFINE3( ) {..}`, a function with a return type, which keeps every byte offset;
+/// [`symbol::raw_declaration`] names the function by the source. `None` when it has none.
+fn read_macro_definitions(text: &str) -> Option<String> {
+    let mut out: Option<Vec<u8>> = None;
+    let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
+    for at in starts {
+        // Only where the name can be read back, so no function is left under the written-over one.
+        if let Some(made) =
+            symbol::macro_definition(text, at).filter(|m| m.direct && m.names(text, at))
+        {
+            let bytes = out.get_or_insert_with(|| text.as_bytes().to_vec());
+            bytes[at + 1] = b' ';
+            for b in &mut bytes[made.arguments.0..made.arguments.1] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+        }
+    }
+    out.and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
 /// Whether `word` reads as a macro: upper case with an underscore, such as `SPDLOG_API` or
 /// `_LIBCPP_HIDE_FROM_ABI`.
 fn is_macro_word(word: &str) -> bool {
@@ -575,11 +873,19 @@ fn is_macro_word(word: &str) -> bool {
 
 /// `text` with the macro words that sit where a declaration has no word, replaced by spaces: one
 /// between `class` or `struct` and the name (`class SPDLOG_API backtracer {`), one after the
-/// parameters (`backtracer(backtracer &&o) SPDLOG_NOEXCEPT;`), and those in front of a declaration
-/// at the start of a line (`_LIBCPP_HIDE_FROM_ABI int f()`). Preprocessor lines are left alone.
+/// parameters (`backtracer(backtracer &&o) SPDLOG_NOEXCEPT;`), those in front of a declaration at
+/// the start of a line (`_LIBCPP_HIDE_FROM_ABI int f()`), and one between the type and the name of a
+/// function (`int FPDF_CALLCONV FPDF_Close()`), which may start the next line. Preprocessor lines
+/// are left alone.
 fn blank_word_macros(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        // The line after `API unsigned long CALLCONV` starts with the function's name.
+        let name_below = lines.peek().is_some_and(|below| {
+            let name = below.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            name.len() < below.len() && name.starts_with('(')
+        });
         if line.trim_start().starts_with('#') || !line.is_ascii() {
             out.push_str(line);
             continue;
@@ -646,12 +952,24 @@ fn blank_word_macros(text: &str) -> String {
                     extra.push((from, close));
                 }
             }
+            let names_function =
+                |&(_, name_end): &(usize, usize)| line[name_end..].starts_with('(');
+            let ends_type = i > 0
+                && line[words[i - 1].1..from]
+                    .trim_matches([' ', '*'])
+                    .is_empty()
+                && ((name_below && after.is_empty()) || after_word.is_some_and(names_function));
             if (after_keyword && named)
+                || ends_type
                 || (ends_params && closes)
                 || ((leading || after_specifier) && after_word.is_some())
                 || (leading && after.starts_with('{'))
             {
                 blank[i] = true;
+                // `API BOOL CALLCONV Close()` keeps `BOOL`, its type.
+                if ends_type {
+                    blank[i - 1] = false;
+                }
             }
         }
         let mut bytes = bytes.to_vec();
@@ -971,22 +1289,28 @@ fn is_closing(line: &str) -> bool {
 /// it as well as anything.
 const MAX_DEPTH: usize = 512;
 
-fn deeper_than(root: Node, limit: usize) -> bool {
+/// The nodes on the way down to one nested deeper than [`MAX_DEPTH`], by id,
+/// and whether it is the last one the walk may go into.
+fn too_deep(root: Node) -> HashMap<usize, bool, BuildHasherDefault<NodeIds>> {
+    let mut found = HashMap::default();
     let mut cursor = root.walk();
-    let mut depth = 0;
+    let mut above = Vec::new();
     loop {
+        let id = cursor.node().id();
         if cursor.goto_first_child() {
-            depth += 1;
-            if depth > limit {
-                return true;
+            if above.len() < MAX_DEPTH {
+                above.push(id);
+                continue;
             }
-            continue;
+            found.extend(above.iter().map(|&id| (id, false)));
+            found.insert(id, true);
+            cursor.goto_parent();
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return false;
+                return found;
             }
-            depth -= 1;
+            above.pop();
         }
     }
 }
@@ -1034,6 +1358,9 @@ struct Emitter<'a> {
     /// Whether a node, or a named node below it, declares anything, by node id.
     /// The passes that look for declarations skip a subtree where it is false.
     holds: RefCell<HashMap<usize, bool, BuildHasherDefault<NodeIds>>>,
+    /// The nodes that lead to a subtree nested too deep to walk, as
+    /// [`too_deep`] gives them.
+    deep: HashMap<usize, bool, BuildHasherDefault<NodeIds>>,
 }
 
 /// What a node declares: its kind and the bytes of its name, or nothing.
@@ -1106,23 +1433,25 @@ fn unnamed_body<'t>(node: &Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
 
 /// A function with a body is code to read; a signature in a trait, an interface
 /// or an overload list only names one.
-fn has_body(node: &Node) -> bool {
+fn has_body(node: &Node, text: &str) -> bool {
     node.child_by_field_name("body").is_some()
         || unnamed_body(node, &["function_body"]).is_some()
         || node
             .child_by_field_name("value")
-            .is_some_and(|value| value.child_by_field_name("body").is_some())
+            .and_then(|value| symbol::held_function(value, text))
+            .is_some_and(|function| function.child_by_field_name("body").is_some())
 }
 
 /// What the declarations inside a node are named under. A C or C++ typedef
 /// declares the name it aliases, but the struct or enum it wraps is named by its
-/// own tag, so `typedef struct Point {..} Point2;` holds `Point`, not `Point2::Point`.
+/// own tag, so `typedef struct Point {..} Point2;` holds `Point`, not `Point2::Point`,
+/// and so does the declaration of a variable, `struct Point {..} origin;`.
 fn scope_below<'a>(
     node: &Node,
     declared: Option<&'a Symbol>,
     enclosing: Option<&'a Symbol>,
 ) -> Option<&'a Symbol> {
-    if node.kind() == "type_definition" {
+    if matches!(node.kind(), "type_definition" | "declaration") {
         enclosing
     } else {
         declared.or(enclosing)
@@ -1146,6 +1475,11 @@ impl Emitter<'_> {
             .or_insert_with(|| symbol::raw_declaration(node, self.text))
     }
 
+    /// Whether what is below `node` is nested too deep to look at.
+    fn is_bottom(&self, node: &Node) -> bool {
+        self.deep.get(&node.id()) == Some(&true)
+    }
+
     /// Whether `node` or a named node below it declares something. What a node
     /// declares does not depend on where it sits, so a subtree where this is
     /// false has nothing for a walk to find.
@@ -1153,26 +1487,57 @@ impl Emitter<'_> {
         if let Some(&known) = self.holds.borrow().get(&node.id()) {
             return known;
         }
-        let found = self.raw_of(node).is_some() || {
-            let mut cursor = node.walk();
-            node.named_children(&mut cursor)
-                .any(|child| self.holds_declaration(&child))
-        };
+        let found = self.raw_of(node).is_some()
+            || !self.is_bottom(node) && {
+                let mut cursor = node.walk();
+                node.named_children(&mut cursor)
+                    .any(|child| self.holds_declaration(&child))
+            };
         self.holds.borrow_mut().insert(node.id(), found);
         found
     }
 
     fn declared(&self, node: &Node, enclosing: Option<&Symbol>) -> Option<Symbol> {
         let (kind, (start, end)) = self.raw_of(node)?;
-        let owner = symbol::receiver_type(node, self.text).map(|name| Symbol {
-            kind: "type".into(),
-            name,
-        });
+        // PHP's `define('MAX', 1)` makes a global constant in any namespace.
+        let enclosing = enclosing.filter(|_| node.kind() != "function_call_expression");
+        // A property that a PHP constructor promotes is one of the class around it.
+        let class = enclosing
+            .filter(|_| node.kind() == "property_promotion_parameter")
+            .and_then(|constructor| constructor.name.rsplit_once("::"))
+            .map(|(class, _)| class.to_string());
+        let owner = symbol::receiver_type(node, self.text)
+            .or(class)
+            .map(|name| Symbol {
+                kind: "type".into(),
+                name,
+            });
         Some(symbol::named(
             kind,
             &self.text[start..end],
             owner.as_ref().or(enclosing),
         ))
+    }
+
+    /// The declarations of a node that declares `first` and other names with it, as Go's
+    /// `var a, b = 1, 2` does. Each has the lines of the node.
+    fn declarations_of(
+        &self,
+        node: &Node,
+        first: &Symbol,
+        enclosing: Option<&Symbol>,
+    ) -> Vec<Declaration> {
+        let further = symbol::further_names(node, self.text)
+            .into_iter()
+            .map(|(start, end)| symbol::named(&first.kind, &self.text[start..end], enclosing));
+        std::iter::once(first.clone())
+            .chain(further)
+            .map(|symbol| Declaration {
+                symbol,
+                start_line: symbol::declaration_row(node) + 1,
+                end_line: last_row(node, self.text) + 1,
+            })
+            .collect()
     }
 
     /// `enclosing` is the declaration being walked, so every piece of a function
@@ -1184,22 +1549,23 @@ impl Emitter<'_> {
             self.push(&node, &node, enclosing, None, None);
             return;
         }
+        // An expression that nests too deep is cut by lines, not at each level.
+        if self.is_bottom(&node)
+            || (self.deep.contains_key(&node.id()) && !self.holds_declaration(&node))
+        {
+            self.push_windows(&node, enclosing);
+            return;
+        }
 
         let declared = self.declared(&node, enclosing);
         let scope = scope_below(&node, declared.as_ref(), enclosing);
         let first = self.out.len();
         self.walk_children(node, scope, None);
-        if let Some(symbol) = declared
-            && let Some(head) = self.out.get_mut(first)
-        {
-            head.declarations.insert(
-                0,
-                Declaration {
-                    symbol,
-                    start_line: crate::symbol::declaration_row(&node) + 1,
-                    end_line: last_row(&node, self.text) + 1,
-                },
-            );
+        if let Some(symbol) = declared {
+            let made = self.declarations_of(&node, &symbol, enclosing);
+            if let Some(head) = self.out.get_mut(first) {
+                head.declarations.splice(0..0, made);
+            }
         }
     }
 
@@ -1209,6 +1575,9 @@ impl Emitter<'_> {
     fn unit<'t>(&self, child: Node<'t>, scope: Option<&Symbol>) -> Option<Unit<'t>> {
         let mut node = child;
         for _ in 0..4 {
+            if self.is_bottom(&node) {
+                return None;
+            }
             if let Some(symbol) = self.declared(&node, scope) {
                 return Some(Unit { node, symbol });
             }
@@ -1228,7 +1597,7 @@ impl Emitter<'_> {
     /// constant or an alias is one only from a few lines on.
     fn stands_alone(&self, unit: &Unit) -> bool {
         match unit.symbol.kind.as_str() {
-            "fn" if has_body(&unit.node) => true,
+            "fn" if has_body(&unit.node, self.text) => true,
             _ => node_lines(&unit.node, self.text) >= STANDALONE_FLOOR,
         }
     }
@@ -1247,7 +1616,7 @@ impl Emitter<'_> {
     /// or a container that is itself cut up, and that member starts on a line
     /// below the container's first.
     fn carves(&self, unit: &Unit) -> bool {
-        if !unit.symbol.is_container() {
+        if !unit.symbol.is_container() || self.is_bottom(&members_parent(&unit.node)) {
             return false;
         }
         let mut cursor = members_parent(&unit.node).walk();
@@ -1259,7 +1628,7 @@ impl Emitter<'_> {
             .filter_map(|member| self.unit(member, Some(&unit.symbol)))
             .find(|u| match u.symbol.is_container() {
                 true => self.carves(u),
-                false => u.symbol.kind == "fn" && has_body(&u.node),
+                false => u.symbol.kind == "fn" && has_body(&u.node, self.text),
             })
             .is_some_and(|u| u.node.start_position().row > unit.node.start_position().row)
     }
@@ -1456,7 +1825,7 @@ impl Emitter<'_> {
                     start_line: start_row + 1,
                     end_line: start_row + body.lines().count(),
                     text: body.to_string(),
-                    declarations: vec![self.whole(&open.unit)],
+                    declarations: self.opened(&open.unit),
                     symbol: Some(open.unit.symbol),
                 });
             }
@@ -1491,6 +1860,22 @@ impl Emitter<'_> {
         chunk.declarations.append(&mut declarations);
         self.last = Some((from, end_line - 1));
         true
+    }
+
+    /// A container that is cut up and what its head declares before its members, as in Kotlin's
+    /// `class Job(val id: Int) {`.
+    fn opened(&self, unit: &Unit) -> Vec<Declaration> {
+        let mut declarations = vec![self.whole(unit)];
+        let members = members_parent(&unit.node);
+        if members.id() != unit.node.id() {
+            let mut cursor = unit.node.walk();
+            for child in unit.node.named_children(&mut cursor) {
+                if child.id() != members.id() {
+                    self.declarations_within(child, Some(&unit.symbol), &mut declarations);
+                }
+            }
+        }
+        declarations
     }
 
     fn whole(&self, unit: &Unit) -> Declaration {
@@ -1573,7 +1958,7 @@ impl Emitter<'_> {
         self.last = Some((line_start(self.text, from_byte), last_row(end, self.text)));
         let mut declarations = Vec::new();
         if let Some((open, _)) = opening {
-            declarations.push(self.whole(&open.unit));
+            declarations = self.opened(&open.unit);
         }
         let mut node = Some(*start);
         while let Some(current) = node.filter(|n| n.start_byte() <= end.start_byte()) {
@@ -1604,14 +1989,10 @@ impl Emitter<'_> {
         }
         let declared = self.declared(&node, enclosing);
         if let Some(symbol) = &declared {
-            out.push(Declaration {
-                symbol: symbol.clone(),
-                start_line: crate::symbol::declaration_row(&node) + 1,
-                end_line: last_row(&node, self.text) + 1,
-            });
+            out.extend(self.declarations_of(&node, symbol, enclosing));
         }
         let scope = scope_below(&node, declared.as_ref(), enclosing);
-        if node.child_count() == 0 {
+        if node.child_count() == 0 || self.is_bottom(&node) {
             return;
         }
         // A file-scoped namespace, `namespace App;`, names what follows it.
@@ -1659,7 +2040,7 @@ impl Emitter<'_> {
         if let Some(found) = self.declared(node, enclosing) {
             return Some(found);
         }
-        if node.child_count() == 0 {
+        if node.child_count() == 0 || self.is_bottom(node) {
             return None;
         }
         let mut cursor = node.walk();
@@ -1694,7 +2075,7 @@ impl Emitter<'_> {
             });
         }
         let scope = scope_below(&node, declared.as_ref(), enclosing);
-        if node.child_count() == 0 {
+        if node.child_count() == 0 || self.is_bottom(&node) {
             return;
         }
         // A file-scoped namespace, `namespace App;`, names what follows it.
@@ -2147,8 +2528,8 @@ mod tests {
         assert_eq!(
             declared_lines("Ann.java", java),
             [
+                ("fn Marker::value".to_string(), 3, 3),
                 ("type Marker".to_string(), 2, 4),
-                ("type Marker::value".to_string(), 3, 3),
                 ("type Other".to_string(), 7, 7),
             ]
         );
@@ -2293,11 +2674,167 @@ mod tests {
         let chain = format!("const x = {};\n", terms.join(" +\n"));
         let nested = format!("{}{}\n", "[".repeat(5_000), "]".repeat(5_000));
         for (file, src) in [("a.js", chain.as_str()), ("b.json", nested.as_str())] {
+            let windows = |chunks: Vec<Chunk>| -> Vec<(usize, usize)> {
+                chunks.iter().map(|c| (c.start_line, c.end_line)).collect()
+            };
             let spec = crate::lang::detect(Path::new(file)).unwrap();
-            assert!(chunk(src, &spec, 50, 4).is_none(), "{file}");
+            assert_eq!(
+                windows(chunk(src, &spec, 50, 4).unwrap()),
+                windows(crate::chunk::chunk_file(src, 50, 4)),
+                "{file}"
+            );
         }
         let shallow = format!("const x = {}1{};\n", "[".repeat(100), "]".repeat(100));
         assert!(!chunk_source("c.js", &shallow, 50).is_empty());
+    }
+
+    #[test]
+    fn an_expression_nested_too_deep_leaves_the_rest_of_the_file_declared() {
+        let deep = vec!["q()"; 5_000];
+        let js = format!(
+            "function before() {{}}\nconst s = {};\nclass K {{\n  a() {{}}\n  m() {{\n    return {};\n  }}\n  b() {{}}\n}}\nfunction after() {{}}\n",
+            deep.join(" + "),
+            deep.join(" +\n")
+        );
+        let names: Vec<(String, usize)> = declared_lines("a.js", &js)
+            .into_iter()
+            .map(|(label, start, _)| (label, start))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("class K".to_string(), 3),
+                ("fn K::a".to_string(), 4),
+                ("fn K::b".to_string(), 5_007),
+                ("fn K::m".to_string(), 5),
+                ("fn after".to_string(), 5_009),
+                ("fn before".to_string(), 1),
+            ]
+        );
+        let chained = format!(
+            "x{} = function () {{}};\nfunction f() {{}}\n",
+            ".y".repeat(5_000)
+        );
+        assert_eq!(
+            declared_lines("b.js", &chained),
+            [("fn f".to_string(), 2, 2), ("fn y".to_string(), 1, 1)]
+        );
+    }
+
+    #[test]
+    fn the_items_inside_a_rust_macro_that_wraps_items_are_declared() {
+        let rs = "cfg_rt! {\n    /// Loads.\n    pub fn load() {\n        go();\n    }\n\n    cfg_net! { struct Net; }\n}\n\nimpl S {\n    cfg_io! {\n        fn m(&self) {}\n    }\n}\n\nthread_local! { static CUR: u8 = make() }\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("fn S::m".to_string(), 12, 12),
+                ("fn load".to_string(), 3, 5),
+                ("impl S".to_string(), 10, 14),
+                ("static CUR".to_string(), 16, 16),
+                ("struct Net".to_string(), 7, 7),
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.rs")).unwrap();
+        let calls: Vec<String> = crate::calls::call_sites(rs, &spec)
+            .into_iter()
+            .map(|c| {
+                let within = c.enclosing.map(|s| s.label()).unwrap_or_default();
+                format!("{} {}:{} {within}", c.callee, c.line, c.column)
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "cfg_rt 1:1 ",
+                "go 4:9 fn load",
+                "cfg_net 7:5 ",
+                "cfg_io 11:5 impl S",
+                "thread_local 16:1 ",
+                "make 16:34 static CUR",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_items_in_every_branch_of_a_rust_cfg_if_are_declared() {
+        let rs = "cfg_if::cfg_if! {\n    if #[cfg(unix)] {\n        fn open() { a(); }\n    } else if #[cfg(windows)] {\n        fn open() { b(); }\n    } else {\n        mod other { fn open() {} }\n    }\n}\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("fn open".to_string(), 3, 3),
+                ("fn open".to_string(), 5, 5),
+                ("fn other::open".to_string(), 7, 7),
+                ("mod other".to_string(), 7, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_lazy_static_is_declared_as_a_static_is() {
+        let rs = "lazy_static! {\n    /// Every route.\n    pub static ref ROUTES: Map = load();\n    static ref OTHER: u8 = 1;\n}\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("static OTHER".to_string(), 4, 4),
+                ("static ROUTES".to_string(), 3, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_bitflags_struct_is_declared_with_its_flags() {
+        let rs = "bitflags! {\n    /// Modes.\n    #[derive(Clone)]\n    pub struct Mode: u32 {\n        const READ = 1;\n        #[cfg(unix)]\n        const WRITE = bit(1);\n        const _ = !0;\n    }\n    impl Other: u8 { const X = 1; }\n}\nenum Plain { A = 1 }\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [
+                ("const Mode::READ".to_string(), 5, 5),
+                ("const Mode::WRITE".to_string(), 7, 7),
+                ("const Other::X".to_string(), 10, 10),
+                ("enum Plain".to_string(), 12, 12),
+                ("enum Plain::A".to_string(), 12, 12),
+                ("impl Other".to_string(), 10, 10),
+                ("struct Mode".to_string(), 4, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_proptest_function_is_declared_with_the_calls_of_its_strategies() {
+        let rs = "proptest! {\n    #![proptest_config(Config::with_cases(9))]\n    #[test]\n    fn one(a in 0..9, mut b in any::<u8>()) {\n        load(a);\n    }\n\n    #[test]\n    fn two(\n        (x, y) in pair(1, 2),\n        z in 0..3,\n    ) {\n        load(x);\n    }\n}\n";
+        assert_eq!(
+            declared_lines("a.rs", rs),
+            [("fn one".to_string(), 4, 6), ("fn two".to_string(), 9, 14)]
+        );
+        let spec = crate::lang::detect(Path::new("a.rs")).unwrap();
+        let calls: Vec<String> = crate::calls::call_sites(rs, &spec)
+            .into_iter()
+            .filter(|c| c.enclosing.is_some())
+            .map(|c| format!("{} {} {}", c.callee, c.line, c.enclosing.unwrap().label()))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "any 4 fn one",
+                "load 5 fn one",
+                "pair 10 fn two",
+                "load 13 fn two",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_macro_that_holds_no_items_declares_nothing() {
+        for rs in [
+            "fn f() { select! { fn no() {} } }\n",
+            "table! { users { fn no() {} } }\n",
+            "assert_impl! { fn(u8) -> u8 }\n",
+            "rules! { a => { fn no() {} } }\n",
+            "cfg_rt! {",
+            "cfg_rt! { fn no() {}",
+        ] {
+            let found = declared_lines("a.rs", rs);
+            assert!(found.iter().all(|(l, _, _)| l == "fn f"), "{rs}: {found:?}");
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! `a.b()`, `pkg::f()`, `new X()`, a Rust macro invocation. A name inside a
 //! string or a comment is no node of that kind, so it is never a call.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use tree_sitter::Node;
@@ -36,26 +37,96 @@ pub struct CallSite {
 /// method name the innermost enclosing type, which `owner` holds; a function
 /// nested in a method keeps the type of the method, and one at module level has
 /// none, so the keyword stays. A call on `self` in Python and on `this` in
-/// JavaScript, TypeScript, Java, C#, Kotlin and Scala is a call of the type too.
-/// `self::` is left alone in Rust, which names the
+/// JavaScript, TypeScript, Java, C#, Kotlin, Scala, PHP and C++ is a call of the type too.
+/// So is one on `self` and `self.class` in Ruby. `self::` is left alone in Rust, which names the
 /// current module there.
 fn qualify_by_enclosing_type(
     qualifier: Vec<String>,
     lang: &str,
     owner: Option<&Symbol>,
 ) -> Vec<String> {
-    let names_own_type = match (lang, qualifier.as_slice()) {
-        ("rust", [word]) => word == "Self",
-        ("php", [word]) => word == "self" || word == "static",
-        ("python", [word]) => word == "cls" || word == "self",
-        ("javascript" | "typescript" | "tsx", [word]) => word == "this",
-        ("java" | "csharp" | "kotlin" | "scala", [word]) => word == "this",
-        _ => false,
-    };
     match owner {
-        Some(owner) if names_own_type => owner.name.split("::").map(str::to_string).collect(),
+        Some(owner) if names_own_type(lang, &qualifier) => {
+            owner.name.split("::").map(str::to_string).collect()
+        }
         _ => qualifier,
     }
+}
+
+/// Whether the receiver written before a call is a keyword for the type the call sits in.
+fn names_own_type(lang: &str, qualifier: &[String]) -> bool {
+    match (lang, qualifier) {
+        ("rust", [word]) => word == "Self",
+        ("php", [word]) => word == "self" || word == "static" || word == "this",
+        ("python", [word]) => word == "cls" || word == "self",
+        ("python", [word, class]) => word == "self" && class == "__class__",
+        ("javascript" | "typescript" | "tsx", [word]) => word == "this",
+        ("javascript" | "typescript" | "tsx", [word, class]) => {
+            word == "this" && class == "constructor"
+        }
+        ("java" | "csharp" | "kotlin" | "scala" | "cpp", [word]) => word == "this",
+        ("ruby", [word]) => word == "self",
+        ("ruby", [word, class]) => word == "self" && class == "class",
+        _ => false,
+    }
+}
+
+/// Whether a name that reads as called is an operator of the language, as `sizeof` is, that the
+/// grammar takes for a function. Read only of a call with nothing in front of it: `$c->empty()` in
+/// PHP and `o.nameof()` in C# are methods, which both languages let a reserved word name.
+fn is_operator_word(lang: &str, name: &Node, text: &str) -> bool {
+    let word = &text[name.start_byte()..name.end_byte()];
+    match lang {
+        // Outside a directive `defined` is a name like any other.
+        "c" | "cpp" => word != "defined" && is_c_operator(word),
+        "csharp" => word == "nameof",
+        "php" => ["isset", "empty"]
+            .iter()
+            .any(|w| word.eq_ignore_ascii_case(w)),
+        _ => false,
+    }
+}
+
+/// Whether a word of C or C++ that takes parentheses is part of the language and no function.
+fn is_c_operator(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "while"
+            | "for"
+            | "switch"
+            | "return"
+            | "sizeof"
+            | "defined"
+            | "do"
+            | "else"
+            | "case"
+            | "typeof"
+            | "__typeof__"
+            | "alignof"
+            | "_Alignof"
+            | "_Generic"
+            | "_Alignas"
+            | "alignas"
+            | "_Static_assert"
+            | "static_assert"
+            | "__VA_OPT__"
+            | "__has_include"
+            | "__has_include_next"
+            | "__has_attribute"
+            | "__has_builtin"
+            | "__has_feature"
+            | "__has_cpp_attribute"
+            | "decltype"
+            | "noexcept"
+            | "typeid"
+    )
+}
+
+/// The last name of a type and the names before it, as a call that builds the type is named.
+fn split_path(ty: &Symbol) -> (String, Vec<String>) {
+    let mut parts: Vec<String> = ty.name.split("::").map(str::to_string).collect();
+    let last = parts.pop().unwrap_or_default();
+    (last, parts)
 }
 
 /// Every call site in `text`, in source order. A language without call syntax
@@ -67,6 +138,123 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
     let Some(tree) = crate::semantic::parse(text, spec) else {
         return Vec::new();
     };
+    let whole = tree_calls(text, spec, &tree);
+    let mut read_again = Vec::new();
+    let mut sites = Vec::new();
+    // One construct the grammar cannot read can leave the rest of the file without a call, so each
+    // top-level part it touches is read on its own, as `outline` reads it.
+    for (row, part) in unread_parts(text, tree.root_node()) {
+        // PHP outside `<?php` is a page, not code.
+        let opening = match spec.name == "php" && !part.contains("<?") {
+            true => "<?php\n",
+            false => "",
+        };
+        let part = format!("{opening}{part}");
+        let Some(tree) = crate::semantic::parse(&part, spec) else {
+            continue;
+        };
+        let above = row - usize::from(!opening.is_empty());
+        read_again.push(row + 1..=above + part.lines().count());
+        sites.extend(tree_calls(&part, spec, &tree).into_iter().map(|mut site| {
+            site.line += above;
+            site
+        }));
+    }
+    sites.extend(whole.into_iter().filter(|site| {
+        let before = read_again.partition_point(|rows| *rows.end() < site.line);
+        !read_again
+            .get(before)
+            .is_some_and(|rows| rows.contains(&site.line))
+    }));
+    sites.sort_by_key(|site| (site.line, site.column));
+    sites
+}
+
+/// The top-level parts of a file that hold something the grammar could not read, each with the row it
+/// starts on. None when the file is read, or has only one part.
+fn unread_parts<'t>(text: &'t str, root: Node) -> Vec<(usize, &'t str)> {
+    // In a root that is an error itself, a bare token is what is left of a declaration.
+    let torn = root.is_error();
+    let mut cursor = root.walk();
+    let lost: Vec<std::ops::Range<usize>> = root
+        .children(&mut cursor)
+        .filter(|c| c.is_error() || (torn && c.child_count() == 0 && !c.is_extra()))
+        .map(|c| c.byte_range())
+        .collect();
+    if lost.is_empty() {
+        return Vec::new();
+    }
+    let starts = top_level_starts(text, root);
+    if starts.len() < 2 {
+        return Vec::new();
+    }
+    let ends = starts[1..].iter().map(|(_, at)| *at);
+    starts
+        .iter()
+        .zip(ends.chain([text.len()]))
+        .filter(|((_, from), to)| {
+            let before = lost.partition_point(|l| l.end <= *from);
+            lost.get(before).is_some_and(|l| l.start < *to)
+        })
+        .map(|(&(row, from), to)| (row, &text[from..to]))
+        .collect()
+}
+
+/// The row and the byte each top-level part of a file starts at: a line that starts in the first
+/// column, after a blank line or one that closes something, with the comments and annotations right
+/// above it.
+fn top_level_starts(text: &str, root: Node) -> Vec<(usize, usize)> {
+    const CLOSING: [char; 3] = ['}', ')', ']'];
+    let tokens = tokens_over_lines(root);
+    let in_token = |at: usize| {
+        let after = tokens.partition_point(|t| t.start < at);
+        after > 0 && tokens[after - 1].end > at
+    };
+    let mut starts = vec![(0, 0)];
+    let mut lead = None;
+    let mut closed = true;
+    let mut end = 0;
+    for (row, line) in text.split_inclusive('\n').enumerate() {
+        let here = (row, end, closed);
+        end += line.len();
+        let written = line.trim_end();
+        closed = written.is_empty() || line.starts_with(CLOSING) || written.ends_with('}');
+        if written.is_empty() || line.starts_with(CLOSING) || line.starts_with([' ', '\t']) {
+            lead = None;
+        } else if ["//", "/*", "@", "#"].iter().any(|l| line.starts_with(l)) {
+            lead = lead.or(Some(here));
+        } else {
+            let (row, at, after_close) = lead.take().unwrap_or(here);
+            if after_close && at > 0 && !in_token(at) {
+                starts.push((row, at));
+            }
+        }
+    }
+    starts
+}
+
+/// The bytes of each token that runs over a line break, such as a raw string or a comment, in order.
+fn tokens_over_lines(root: Node) -> Vec<std::ops::Range<usize>> {
+    let mut tokens = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        if cursor.goto_first_child() {
+            continue;
+        }
+        if !node.is_error() && node.end_position().row > node.start_position().row {
+            tokens.push(node.byte_range());
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return tokens;
+            }
+        }
+    }
+}
+
+/// The calls in one tree of `text`.
+fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<CallSite> {
     let mut sites = Vec::new();
     // An explicit stack rather than recursion, so a deeply nested file cannot
     // overflow the stack of a worker thread.
@@ -80,6 +268,10 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
         Option<Rc<(String, String)>>,
     );
     let mut pending: Vec<Pending> = vec![(tree.root_node(), None, None, None, None)];
+    // The bases of each C++ class, and the initializers that may build one: a class can come after
+    // its constructors in the walk.
+    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    let mut initializers: Vec<(Node, Rc<Symbol>, Option<Rc<Symbol>>)> = Vec::new();
     while let Some((node, parent, scope, owner, receiver)) = pending.pop() {
         // The body of a `#define` is one piece of text to the grammar, so it is read for calls here.
         if matches!(spec.name, "c" | "cpp")
@@ -115,6 +307,13 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             }
             continue;
         }
+        if is_attribute_text(&node, parent.as_ref(), text) {
+            for (code, group) in attribute_code(&node, text) {
+                let place = (scope.clone(), owner.clone(), receiver.clone());
+                pending.push((code, Some(group), place.0, place.1, place.2));
+            }
+            continue;
+        }
         // The grammar leaves the substitutions of a heredoc body out when a line starts with a
         // blank, so the body is read for them here, and only when its delimiter is unquoted.
         if spec.name == "bash" && node.kind() == "heredoc_body" {
@@ -126,7 +325,9 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             }
             continue;
         }
-        if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref()) {
+        if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref())
+            && !(qualifier.is_empty() && is_operator_word(spec.name, &name, text))
+        {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
                 _ => (
@@ -138,18 +339,47 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             let file_name = spec.name == "bash"
                 && !qualifier.is_empty()
                 && !text[name.start_byte()..name.end_byte()].contains("::");
+            // Ruby's `new(1)`, `self.new(1)` and `self.class.new(1)` in a class build that class, and so
+            // do Python's `cls(1)` and `self.__class__(1)` and JavaScript's `new this.constructor(1)`,
+            // as `new self(1)` does in PHP.
+            let builds_own_type = match (spec.name, callee.as_str()) {
+                ("ruby", "new") => match qualifier.as_slice() {
+                    [] => node.child_by_field_name("receiver").is_none(),
+                    on => names_own_type("ruby", on),
+                },
+                ("python", "cls") => node
+                    .child_by_field_name("function")
+                    .is_some_and(|f| f.id() == name.id()),
+                ("python", "__class__") => names_own_type("python", &qualifier),
+                ("javascript" | "typescript" | "tsx", "constructor") => {
+                    node.kind() == "new_expression" && names_own_type(spec.name, &qualifier)
+                }
+                _ => false,
+            };
             let qualifier = qualify_by_enclosing_type(qualifier, spec.name, owner.as_deref());
-            let qualifier = match (qualifier.as_slice(), receiver.as_deref()) {
-                ([word], Some((var, ty))) if spec.name == "go" && word == var => vec![ty.clone()],
+            let qualifier = match (spec.name, qualifier.as_slice(), receiver.as_deref()) {
+                ("go", [word], Some((var, ty))) if word == var => vec![ty.clone()],
+                // `Outer.this.f()` in Java and Scala and `this@Outer.f()` in Kotlin name the type.
+                ("java" | "scala", [class @ .., word], _)
+                    if word == "this" && !class.is_empty() =>
+                {
+                    class.to_vec()
+                }
+                ("kotlin", [word], _) => match word.strip_prefix("this@") {
+                    // A label of a function, `this@apply`, names no type.
+                    Some(class) if class.starts_with(char::is_uppercase) => vec![class.to_string()],
+                    _ => qualifier,
+                },
                 _ => qualifier,
             };
             let (callee, qualifier) = match (spec.name, callee.as_str(), owner.as_deref()) {
-                ("php", "self" | "static", Some(owner)) if qualifier.is_empty() => {
-                    let mut parts: Vec<String> =
-                        owner.name.split("::").map(str::to_string).collect();
-                    let last = parts.pop().unwrap_or_default();
-                    (last, parts)
+                ("php", "self" | "static", Some(owner)) | ("rust", "Self", Some(owner))
+                    if qualifier.is_empty() =>
+                {
+                    split_path(owner)
                 }
+                // `new` in a module is a method of the class the module is mixed into.
+                (_, _, Some(owner)) if builds_own_type && owner.kind != "mod" => split_path(owner),
                 // `new this(x)` in a static method constructs the class the method is in.
                 ("javascript" | "typescript" | "tsx", "this", Some(owner))
                     if qualifier.is_empty() =>
@@ -173,22 +403,31 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
                 file_name,
                 enclosing: scope.as_deref().cloned(),
             });
+        } else if spec.name == "cpp"
+            && node.kind() == "field_initializer"
+            && let Some(class) = &owner
+        {
+            initializers.push((node, class.clone(), scope.clone()));
         }
-        let inner = match symbol::raw_declaration(&node, text) {
-            Some((kind, (start, end))) => {
-                // A Go method belongs to its receiver's type, as the chunker names it.
-                let receiver = symbol::receiver_type(&node, text).map(|name| Symbol {
-                    kind: "type".into(),
-                    name,
-                });
-                Some(Rc::new(symbol::named(
-                    kind,
-                    &text[start..end],
-                    receiver.as_ref().or(scope.as_deref()),
-                )))
-            }
-            None => scope,
-        };
+        let declared = symbol::raw_declaration(&node, text).map(|(kind, (start, end))| {
+            // A Go method belongs to its receiver's type, as the chunker names it.
+            let receiver = symbol::receiver_type(&node, text).map(|name| Symbol {
+                kind: "type".into(),
+                name,
+            });
+            Rc::new(symbol::named(
+                kind,
+                &text[start..end],
+                receiver.as_ref().or(scope.as_deref()),
+            ))
+        });
+        if spec.name == "cpp"
+            && matches!(node.kind(), "class_specifier" | "struct_specifier")
+            && node.child_by_field_name("body").is_some()
+            && let Some(class) = &declared
+        {
+            bases.insert(class.name.clone(), cpp_bases(&node, text));
+        }
         // A Go method's body calls through the name its receiver is given: `s.save()`
         // in `func (s *Store) load()` is a call of `Store`.
         let receiver_below = match (
@@ -198,15 +437,35 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             (Some(ty), Some(var)) => Some(Rc::new((var, ty))),
             _ => receiver.clone(),
         };
-        let within_type = match inner.as_deref() {
-            Some(declared)
-                if (declared.is_container() && declared.kind != "mod")
-                    || (spec.name == "php" && declared.kind == "enum") =>
+        let within_type = match declared.as_deref() {
+            Some(symbol)
+                // A Ruby module has methods of its own, called on `self` as a class's are.
+                if (symbol.is_container() && (symbol.kind != "mod" || spec.name == "ruby"))
+                    || is_enum(&node) =>
             {
-                inner.clone()
+                declared.clone()
             }
+            _ if is_unnamed_type(&node, parent.as_ref(), text) => None,
+            // `void Widget::draw() {..}` is a method of `Widget`, defined outside the class.
+            Some(symbol) if spec.name == "cpp" && is_defined_outside_its_class(&node, text) => {
+                symbol.name.rsplit_once("::").map(|(class, _)| {
+                    Rc::new(Symbol {
+                        kind: "class".into(),
+                        name: class.to_string(),
+                    })
+                })
+            }
+            // `this` in `fun Store.load() {..}` is the `Store` it extends.
+            _ if spec.name == "kotlin" => match kotlin_extended_type(&node, text) {
+                Some(extended) => Some(Rc::new(Symbol {
+                    kind: "class".into(),
+                    name: extended,
+                })),
+                None => owner,
+            },
             _ => owner,
         };
+        let inner = declared.or(scope);
         // A file-scoped namespace, `namespace App;`, names what follows it.
         let mut running: Option<Rc<Symbol>> = None;
         let mut cursor = node.walk();
@@ -226,8 +485,127 @@ pub fn call_sites(text: &str, spec: &LangSpec) -> Vec<CallSite> {
             }
         }
     }
-    sites.sort_by_key(|site| (site.line, site.column));
+    for (initializer, class, scope) in initializers {
+        if let Some((name, qualifier)) = cpp_base_built(&initializer, text, &class, &bases) {
+            sites.push(CallSite {
+                callee: name_text(&name, text),
+                qualifier,
+                line: name.start_position().row + 1,
+                column: name.start_position().column + 1,
+                file_name: false,
+                enclosing: scope.as_deref().cloned(),
+            });
+        }
+    }
     sites
+}
+
+/// Whether a node is what an attribute says of the code below it, Rust's `#[cfg(any(unix))]`, also
+/// inside a macro, or C's `__attribute__((aligned(16)))`.
+fn is_attribute_text(node: &Node, parent: Option<&Node>, text: &str) -> bool {
+    match node.kind() {
+        "attribute_specifier" => true,
+        "token_tree" => {
+            parent.is_some_and(|p| p.kind() == "attribute")
+                || (text.as_bytes().get(node.start_byte()) == Some(&b'[')
+                    && text[..node.start_byte()].ends_with(['#', '!'])
+                    && text[..node.start_byte()]
+                        .trim_end_matches('!')
+                        .ends_with('#'))
+        }
+        _ => false,
+    }
+}
+
+/// The names an attribute calls and what it calls them with, each with the group it is in. A word of
+/// its own, as `any` in `#[cfg(any(unix))]`, calls nothing, but `#[case(Date::from(1))]` and
+/// `#[arg(value_parser = port(1))]` hold code: a name with a path, a receiver, a `!` or a capital, or
+/// one after `=`.
+fn attribute_code<'t>(attribute: &Node<'t>, text: &str) -> Vec<(Node<'t>, Node<'t>)> {
+    let mut code = Vec::new();
+    let mut words = vec![*attribute];
+    while let Some(group) = words.pop() {
+        if group.kind() != "token_tree" {
+            continue;
+        }
+        // In a macro the brackets are read too: up to a `=` they hold the attribute's own name.
+        let mut own_name =
+            group.id() == attribute.id() && text[group.byte_range()].starts_with('[');
+        let (mut before, mut in_code) = ("", false);
+        let mut cursor = group.walk();
+        for node in group.children(&mut cursor) {
+            match node.kind() {
+                "token_tree" if in_code => code.push((node, group)),
+                "token_tree" => words.push(node),
+                "identifier" => {
+                    // `#[case(sample_data())]`: a word a cfg predicate names holds other words,
+                    // never an empty pair of parentheses, so this one is a call.
+                    let called =
+                        |n: &Node| n.kind() == "token_tree" && text[n.byte_range()].trim() == "()";
+                    in_code = !own_name
+                        && (matches!(before, "." | "::" | "=")
+                            || text[node.byte_range()].starts_with(char::is_uppercase)
+                            || node.next_sibling().is_some_and(|n| n.kind() == "!")
+                            || node.next_sibling().as_ref().is_some_and(called));
+                    if in_code {
+                        code.push((node, group));
+                    }
+                }
+                "=" => own_name = false,
+                // `name!(..)` and `name::<T>(..)`
+                "!" | "::" | "<" | ">" | "primitive_type" => {}
+                _ => in_code = false,
+            }
+            before = node.kind();
+        }
+    }
+    code
+}
+
+/// Whether a C++ function is defined with its class in front of its name, `void Widget::draw() {..}`.
+fn is_defined_outside_its_class(node: &Node, text: &str) -> bool {
+    node.kind() == "function_definition"
+        && symbol::raw_declaration(node, text)
+            .is_some_and(|(_, (start, end))| text[start..end].contains("::"))
+}
+
+/// Whether a node declares an enum. A constant of the enum is no type of its own: `this` in the body
+/// a Java or Kotlin constant has is still a value of the enum.
+fn is_enum(node: &Node) -> bool {
+    match node.kind() {
+        "enum_declaration" | "enum_definition" => true,
+        // Kotlin's `enum class`
+        "class_declaration" => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .any(|c| c.kind() == "enum_class_body")
+        }
+        _ => false,
+    }
+}
+
+/// Whether a node is the body of a class with no name, or a method of an object literal: `this` and
+/// `self` in it are not the type around it, and the type they are has no name to call it by.
+fn is_unnamed_type(node: &Node, parent: Option<&Node>, text: &str) -> bool {
+    let within = parent.map_or("", |p| p.kind());
+    match node.kind() {
+        // `new Runnable() { .. }` in Java and Scala, `object : Runnable { .. }` in Kotlin
+        "class_body" | "template_body" => matches!(
+            within,
+            "object_creation_expression" | "instance_expression" | "object_literal"
+        ),
+        // `new class { .. }` in PHP
+        "declaration_list" => within == "anonymous_class",
+        "method_definition" => within == "object",
+        // `const View = class { .. }` is declared as `View` by the node around the class.
+        "class" => {
+            node.child_by_field_name("name").is_none()
+                && !parent.is_some_and(|p| {
+                    symbol::raw_declaration(p, text).is_some_and(|(kind, _)| kind == "class")
+                })
+        }
+        _ => false,
+    }
 }
 
 /// The calls in the `<script>` elements of an HTML page, each at its line in
@@ -337,37 +715,7 @@ fn macro_body_calls(body: &Node, text: &str, parameters: &[&str]) -> Vec<CallSit
                 while source.get(next).is_some_and(|b| *b == b' ' || *b == b'\t') {
                     next += 1;
                 }
-                let keyword = matches!(
-                    word,
-                    "if" | "while"
-                        | "for"
-                        | "switch"
-                        | "return"
-                        | "sizeof"
-                        | "defined"
-                        | "do"
-                        | "else"
-                        | "case"
-                        | "typeof"
-                        | "__typeof__"
-                        | "alignof"
-                        | "_Alignof"
-                        | "_Generic"
-                        | "_Alignas"
-                        | "alignas"
-                        | "_Static_assert"
-                        | "static_assert"
-                        | "__VA_OPT__"
-                        | "__has_include"
-                        | "__has_include_next"
-                        | "__has_attribute"
-                        | "__has_builtin"
-                        | "__has_feature"
-                        | "__has_cpp_attribute"
-                        | "decltype"
-                        | "noexcept"
-                        | "typeid"
-                );
+                let keyword = is_c_operator(word);
                 if source.get(next) == Some(&b'(') && !keyword && !parameters.contains(&word) {
                     let column = match line_start {
                         Some(begin) => start - begin,
@@ -526,6 +874,12 @@ fn call_of<'t>(
         }
         ("go", "call_expression") => {
             let function = node.child_by_field_name("function")?;
+            // `int32(x)` converts, as `[]byte(x)` does; it calls nothing.
+            if function.kind() == "identifier"
+                && is_builtin_type(&text[function.start_byte()..function.end_byte()])
+            {
+                return None;
+            }
             // `convert[uint64](l, b)` instantiates a generic function; `fns[i]()` indexes a
             // slice of them. A type no variable is named after tells the two apart.
             let instance = function
@@ -558,8 +912,8 @@ fn call_of<'t>(
             let keyword = node.child(1).filter(|k| k.kind() == "this")?;
             Some((keyword, Vec::new()))
         }
-        // A mem-initializer names a base class or the class itself; only the
-        // class itself is a constructor call, the others are members or bases.
+        // A mem-initializer names a member, a base class or the class itself; the class itself is
+        // told here, and a base by `cpp_base_built`.
         ("cpp", "field_initializer") => {
             let (name, qualifier) = callee(node.child(0)?, text)?;
             let path: Vec<&str> = owner?.name.split("::").collect();
@@ -568,6 +922,25 @@ fn call_of<'t>(
             let names_own_class = qualifier.is_empty() || path.ends_with(&written);
             (names_own_class && name_text(&name, text) == own).then_some((name, qualifier))
         }
+        // `class A : Base(1)` builds the `Base` in it, as `new Base(1)` does. An annotation, which the
+        // grammar gives the same node, is no call.
+        ("kotlin", "constructor_invocation") if parent_kind == Some("delegation_specifier") => {
+            kotlin_type_path(&node.named_child(0)?, text)
+        }
+        ("scala", "extends_clause") => {
+            node.child_by_field_name("arguments")?;
+            callee(node.child_by_field_name("type")?, text)
+        }
+        ("csharp", "primary_constructor_base_type") => {
+            callee(node.child_by_field_name("type")?, text)
+        }
+        ("csharp", "base_list") => {
+            let base = node.named_child(0)?;
+            let given = base.next_named_sibling()?;
+            (given.kind() == "argument_list")
+                .then(|| callee(base, text))
+                .flatten()
+        }
         ("kotlin", "constructor_delegation_call") => {
             let keyword = node.child(0).filter(|k| k.kind() == "this")?;
             Some((keyword, Vec::new()))
@@ -575,17 +948,28 @@ fn call_of<'t>(
         ("java", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
         ("csharp", "invocation_expression") => callee(node.child_by_field_name("function")?, text),
         ("csharp", "object_creation_expression") => callee(node.child_by_field_name("type")?, text),
+        // `Foo x = new(1);` builds the type it declares.
+        ("csharp", "variable_declaration") => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .any(|declared| {
+                    let mut cursor = declared.walk();
+                    declared.kind() == "variable_declarator"
+                        && declared
+                            .named_children(&mut cursor)
+                            .any(|c| c.kind() == "implicit_object_creation_expression")
+                })
+                .then(|| csharp_built_type(node, text))
+                .flatten()
+        }
+        ("csharp", "implicit_object_creation_expression")
+            if parent_kind == Some("property_declaration") =>
+        {
+            csharp_built_type(&parent?, text)
+        }
         ("cpp", "call_expression") => {
             let function = node.child_by_field_name("function")?;
-            // `static_cast<int>(x)` converts, it calls nothing.
-            let cast = function.kind() == "template_function"
-                && function.child_by_field_name("name").is_some_and(|n| {
-                    matches!(
-                        &text[n.start_byte()..n.end_byte()],
-                        "static_cast" | "dynamic_cast" | "const_cast" | "reinterpret_cast"
-                    )
-                });
-            if cast {
+            if function.kind() == "template_function" && is_cpp_cast(&function, text) {
                 return None;
             }
             callee(function, text)
@@ -594,11 +978,38 @@ fn call_of<'t>(
         ("cpp", "new_expression" | "compound_literal_expression") => {
             callee(node.child_by_field_name("type")?, text)
         }
+        ("cpp", "declaration") => {
+            let in_function = parent_kind == Some("compound_statement");
+            let built = cpp_built_variable(node, in_function)?;
+            let (name, qualifier) = callee(node.child_by_field_name("type")?, text)?;
+            // Qt's `emit changed(1)` reads as a variable `changed` of the type `emit`.
+            match &text[name.start_byte()..name.end_byte()] {
+                "emit" | "Q_EMIT" => callee(built, text),
+                _ => Some((name, qualifier)),
+            }
+        }
+        // `Foo a{1};` in a class
+        ("cpp", "field_declaration") => {
+            let value = node.child_by_field_name("default_value")?;
+            let braced = value.kind() == "initializer_list"
+                && value
+                    .prev_sibling()
+                    .is_none_or(|before| before.kind() != "=")
+                && is_name(&node.child_by_field_name("declarator")?);
+            braced
+                .then(|| node.child_by_field_name("type"))
+                .flatten()
+                .and_then(|ty| callee(ty, text))
+        }
         ("ruby", "call") => ruby_call(node, text),
         // A command is a call by the word it runs; a command named by a
         // variable, a quoted string or a substitution names nothing here.
         ("bash", "command") => {
             let name = node.child_by_field_name("name")?;
+            // The closing brace of `coproc { go; }`, which the grammar does not know, is no command.
+            if &text[name.start_byte()..name.end_byte()] == "}" {
+                return None;
+            }
             // `A=$B:$C,d` reads `C,d` as a command: a name just after a `$` is part of an expansion.
             if name.start_byte() > 0 && text.as_bytes()[name.start_byte() - 1] == b'$' {
                 return None;
@@ -609,55 +1020,33 @@ fn call_of<'t>(
         // The script a shell or `source` runs is called by its file name.
         ("bash", "word") => {
             let command = parent.filter(|p| p.kind() == "command")?;
-            let runner = command.child_by_field_name("name")?;
-            let runner = &text[runner.start_byte()..runner.end_byte()];
-            let runner = runner.rsplit('/').next().unwrap_or(runner);
-            let runner = runner.strip_prefix('\\').unwrap_or(runner);
-            // `sudo teardown` runs `teardown`: after a command that only starts
-            // another, the first argument is the call, if it is no option.
-            let starts_another = matches!(
-                runner,
-                "command"
-                    | "sudo"
-                    | "nohup"
-                    | "exec"
-                    | "nice"
-                    | "time"
-                    | "builtin"
-                    | "env"
-                    | "trap"
-                    | "xargs"
-            );
-            if !starts_another
-                && !matches!(
-                    runner,
-                    "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "."
-                )
-            {
+            // Telling whether this word is the program reads every argument in front of it, so a
+            // command of thousands of them, as a generated script has, would be read once an
+            // argument. The program a runner starts stands at its front.
+            if node.start_byte().saturating_sub(command.start_byte()) > COMMAND_HEAD {
+                return None;
+            }
+            let word = |n: &Node| program_name(&text[n.start_byte()..n.end_byte()]);
+            let mut runner = word(&command.child_by_field_name("name")?);
+            if !starts_another(runner) {
                 return None;
             }
             let mut cursor = command.walk();
-            let mut arguments = command.children_by_field_name("argument", &mut cursor);
-            let is_option = |a: &Node| {
-                a.kind() == "word" && text[a.start_byte()..a.end_byte()].starts_with('-')
-            };
-            // `sudo FOO=1 run` runs `run` with `FOO` set: the assignment is no call.
-            let is_assignment = |a: &Node| {
-                let word = &text[a.start_byte()..a.end_byte()];
-                a.kind() == "word"
-                    && word.split_once('=').is_some_and(|(name, _)| {
-                        !name.is_empty()
-                            && !name.starts_with(|c: char| c.is_ascii_digit())
-                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    })
-            };
-            let first = match starts_another {
-                true => arguments
-                    .find(|a| !is_assignment(a))
-                    .filter(|a| !is_option(a))?,
-                false => arguments.find(|a| !is_option(a))?,
-            };
-            (first.id() == node.id()).then_some((*node, Vec::new()))
+            let arguments: Vec<Node> = command
+                .children_by_field_name("argument", &mut cursor)
+                .take_while(|a| a.start_byte() <= node.start_byte())
+                .collect();
+            // `sudo timeout 5 go` runs `timeout`, which runs `go`.
+            let mut rest = arguments.as_slice();
+            while starts_another(runner) {
+                let started = started_argument(runner, rest, text)?;
+                if started + 1 == rest.len() {
+                    return Some((*node, Vec::new()));
+                }
+                runner = word(&rest[started]);
+                rest = &rest[started + 1..];
+            }
+            None
         }
         // `a max b`: an operator that is a name is a method called on the left.
         ("scala", "infix_expression") => {
@@ -749,6 +1138,272 @@ fn call_of<'t>(
     }
 }
 
+/// The name of the first variable a C++ declaration builds with arguments, `a` in `Foo a(1);` and
+/// `Foo a{1};`, which calls a constructor of its type. In a function `Foo a(b);` does too, where the
+/// grammar reads a prototype whose parameter is of the type `b`.
+fn cpp_built_variable<'t>(declaration: &Node<'t>, in_function: bool) -> Option<Node<'t>> {
+    let mut cursor = declaration.walk();
+    let mut declarators = declaration.children_by_field_name("declarator", &mut cursor);
+    declarators.find_map(|declarator| {
+        let name = declarator
+            .child_by_field_name("declarator")
+            .filter(|n| matches!(n.kind(), "identifier" | "qualified_identifier"))?;
+        let built = match declarator.kind() {
+            "init_declarator" => {
+                let value = declarator.child_by_field_name("value")?;
+                matches!(value.kind(), "argument_list" | "initializer_list")
+                    && value
+                        .prev_sibling()
+                        .is_none_or(|before| before.kind() != "=")
+            }
+            "function_declarator" if in_function && name.kind() == "identifier" => {
+                let parameters = declarator.child_by_field_name("parameters")?;
+                let mut cursor = parameters.walk();
+                let mut given = parameters.named_children(&mut cursor);
+                parameters.named_child_count() > 0
+                    && declarator.named_child_count() == 2
+                    && given.all(|p| {
+                        p.kind() == "parameter_declaration"
+                            && p.named_child_count() == 1
+                            && p.child_by_field_name("type").is_some_and(|t| {
+                                matches!(t.kind(), "type_identifier" | "qualified_identifier")
+                            })
+                    })
+            }
+            _ => false,
+        };
+        built.then_some(name)
+    })
+}
+
+/// The base class a C++ mem-initializer builds, `Bar` in `D() : Bar(1), size_(2)`. `bases` holds
+/// what each class of the file names as its bases. For a class of another file only a name no member
+/// can have, `ns::Bar(1)` or `Bar<T>(1)`, is known to be a base.
+fn cpp_base_built<'t>(
+    initializer: &Node<'t>,
+    text: &str,
+    class: &Symbol,
+    bases: &HashMap<String, Vec<String>>,
+) -> Option<(Node<'t>, Vec<String>)> {
+    let written = initializer.child(0)?;
+    let (name, qualifier) = callee(written, text)?;
+    let called = name_text(&name, text);
+    let is_base = match bases.get(&class.name) {
+        Some(named) => named.contains(&called),
+        None => {
+            called != class.leaf()
+                && matches!(written.kind(), "qualified_identifier" | "template_method")
+        }
+    };
+    is_base.then_some((name, qualifier))
+}
+
+/// The names of the base classes of a C++ class, without what qualifies them.
+fn cpp_bases(class: &Node, text: &str) -> Vec<String> {
+    let mut cursor = class.walk();
+    let Some(clause) = class
+        .children(&mut cursor)
+        .find(|c| c.kind() == "base_class_clause")
+    else {
+        return Vec::new();
+    };
+    let mut cursor = clause.walk();
+    clause
+        .named_children(&mut cursor)
+        .filter_map(|base| callee(base, text))
+        .map(|(name, _)| name_text(&name, text))
+        .collect()
+}
+
+/// The name of a Kotlin type and what qualifies it, `Store` and `db` for `db.Store<Int>`.
+fn kotlin_type_path<'t>(ty: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    if ty.kind() != "user_type" {
+        return None;
+    }
+    let mut cursor = ty.walk();
+    let mut names: Vec<Node> = ty
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "identifier")
+        .collect();
+    let name = names.pop()?;
+    Some((name, names.iter().map(|n| name_text(n, text)).collect()))
+}
+
+/// The type a Kotlin extension function or property is written on, `db::Store` for
+/// `fun db.Store.load() {..}`.
+fn kotlin_extended_type(node: &Node, text: &str) -> Option<String> {
+    if !matches!(node.kind(), "function_declaration" | "property_declaration") {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let extended = node
+        .named_children(&mut cursor)
+        .take_while(|c| !matches!(c.kind(), "identifier" | "variable_declaration"))
+        .find(|c| matches!(c.kind(), "user_type" | "nullable_type"))?;
+    let extended = match extended.kind() {
+        "nullable_type" => extended.named_child(0)?,
+        _ => extended,
+    };
+    let (name, mut path) = kotlin_type_path(&extended, text)?;
+    path.push(name_text(&name, text));
+    Some(path.join("::"))
+}
+
+/// The base type a call on `super` names, `Base` in Kotlin's `super<Base>.go()` and Scala's
+/// `super[Base].go()`.
+fn named_base<'t>(node: &Node<'t>, text: &str) -> Option<Node<'t>> {
+    match node.kind() {
+        "super_expression" => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .find(|c| c.kind() == "user_type")
+        }
+        "generic_function" => node
+            .child_by_field_name("function")
+            .filter(|f| &text[f.byte_range()] == "super")
+            .and(node.child_by_field_name("type_arguments")?.named_child(0)),
+        _ => None,
+    }
+}
+
+/// The type a cast reads its value as, `Store` in Java's `(Store) o`, `o as Store`, Go's
+/// `o.(*Store)` and C++'s `static_cast<Store *>(o)`, without the pointer to it.
+fn cast_type<'t>(node: &Node<'t>, text: &str) -> Option<Node<'t>> {
+    let mut ty = match node.kind() {
+        "cast_expression" | "type_cast_expression" | "type_assertion_expression" => {
+            node.child_by_field_name("type")?
+        }
+        "as_expression" => node
+            .child_by_field_name("right")
+            .or_else(|| node.named_child(1))?,
+        // TypeScript's `<Store>o`
+        "type_assertion" => node.named_child(0)?.named_child(0)?,
+        "call_expression" => {
+            let function = node
+                .child_by_field_name("function")
+                .filter(|f| f.kind() == "template_function" && is_cpp_cast(f, text))?;
+            function.child_by_field_name("arguments")?.named_child(0)?
+        }
+        _ => return None,
+    };
+    while matches!(
+        ty.kind(),
+        "type_descriptor" | "pointer_type" | "reference_type" | "nullable_type"
+    ) {
+        ty = ty
+            .child_by_field_name("type")
+            .or_else(|| ty.named_child(0))?;
+    }
+    Some(ty)
+}
+
+/// Whether a C++ `static_cast<int>` or the like is what is called: it converts, it calls nothing.
+fn is_cpp_cast(function: &Node, text: &str) -> bool {
+    function.child_by_field_name("name").is_some_and(|n| {
+        matches!(
+            &text[n.start_byte()..n.end_byte()],
+            "static_cast" | "dynamic_cast" | "const_cast" | "reinterpret_cast"
+        )
+    })
+}
+
+/// The type a C# variable or property is declared with, which a `new(1)` it holds builds.
+fn csharp_built_type<'t>(declaration: &Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let ty = declaration.child_by_field_name("type")?;
+    let ty = match ty.kind() {
+        "nullable_type" => ty.child_by_field_name("type")?,
+        _ => ty,
+    };
+    callee(ty, text)
+}
+
+/// A command by its own name, without its path or the backslash that skips an alias.
+fn program_name(word: &str) -> &str {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    name.strip_prefix('\\').unwrap_or(name)
+}
+
+/// How far into a shell command the program a runner starts is looked for.
+const COMMAND_HEAD: usize = 4096;
+
+/// Whether a command runs another one, or a script, that it is given as an argument.
+fn starts_another(runner: &str) -> bool {
+    matches!(
+        runner,
+        "command"
+            | "sudo"
+            | "doas"
+            | "nohup"
+            | "setsid"
+            | "exec"
+            | "nice"
+            | "time"
+            | "builtin"
+            | "env"
+            | "trap"
+            | "xargs"
+            | "timeout"
+            | "stdbuf"
+            | "coproc"
+            | "find"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "dash"
+            | "ksh"
+            | "source"
+            | "."
+    )
+}
+
+/// Which of the arguments of `runner` it runs. The arguments may stop at the one asked about.
+fn started_argument(runner: &str, arguments: &[Node], text: &str) -> Option<usize> {
+    let word = |a: &Node| &text[a.start_byte()..a.end_byte()];
+    let is_option = |a: &Node| a.kind() == "word" && word(a).starts_with('-');
+    // `sudo FOO=1 run` runs `run` with `FOO` set: the assignment is no call.
+    let is_assignment = |a: &Node| {
+        a.kind() == "word"
+            && word(a).split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty()
+                    && !name.starts_with(|c: char| c.is_ascii_digit())
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+    };
+    // An option may take the word after it, so no command is read behind one.
+    let first_word = |at: usize| (!is_option(arguments.get(at)?)).then_some(at);
+    let started = match runner {
+        "bash" | "sh" | "zsh" | "dash" | "ksh" | "source" | "." => {
+            arguments.iter().position(|a| !is_option(a))
+        }
+        // `timeout 5 run`
+        "timeout" => first_word(0).and_then(|_| first_word(1)),
+        // `stdbuf -oL run`: an option with its value in it takes no other word.
+        "stdbuf" => {
+            let attached = |a: &Node| is_option(a) && word(a).len() > 2;
+            first_word(arguments.iter().position(|a| !attached(a))?)
+        }
+        // `coproc run`, `coproc { run; }` and `coproc NAME { run; }`
+        "coproc" => {
+            let group = arguments.iter().take(2).position(|a| word(a) == "{");
+            let names_group = || {
+                let after = arguments.first().map_or("", |a| &text[a.end_byte()..]);
+                after.trim_start().starts_with(['{', '('])
+            };
+            match group {
+                Some(at) => Some(at + 1),
+                None => (!names_group()).then_some(0),
+            }
+        }
+        // `find . -name x -exec run {} \;`, where each `-exec` starts one
+        "find" => arguments
+            .iter()
+            .rposition(|a| matches!(word(a), "-exec" | "-execdir" | "-ok" | "-okdir"))
+            .map(|at| at + 1),
+        _ => first_word(arguments.iter().position(|a| !is_assignment(a))?),
+    };
+    started.filter(|&at| at < arguments.len())
+}
+
 /// The class a Scala `new Store(1)` builds.
 fn scala_class<'t>(node: &Node<'t>) -> Option<Node<'t>> {
     let mut cursor = node.walk();
@@ -788,6 +1443,7 @@ fn is_dotted_path(node: &Node) -> bool {
             | "scoped_type_identifier"
             | "stable_type_identifier"
             | "stable_identifier"
+            | "nested_type_identifier"
     )
 }
 
@@ -1000,7 +1656,19 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     // dereference in them.
     while node.kind() == "parenthesized_expression" {
         let mut cursor = node.walk();
-        let inner = node.named_children(&mut cursor).next()?;
+        let mut inner = node.named_children(&mut cursor).next()?;
+        // `(0, util.load)(1)`, as a bundler writes a call of an import, calls the last of the list,
+        // and `(load as any)(1)` and `(<any>load)(1)` in TypeScript what they cast.
+        loop {
+            inner = match inner.kind() {
+                "sequence_expression" | "type_assertion" => {
+                    let mut cursor = inner.walk();
+                    inner.named_children(&mut cursor).last()?
+                }
+                "as_expression" | "satisfies_expression" => inner.named_child(0)?,
+                _ => break,
+            };
+        }
         let deref = matches!(inner.kind(), "unary_expression" | "pointer_expression")
             && text[inner.start_byte()..].starts_with('*');
         let target = match deref {
@@ -1069,11 +1737,18 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
     if depth > MAX_CHAIN {
         return None;
     }
+    if let Some(base) = named_base(node, text) {
+        return chain_within(&base, text, depth + 1);
+    }
     let mut node = unwrap(*node);
     // Parentheses do not change the receiver: `(new Store)` is a `Store`.
     while node.kind() == "parenthesized_expression" {
         let mut cursor = node.walk();
         node = unwrap(node.named_children(&mut cursor).next()?);
+    }
+    // Kotlin's `super@Outer` is the base of an outer class: no name, as `super` is none.
+    if node.kind() == "super_expression" {
+        return Some(vec!["super".to_string()]);
     }
     if is_name(&node) {
         return Some(vec![name_text(&node, text)]);
@@ -1082,6 +1757,27 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
         let (name, mut segments) = qualified_name(&node, text)?;
         segments.push(name_text(&name, text));
         return Some(segments);
+    }
+    if let Some((name, mut segments)) = kotlin_type_path(&node, text) {
+        segments.push(name_text(&name, text));
+        return Some(segments);
+    }
+    // C++'s `(*this).f()` is `this->f()`.
+    if node.kind() == "pointer_expression"
+        && let Some(this) = node
+            .child_by_field_name("argument")
+            .filter(|a| a.kind() == "this" && text[node.start_byte()..].starts_with('*'))
+    {
+        return Some(vec![name_text(&this, text)]);
+    }
+    // Python's `type(self)` is `self.__class__`.
+    if node.kind() == "call"
+        && let Some(called) = node.child_by_field_name("function")
+        && &text[called.start_byte()..called.end_byte()] == "type"
+        && let Some(given) = node.child_by_field_name("arguments")
+        && text[given.start_byte()..given.end_byte()].trim_matches(['(', ')', ' ']) == "self"
+    {
+        return Some(vec!["self".to_string(), "__class__".to_string()]);
     }
     // `new Store()` builds a `Store`, so a call on it is a call of `Store`'s method.
     let built = match node.kind() {
@@ -1101,7 +1797,8 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
         }),
         _ => None,
     };
-    if let Some(class) = built {
+    // A call on a cast, `((Store) o).load()`, is a call on the type it names.
+    if let Some(class) = built.or_else(|| cast_type(&node, text)) {
         return chain_within(&class, text, depth + 1);
     }
     // Ruby's `Widget.new(args)` builds a `Widget`, as `new Widget()` does elsewhere.
@@ -1175,17 +1872,18 @@ fn unwrap(node: Node) -> Node {
     // A loop and not a recursion: thousands of assertions in a row would overflow the stack.
     let mut node = node;
     loop {
-        // `a!.b()` in TypeScript, `a?.b()` after a Rust `?` and `a!!.b()` in Kotlin read the
-        // value they follow, as parentheses do.
+        // `a!.b()` in TypeScript and C#, `a?.b()` after a Rust `?` and `a!!.b()` in Kotlin read
+        // the value they follow, as parentheses do.
         let asserts = match node.kind() {
             "non_null_expression" | "try_expression" => true,
-            "unary_expression" => node
+            "unary_expression" | "postfix_unary_expression" => node
                 .child(node.child_count().saturating_sub(1))
-                .is_some_and(|c| c.kind() == "!!"),
+                .is_some_and(|c| matches!(c.kind(), "!!" | "!")),
             _ => false,
         };
         let inner = if asserts {
-            node.named_child(0)
+            // `this` is a word and no named node in C#
+            node.child(0)
         } else if WRAPPERS.contains(&node.kind()) {
             node.child_by_field_name("function")
                 .or_else(|| node.child_by_field_name("name"))
@@ -1203,7 +1901,7 @@ fn unwrap(node: Node) -> Node {
 /// A node that names something, as a bare name, `self`, or a type's name.
 fn is_name(node: &Node) -> bool {
     let kind = node.kind();
-    let scoped = ["scoped", "qualified", "stable"]
+    let scoped = ["scoped", "qualified", "stable", "nested"]
         .iter()
         .any(|prefix| kind.starts_with(prefix));
     let leaf = kind.ends_with("identifier") && !scoped;
@@ -3269,6 +3967,643 @@ mod tests {
         assert_eq!(
             sites("a.c", c),
             ["h 3:14 in macro G", "k 5:3 in macro K", "m 7:7 in macro M"]
+        );
+    }
+
+    #[test]
+    fn this_in_a_class_with_no_name_is_not_the_class_around_it() {
+        let java = "class A {\n  Runnable r = new Runnable() {\n    public void run() { this.go(); }\n  };\n  void f() {\n    use(new B(this.id()) { void m() { this.go(); } });\n    this.go();\n  }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            [
+                "Runnable 2:20 in class A",
+                "this::go 3:30 in fn A::run",
+                "use 6:5 in fn A::f",
+                "B 6:13 in fn A::f",
+                "A::id 6:20 in fn A::f",
+                "this::go 6:44 in fn A::f::m",
+                "A::go 7:10 in fn A::f",
+            ]
+        );
+        let kotlin = "class A {\n  fun f() {\n    use(object : B(this.id()) {\n      override fun m() { this.go() }\n    })\n    this.go()\n  }\n}\n";
+        assert_eq!(
+            sites("A.kt", kotlin),
+            [
+                "use 3:5 in fn A::f",
+                "B 3:18 in fn A::f",
+                "A::id 3:25 in fn A::f",
+                "this::go 4:31 in fn A::f::m",
+                "A::go 6:10 in fn A::f",
+            ]
+        );
+        let scala = "class A {\n  def f() = new B(1) { def m() = this.go() }\n}\n";
+        assert_eq!(
+            sites("A.scala", scala),
+            ["B 2:17 in fn A::f", "this::go 2:39 in fn A::f::m"]
+        );
+        let php = "<?php\nclass A {\n  function f() {\n    return new class { function m() { self::go(); } };\n  }\n}\n";
+        assert_eq!(sites("A.php", php), ["self::go 4:45 in fn A::f::m"]);
+        let js = "class A {\n  f() {\n    use({ m() { this.go(); }, n: () => this.go() });\n    return class { m() { this.go(); } };\n  }\n}\n\
+                  const C = class { m() { this.go(); } };\n";
+        assert_eq!(
+            sites("a.js", js),
+            [
+                "use 3:5 in fn A::f",
+                "this::go 3:22 in fn A::f::m",
+                "A::go 3:45 in fn A::f",
+                "this::go 4:31 in fn A::f::m",
+                "C::go 7:30 in fn C::m",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_php_call_on_this_is_a_call_of_the_class_trait_or_enum_it_sits_in() {
+        let src = "<?php\nnamespace App;\nclass A { function f() { $this->g(); $this?->g(); $this->b->g(); $this::h(); } }\n\
+                   trait T { function f() { $this->g(); } }\n\
+                   enum E { function f() { $this->g(); } }\n\
+                   class B { function f() { return new class { function k() { $this->g(); } }; } }\n\
+                   $this->g();\n";
+        assert_eq!(
+            sites("a.php", src),
+            [
+                "App::A::g 3:33 in fn App::A::f",
+                "App::A::g 3:46 in fn App::A::f",
+                "this::b::g 3:61 in fn App::A::f",
+                "App::A::h 3:73 in fn App::A::f",
+                "App::T::g 4:33 in fn App::T::f",
+                "App::E::g 5:32 in fn App::E::f",
+                "this::g 6:67 in fn App::B::f::k",
+                "this::g 7:8 in mod App",
+            ]
+        );
+    }
+
+    #[test]
+    fn this_in_a_method_of_an_enum_is_the_enum() {
+        let java = "enum Op {\n  ADD(1), SUB { void q() { this.ap(); } };\n  Op() { this(1); }\n  Op(int k) {}\n  void z() { this.ap(); }\n}\n";
+        assert_eq!(
+            sites("Op.java", java),
+            [
+                "Op::ap 2:33 in fn Op::SUB::q",
+                "Op 3:10 in fn Op::Op",
+                "Op::ap 5:19 in fn Op::z",
+            ]
+        );
+        let kotlin = "enum class Op(val v: Int) {\n  ADD(1),\n  SUB(2) {\n    override fun q() { this.ap() }\n  };\n  constructor() : this(3)\n  fun z() { this.ap() }\n}\n";
+        assert_eq!(
+            sites("Op.kt", kotlin),
+            [
+                "Op::ap 4:29 in fn Op::SUB::q",
+                "Op 6:19 in fn Op::Op",
+                "Op::ap 7:18 in fn Op::z",
+            ]
+        );
+        let scala = "enum Color {\n  case Red, Blue\n  def z() = this.ap()\n}\n";
+        assert_eq!(
+            sites("Color.scala", scala),
+            ["Color::ap 3:18 in fn Color::z"]
+        );
+    }
+
+    #[test]
+    fn a_cpp_call_on_this_is_a_call_of_the_class_inside_and_outside_its_body() {
+        let src = "struct M { void z() { this->f(); (*this).g(); this->a->h(); } };\n\
+                   void Widget::onX() { this->f(); each([this] { this->template q<int>(); }); }\n\
+                   namespace ui { template <class T> void Box<T>::onY() { this->f(); } }\n\
+                   Widget::operator int() { return this->f(); }\n\
+                   void free() { f(); }\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "M::f 1:29 in fn M::z",
+                "M::g 1:42 in fn M::z",
+                "this::a::h 1:56 in fn M::z",
+                "Widget::f 2:28 in fn Widget::onX",
+                "each 2:33 in fn Widget::onX",
+                "Widget::q 2:62 in fn Widget::onX",
+                "ui::Box::f 3:62 in fn ui::Box::onY",
+                "Widget::f 4:39 in fn Widget::operator int",
+                "f 5:15 in fn free",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cpp_constructor_defined_outside_its_class_delegates_to_the_class() {
+        let src = "Stack::Stack() : Stack(16), items_(1) {}\n";
+        assert_eq!(sites("a.cpp", src), ["Stack 1:18 in fn Stack::Stack"]);
+    }
+
+    #[test]
+    fn a_ruby_call_on_self_is_a_call_of_the_class_or_module_it_sits_in() {
+        let src = "module Shop\n  class A\n    def f\n      self.g(1)\n      self.class.h(2)\n      self.b.g(3)\n    end\n    def self.s = self.h(4)\n    class << self\n      def t = self.h(5)\n    end\n  end\n  def self.q\n    self.r(6)\n  end\nend\nself.top(7)\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Shop::A::g 4:12 in fn Shop::A::f",
+                "Shop::A::class 5:12 in fn Shop::A::f",
+                "Shop::A::h 5:18 in fn Shop::A::f",
+                "Shop::A::b 6:12 in fn Shop::A::f",
+                "self::b::g 6:14 in fn Shop::A::f",
+                "Shop::A::h 8:23 in fn Shop::A::s",
+                "Shop::A::h 10:20 in fn Shop::A::t",
+                "Shop::r 14:10 in fn Shop::q",
+                "self::top 17:6 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ruby_new_on_the_class_it_sits_in_builds_that_class() {
+        let src = "class Order\n  def self.build\n    new(1)\n    self.new(2).save\n    make(3).new(4)\n  end\n  def copy\n    self.class.new(5)\n  end\nend\nmodule Findable\n  def find\n    new(6)\n  end\nend\ndef free\n  new(7)\nend\n";
+        assert_eq!(
+            sites("a.rb", src),
+            [
+                "Order 3:5 in fn Order::build",
+                "Order 4:10 in fn Order::build",
+                "Order::save 4:17 in fn Order::build",
+                "make 5:5 in fn Order::build",
+                "new 5:13 in fn Order::build",
+                "Order::class 8:10 in fn Order::copy",
+                "Order 8:16 in fn Order::copy",
+                "new 13:5 in fn Findable::find",
+                "new 17:3 in fn free",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_cls_called_in_a_method_builds_its_class() {
+        let src = "class Order:\n    class Line:\n        @classmethod\n        def of(cls):\n            return cls(1)\n    @classmethod\n    def of(cls, other):\n        other().cls(2)\n        return cls(3).save()\n    def copy(self):\n        return self.__class__(4)\n\ndef free(cls):\n    return cls(5)\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "Order::Line 5:20 in fn Order::Line::of",
+                "other 8:9 in fn Order::of",
+                "cls 8:17 in fn Order::of",
+                "Order 9:16 in fn Order::of",
+                "save 9:23 in fn Order::of",
+                "Order 11:21 in fn Order::copy",
+                "cls 14:12 in fn free",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_call_on_the_class_of_self_is_a_call_of_the_class() {
+        let src = "class A:\n    def m(self):\n        type(self).ap()\n        self.__class__.ap()\n        type(x).ap()\n        type(self).x.ap()\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "type 3:9 in fn A::m",
+                "A::ap 3:20 in fn A::m",
+                "A::ap 4:24 in fn A::m",
+                "type 5:9 in fn A::m",
+                "ap 5:17 in fn A::m",
+                "type 6:9 in fn A::m",
+                "self::__class__::x::ap 6:22 in fn A::m",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_on_the_this_of_an_outer_class_is_a_call_of_that_class() {
+        let java = "class A {\n  class B { void f() { A.this.go(); } }\n  void m() { run(new C() { void f() { A.this.go(); } }); }\n}\n";
+        assert_eq!(
+            sites("A.java", java),
+            [
+                "A::go 2:31 in fn A::B::f",
+                "run 3:14 in fn A::m",
+                "C 3:22 in fn A::m",
+                "A::go 3:46 in fn A::m::f",
+            ]
+        );
+        let kotlin = "class A {\n  inner class B {\n    fun f() { this@A.go(); x.apply { this@apply.go() } }\n  }\n}\n";
+        assert_eq!(
+            sites("A.kt", kotlin),
+            [
+                "A::go 3:22 in fn A::B::f",
+                "x::apply 3:30 in fn A::B::f",
+                "this@apply::go 3:49 in fn A::B::f",
+            ]
+        );
+        let scala = "class A {\n  class B { def f() = A.this.go() }\n}\n";
+        assert_eq!(sites("A.scala", scala), ["A::go 2:30 in fn A::B::f"]);
+    }
+
+    #[test]
+    fn a_cpp_variable_built_with_arguments_is_a_call_of_its_type() {
+        let src = "void f() {\n  Foo a(1);\n  Foo b{1};\n  const ns::Foo c(1), d{2};\n  std::lock_guard<std::mutex> lock(mu_);\n  if (Foo e{g()}; e) {}\n  int n(2);\n  Foo h;\n  Foo i = 3;\n  Foo j[2]{1};\n  Foo k = {1};\n  Foo *l(m);\n  Foo o();\n  Foo p(int);\n  auto q(r);\n}\n\
+                   Foo top(1);\nFoo Foo::one(1);\nFoo make(Bar);\n\
+                   struct M {\n  Foo a{1};\n  int b{2};\n  Foo c = {3};\n  Foo d;\n};\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "Foo 2:3 in fn f",
+                "Foo 3:3 in fn f",
+                "ns::Foo 4:13 in fn f",
+                "std::lock_guard 5:8 in fn f",
+                "Foo 6:7 in fn f",
+                "g 6:13 in fn f",
+                "Foo 17:1 in -",
+                "Foo 18:1 in -",
+                "Foo 21:3 in struct M",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_qt_emit_is_a_call_of_the_signal() {
+        let src = "void W::f() {\n  emit changed(1);\n  Q_EMIT moved(x);\n}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            ["changed 2:8 in fn W::f", "moved 3:10 in fn W::f"]
+        );
+    }
+
+    #[test]
+    fn a_cpp_initializer_that_builds_a_base_class_is_a_call_of_it_and_one_of_a_member_is_not() {
+        let src = "struct D : public ns::Bar, Baz<int> {\n  D() : Bar(1), Baz<int>{2}, size_(3) {}\n  D(int a);\n  int size_;\n};\n\
+                   D::D(int a) : ns::Bar(a), size_(4) {}\n\
+                   View::View(QWidget *p) : QWidget(p), ui::Base(p), List<int>(5), size_(6) {}\n";
+        assert_eq!(
+            sites("a.cpp", src),
+            [
+                "Bar 2:9 in fn D::D",
+                "Baz 2:17 in fn D::D",
+                "ns::Bar 6:19 in fn D::D",
+                "ui::Base 7:42 in fn View::View",
+                "List 7:51 in fn View::View",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_base_class_built_in_a_class_header_is_a_call_of_it() {
+        let kotlin = "@Ann(1)\nclass A : ui.Base<Int>(2), I, J by k\nobject O : Base(3)\nval x = object : Base(4) {}\nclass B : Base {\n  constructor() : super(5)\n}\n";
+        assert_eq!(
+            sites("a.kt", kotlin),
+            [
+                "ui::Base 2:14 in class A",
+                "Base 3:12 in object O",
+                "Base 4:18 in val x",
+            ]
+        );
+        let scala = "class A extends Base(1) with T\nobject O extends ui.Base[Int](2)\nclass C extends Base\nenum E(n: Int) {\n  case One extends E(1)\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            [
+                "Base 1:17 in class A",
+                "ui::Base 2:21 in object O",
+                "E 5:20 in enum E::One",
+            ]
+        );
+        let csharp = "class B(int x) : Base(x), I { }\nrecord R(int x) : ui.Base<int>(x);\nclass C : Base, I { }\nclass D : Base { D() : base(1) { } }\n";
+        assert_eq!(
+            sites("a.cs", csharp),
+            ["Base 1:18 in class B", "ui::Base 2:22 in record R"]
+        );
+    }
+
+    #[test]
+    fn a_csharp_new_without_a_type_is_a_call_of_the_type_declared() {
+        let src = "class C {\n  Foo a = new(1), b = new(2);\n  static readonly Foo c = new() { A = 1 };\n  Foo D { get; } = new(3);\n  void M() {\n    ns.Foo? e = new(G());\n    List<int> h = new();\n    var i = new();\n    Foo[] j = { new(4) };\n    Foo k = null;\n    Foo l = Make();\n  }\n}\n";
+        let found = sites("C.cs", src);
+        let names: Vec<&str> = found
+            .iter()
+            .map(|s| &s[..s.find(" in ").unwrap()])
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Foo 2:3",
+                "Foo 3:19",
+                "Foo 4:3",
+                "ns::Foo 6:8",
+                "G 6:21",
+                "List 7:5",
+                "Make 11:13",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bash_command_run_through_timeout_find_and_the_like_is_a_call() {
+        let src = "timeout 5 go one\ntimeout \"$t\" go\ndoas go\nsetsid go\nstdbuf -oL -e0 go\n\
+                   find . -type f -exec go {} \\; -execdir stop {} +\n\
+                   coproc go one\ncoproc { go; }\ncoproc W { go; }\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "timeout 1:1 in -",
+                "go 1:11 in -",
+                "timeout 2:1 in -",
+                "go 2:14 in -",
+                "doas 3:1 in -",
+                "go 3:6 in -",
+                "setsid 4:1 in -",
+                "go 4:8 in -",
+                "stdbuf 5:1 in -",
+                "go 5:16 in -",
+                "find 6:1 in -",
+                "go 6:22 in -",
+                "stop 6:40 in -",
+                "coproc 7:1 in -",
+                "go 7:8 in -",
+                "coproc 8:1 in -",
+                "go 8:10 in -",
+                "coproc 9:1 in -",
+                "go 9:12 in -",
+            ]
+        );
+        // The word after an option may be its value.
+        let options = "timeout -s KILL 5 go\nstdbuf -o L go\nxargs -n1 go\nsudo -u root go\nfind . -name go\n";
+        assert_eq!(
+            sites("a.sh", options),
+            [
+                "timeout 1:1 in -",
+                "stdbuf 2:1 in -",
+                "xargs 3:1 in -",
+                "sudo 4:1 in -",
+                "find 5:1 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bash_command_run_through_two_others_is_a_call() {
+        let src = "sudo timeout 5 go now\nnohup env A=1 bash ./x/run.sh one\nfind . -exec sudo go {} \\;\nsudo go timeout 5 x\n";
+        assert_eq!(
+            sites("a.sh", src),
+            [
+                "sudo 1:1 in -",
+                "timeout 1:6 in -",
+                "go 1:16 in -",
+                "nohup 2:1 in -",
+                "env 2:7 in -",
+                "bash 2:15 in -",
+                "run::sh 2:24 in -",
+                "find 3:1 in -",
+                "sudo 3:14 in -",
+                "go 3:19 in -",
+                "sudo 4:1 in -",
+                "go 4:6 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_construct_the_grammar_cannot_read_hides_no_call_of_the_other_declarations() {
+        let go = "package p\n\nfunc a() {\n\tone(1)\n}\n\nfunc {{.Name}}() {\n\ttwo(2)\n}\n\nfunc b() {\n\tif x {\n\t\tthree(3)\n\t}\n\tfour(`\nfunc c() { no(1) }\n`)\n}\n";
+        let found = sites("a.go", go);
+        for call in ["one 4:2 in fn a", "three 13:3 in fn b", "four 15:2 in fn b"] {
+            assert!(found.iter().any(|s| s == call), "{call}: {found:?}");
+        }
+        assert!(!found.iter().any(|s| s.starts_with("no ")), "{found:?}");
+        let kotlin = "class A { fun x() {} fun y() = } }\ninterface I {\n  fun def() { im() }\n}\nfun top() {\n  this.g(1)\n}\n";
+        let found = sites("a.kt", kotlin);
+        for call in ["im 3:15 in fn I::def", "this::g 6:8 in fn top"] {
+            assert!(found.iter().any(|s| s == call), "{call}: {found:?}");
+        }
+        let php = "<?php\nclass A {\n  function f( { one(1); }\n}\n\nclass B {\n  function g() { $this->h(2); }\n}\n";
+        let found = sites("a.php", php);
+        assert!(
+            found.iter().any(|s| s == "B::h 7:25 in fn B::g"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn what_an_attribute_is_given_is_no_call() {
+        let rust = "#![allow(all(x))]\n#[cfg(all(unix, not(test)))]\n#[doc = include_str!(\"a.md\")]\nfn f() {\n    #[cfg(any(unix))]\n    go(1);\n    items! {\n        #[cfg(any(unix))]\n        #![doc(hidden(1))]\n        const A: u8 = go(2);\n        vec![go(3)]\n    }\n}\n";
+        assert_eq!(
+            sites("a.rs", rust),
+            [
+                "include_str 3:9 in -",
+                "go 6:5 in fn f",
+                "items 7:5 in fn f",
+                "go 10:23 in fn f",
+                "vec 11:9 in fn f",
+                "go 11:14 in fn f",
+            ]
+        );
+        let code = "#[case(date!(1), Day::from(two(2)), Some(3), \"4\".parse::<u8>(four(4)).unwrap(), any(5))]\nfn f() {}\nstruct A {\n    #[arg(value_parser = port(6), long(x))]\n    a: u8,\n}\nitems! {\n    #[doc = concat!(\"a\")]\n    #[rstest::case(day::from(7))]\n    struct B;\n}\n";
+        let found = sites("a.rs", code);
+        let calls: Vec<&str> = found.iter().map(|s| &s[..s.find(' ').unwrap()]).collect();
+        assert_eq!(
+            calls,
+            [
+                "date",
+                "Day::from",
+                "two",
+                "Some",
+                "parse",
+                "four",
+                "unwrap",
+                "port",
+                "items",
+                "concat",
+                "day::from",
+            ]
+        );
+        let c = "int f(const char *s, ...) __attribute__((format(printf, 1, 2)));\nstruct S { int x; } __attribute__((aligned(16)));\nint g(void) { return f(\"a\"); }\n";
+        assert_eq!(sites("a.c", c), ["f 3:22 in fn g"]);
+        assert_eq!(sites("a.cpp", c), ["f 3:22 in fn g"]);
+    }
+
+    #[test]
+    fn a_name_an_attribute_calls_with_no_argument_is_a_call() {
+        let rust = "#[case(sample_data())]\n#[cfg(any(unix))]\nfn t() {}\n";
+        assert_eq!(sites("a.rs", rust), ["sample_data 1:8 in -"]);
+    }
+
+    #[test]
+    fn rust_self_built_in_an_impl_is_a_call_of_its_type() {
+        let src = "struct P(u8);\nimpl P {\n    fn new() -> Self {\n        Self(1)\n    }\n}\nimpl Tr for S {\n    fn new() -> Self {\n        check!(Self(2));\n        Self { x: 1 }\n    }\n}\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "P 4:9 in fn P::new",
+                "check 9:9 in fn S::new",
+                "S 9:16 in fn S::new",
+                "S 10:9 in fn S::new",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_go_conversion_to_a_predeclared_type_is_no_call() {
+        let src = "package a\n\nfunc f() {\n\tx := int64(size(1)) + int64(2)\n\ty := string(b)\n\tz := pkg.string(b)\n}\n";
+        assert_eq!(
+            sites("a.go", src),
+            ["size 4:13 in fn f", "pkg::string 6:11 in fn f"]
+        );
+    }
+
+    #[test]
+    fn a_javascript_this_constructor_is_the_class() {
+        let src = "class A {\n  copy() {\n    this.constructor.check(1);\n    return new this.constructor(2);\n  }\n}\nnew this.constructor(3);\n";
+        assert_eq!(
+            sites("a.js", src),
+            [
+                "A::check 3:22 in fn A::copy",
+                "A 4:21 in fn A::copy",
+                "this::constructor 7:10 in -",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_operator_written_as_a_call_is_none() {
+        let cpp = "void f() { auto a = typeid(g(1)).name(); bool b = noexcept(h(2)); }\n";
+        assert_eq!(
+            sites("a.cpp", cpp),
+            ["g 1:28 in fn f", "name 1:34 in fn f", "h 1:60 in fn f"]
+        );
+        let c = "#if __has_attribute(hot)\nstatic_assert(1, \"a\");\n#endif\nvoid f(void) { __typeof__(g(1)) x; _Static_assert(1, \"b\"); }\n";
+        assert_eq!(sites("a.c", c), ["g 4:27 in fn f"]);
+        let csharp = "class A { void F() { G(nameof(F)); } }\n";
+        assert_eq!(sites("a.cs", csharp), ["G 1:22 in fn A::F"]);
+        let php = "<?php\nif (isset($a) && !Empty(f(1))) { g(2); }\n";
+        assert_eq!(sites("a.php", php), ["f 2:25 in -", "g 2:34 in -"]);
+    }
+
+    #[test]
+    fn a_method_named_as_an_operator_is_a_call() {
+        let php = "<?php\nclass Collection {\n  public function empty(): bool { return true; }\n  \
+                   public function use_them($c) {\n    $c->empty();\n    $c?->isset();\n    \
+                   return Collection::empty();\n  }\n}\n";
+        assert_eq!(
+            sites("a.php", php),
+            [
+                "c::empty 5:9 in fn Collection::use_them",
+                "c::isset 6:10 in fn Collection::use_them",
+                "Collection::empty 7:24 in fn Collection::use_them",
+            ]
+        );
+        let csharp = "class A { void F(B o) { o.nameof(); } }\n";
+        assert_eq!(sites("a.cs", csharp), ["o::nameof 1:27 in fn A::F"]);
+    }
+
+    #[test]
+    fn a_call_on_a_cast_is_a_call_of_the_type_it_names() {
+        let calls = |file: &str, src: &str| -> Vec<String> {
+            let found = sites(file, src);
+            let loads = found.iter().filter(|s| s.contains("oad "));
+            loads.map(|s| s[..s.find(' ').unwrap()].into()).collect()
+        };
+        assert_eq!(
+            calls(
+                "A.java",
+                "class A { void f() { ((Store) o).load(1); ((db.Store<T>) o).load(2); ((int) o).load(3); } }\n"
+            ),
+            ["Store::load", "db::Store::load", "load"]
+        );
+        assert_eq!(
+            calls(
+                "a.cs",
+                "class A { void F() { ((Store)o).Load(1); (o as db.Store).Load(2); } }\n"
+            ),
+            ["Store::Load", "db::Store::Load"]
+        );
+        assert_eq!(
+            calls(
+                "a.kt",
+                "fun f() {\n  (o as Store).load(1)\n  (o as? db.Store<Int>)?.load(2)\n}\n"
+            ),
+            ["Store::load", "db::Store::load"]
+        );
+        assert_eq!(
+            calls(
+                "a.ts",
+                "(o as Store).load(1); (<Store>o).load(2); (o as unknown as db.Store<X>)!.load(3); (o as any).load(4);\n"
+            ),
+            ["Store::load", "Store::load", "db::Store::load", "load"]
+        );
+        assert_eq!(
+            calls(
+                "a.cpp",
+                "void f() { static_cast<Store *>(p)->load(1); dynamic_cast<const db::Store &>(p).load(2); ((Store *)p)->load(3); }\n"
+            ),
+            ["Store::load", "db::Store::load", "Store::load"]
+        );
+        assert_eq!(
+            calls(
+                "a.go",
+                "package p\n\nfunc f() {\n\to.(*Store).Load(1)\n\to.(db.Store).Load(2)\n}\n"
+            ),
+            ["Store::Load", "db::Store::Load"]
+        );
+        assert_eq!(
+            calls(
+                "a.rs",
+                "fn f() { (o as Store).load(1); (o as &db::Store).load(2); }\n"
+            ),
+            ["Store::load", "db::Store::load"]
+        );
+    }
+
+    #[test]
+    fn a_javascript_call_through_a_comma_or_a_cast_is_a_call_of_the_name() {
+        let js = "(0, util.load)(1);\n(1, a, b)(2);\n";
+        assert_eq!(sites("a.js", js), ["util::load 1:10 in -", "b 2:8 in -"]);
+        let ts = "(p as any)(1);\n(<any>q)(2);\n(r.s satisfies T as any)(3);\n";
+        assert_eq!(
+            sites("a.ts", ts),
+            ["p 1:2 in -", "q 2:7 in -", "r::s 3:4 in -"]
+        );
+    }
+
+    #[test]
+    fn a_csharp_call_after_a_null_forgiving_mark_keeps_its_receiver() {
+        let src = "class A { void F() { a!.B(1); a!.b!.C(2); this!.D(3); new Store()!.E(4); } }\n";
+        assert_eq!(
+            sites("a.cs", src),
+            [
+                "a::B 1:25 in fn A::F",
+                "a::b::C 1:37 in fn A::F",
+                "A::D 1:49 in fn A::F",
+                "Store 1:59 in fn A::F",
+                "Store::E 1:68 in fn A::F",
+            ]
+        );
+    }
+
+    #[test]
+    fn this_in_a_kotlin_extension_is_the_type_it_extends() {
+        let src = "fun Store.a() { this.load(1) }\nfun <T> db.Store<T>?.b() = this.load(2)\nval Store.c: Int get() = this.load(3)\nclass Shop {\n  fun Store.d(): Shop { this.load(4); return this@Shop.make(5) }\n  fun e(): Store = this.make(6)\n}\n";
+        let found = sites("a.kt", src);
+        let calls: Vec<&str> = found.iter().map(|s| &s[..s.find(' ').unwrap()]).collect();
+        assert_eq!(
+            calls,
+            [
+                "Store::load",
+                "db::Store::load",
+                "Store::load",
+                "Store::load",
+                "Shop::make",
+                "Shop::make",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_on_the_super_of_a_named_base_is_a_call_of_that_base() {
+        let kotlin = "class A : B, C {\n  fun f() {\n    super<B>.go(1)\n    super<db.C>.go(2)\n    super@A.go(3)\n    super.go(4)\n  }\n}\n";
+        assert_eq!(
+            sites("a.kt", kotlin),
+            [
+                "B::go 3:14 in fn A::f",
+                "db::C::go 4:17 in fn A::f",
+                "super::go 5:13 in fn A::f",
+                "super::go 6:11 in fn A::f",
+            ]
+        );
+        let scala = "class A extends B with C {\n  def f() = { super[C].go(1); super.go(2) }\n}\n";
+        assert_eq!(
+            sites("a.scala", scala),
+            ["C::go 2:24 in fn A::f", "super::go 2:37 in fn A::f"]
         );
     }
 }
