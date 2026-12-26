@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -93,21 +93,65 @@ pub fn spawn(config: Config) {
     });
 }
 
-/// `strict` ends the watch when the first index fails, as a command run by hand
-/// should, where a server answering an agent keeps watching and retries on the
-/// next change, as it does after any later failure.
-fn keep_current(config: Config, strict: bool, report: impl Fn(Note)) -> Result<()> {
-    // Watching starts first, so an edit made while the first index is built
-    // still reaches it.
-    let (tx, rx) = channel();
-    let mut watcher = RecommendedWatcher::new(
+/// What to look at when the system gives this process no watcher. The limits
+/// are per user, and a container often has low ones.
+const WATCHER_LIMIT: &str = "a system allows each user only so many watchers; on Linux see `fs.inotify.max_user_instances` and `fs.inotify.max_user_watches`";
+
+/// Makes the watcher that sends what it sees to `tx`. Taken as an argument of
+/// [`keep_current_with`], so a test can see what a system that gives none
+/// leads to; the number of them is limited for all of a user's processes
+/// together, which a test run beside others cannot arrange.
+type NewWatcher = fn(
+    std::sync::mpsc::Sender<notify::Result<notify::Event>>,
+) -> notify::Result<RecommendedWatcher>;
+
+fn watcher_sending_to(
+    tx: std::sync::mpsc::Sender<notify::Result<notify::Event>>,
+) -> notify::Result<RecommendedWatcher> {
+    RecommendedWatcher::new(
         move |res: notify::Result<notify::Event>| {
             if !is_read(&res) {
                 let _ = tx.send(res);
             }
         },
         notify::Config::default().with_follow_symlinks(false),
-    )?;
+    )
+}
+
+/// `strict` ends the watch when the first index fails, as a command run by hand
+/// should, where a server answering an agent keeps watching and retries on the
+/// next change, as it does after any later failure.
+fn keep_current(config: Config, strict: bool, report: impl Fn(Note)) -> Result<()> {
+    keep_current_with(config, strict, report, watcher_sending_to)
+}
+
+fn keep_current_with(
+    config: Config,
+    strict: bool,
+    report: impl Fn(Note),
+    new_watcher: NewWatcher,
+) -> Result<()> {
+    // Watching starts first, so an edit made while the first index is built
+    // still reaches it.
+    let (tx, rx) = channel();
+    let mut watcher = match new_watcher(tx) {
+        Ok(watcher) => watcher,
+        // `ripsem watch` is run by hand and reports back to whoever ran it, so
+        // it stops. A server has an agent waiting on searches and no index to
+        // answer them from, so it builds one and goes on without keeping it
+        // current: the sender went with the watcher, so the walk below ends
+        // once that index is built.
+        Err(e) if strict => {
+            return Err(anyhow::Error::new(e))
+                .with_context(|| format!("could not watch for changes; {WATCHER_LIMIT}"));
+        }
+        Err(e) => {
+            report(Note::Failed(format!(
+                "could not watch for changes, so the index is built once and not kept current: {e}; {WATCHER_LIMIT}"
+            )));
+            return follow(config, strict, &report, &rx, |_| {});
+        }
+    };
     let recursive = watch_tree(&mut watcher, &config.root, &report);
     follow(config, strict, &report, &rx, |paths| {
         // Directories made since the watch began get their own watches when
@@ -227,7 +271,7 @@ fn watch_tree(watcher: &mut RecommendedWatcher, root: &Path, report: &impl Fn(No
 /// Watches each directory under `dir` on its own, without following symbolic
 /// links, and reports the ones that could not be watched.
 fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl Fn(Note)) {
-    let mut failed: Vec<PathBuf> = Vec::new();
+    let mut failed: Vec<(PathBuf, notify::Error)> = Vec::new();
     for entry in ignore::WalkBuilder::new(dir)
         .standard_filters(false)
         .hidden(false)
@@ -235,23 +279,21 @@ fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl
         .flatten()
     {
         if entry.file_type().is_some_and(|t| t.is_dir())
-            && watcher
-                .watch(entry.path(), RecursiveMode::NonRecursive)
-                .is_err()
+            && let Err(e) = watcher.watch(entry.path(), RecursiveMode::NonRecursive)
         {
-            failed.push(entry.into_path());
+            failed.push((entry.into_path(), e));
         }
     }
-    let Some(first) = failed.first() else {
+    let Some((first, why)) = failed.first() else {
         return;
     };
     let shown = crate::cli::printable(&crate::cli::show_path(first)).into_owned();
     match failed.len() {
-        1 => report(Note::Said(format!(
-            "could not watch {shown}; changes in it will not be seen"
+        1 => report(Note::Failed(format!(
+            "could not watch {shown}: {why}; changes in it will not be seen"
         ))),
-        n => report(Note::Said(format!(
-            "could not watch {}, starting with {shown}; changes in them will not be seen",
+        n => report(Note::Failed(format!(
+            "could not watch {}, starting with {shown}: {why}; {WATCHER_LIMIT}; changes in them will not be seen",
             plural(n, "directory")
         ))),
     }
@@ -468,6 +510,48 @@ mod tests {
             last.iter().any(|line| line.starts_with("stopped watching")),
             "{last:?}"
         );
+    }
+
+    /// A system with no watcher left to give used to leave a server with no
+    /// index at all, and a search there said to run `ripsem index`, which is
+    /// what the server was doing. It builds the index once instead, and says
+    /// that it is not kept current and what limit to look at.
+    #[test]
+    fn a_server_the_system_gives_no_watcher_still_builds_the_index_once() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() {}\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            backend: crate::config::Backend::Hash,
+            ..Default::default()
+        };
+        config.create_data_dir().unwrap();
+        let none = |_tx| Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch));
+
+        let reports = std::sync::Mutex::new(Vec::new());
+        keep_current_with(
+            config.clone(),
+            false,
+            |note: Note| reports.lock().unwrap().push(note.line().to_string()),
+            none,
+        )
+        .expect("a server goes on without a watch");
+        let reports = reports.into_inner().unwrap();
+        let said = reports.join("\n");
+        assert!(said.contains("not kept current"), "{said}");
+        assert!(said.contains("max_user_instances"), "{said}");
+        assert!(
+            reports.iter().any(|line| line.starts_with("indexed")),
+            "{said}"
+        );
+        assert!(config.index_path().is_file());
+
+        // Run by hand it still fails, and names the same limit.
+        let refused = match keep_current_with(config, true, |_| {}, none) {
+            Err(e) => format!("{e:#}"),
+            Ok(()) => panic!("`ripsem watch` has nothing to watch with"),
+        };
+        assert!(refused.contains("max_user_instances"), "{refused}");
     }
 
     /// A server builds the first index in a thread of its own, where a failure

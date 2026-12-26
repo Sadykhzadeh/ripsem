@@ -1016,8 +1016,12 @@ fn cmd_status(root: &Path, as_json: bool, verify: bool) -> Result<()> {
 
 /// `n` with its noun, in the plural unless `n` is 1: "1 file", "3 files".
 pub(crate) fn plural(n: usize, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
+    if n == 1 {
+        return format!("1 {noun}");
+    }
+    // "directory" is the one noun here that does not take a plain "s".
+    match noun.strip_suffix('y') {
+        Some(stem) if !stem.ends_with(['a', 'e', 'i', 'o', 'u']) => format!("{n} {stem}ies"),
         _ => format!("{n} {noun}s"),
     }
 }
@@ -3143,6 +3147,9 @@ mod tests {
         assert_eq!(plural(1, "chunk"), "1 chunk");
         assert_eq!(plural(0, "file"), "0 files");
         assert_eq!(plural(3, "file"), "3 files");
+        assert_eq!(plural(1, "directory"), "1 directory");
+        assert_eq!(plural(3, "directory"), "3 directories");
+        assert_eq!(plural(2, "day"), "2 days");
     }
 
     #[test]
