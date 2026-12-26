@@ -347,7 +347,8 @@ fn update_index(
     let mut prev_floor = None;
     let mut embedded_since_floor = 0;
     let mut reusable = false;
-    let mut recut: Vec<Record> = Vec::new();
+    let mut recut: HashMap<String, Vec<Record>> = HashMap::new();
+    let mut recut_from = None;
     let mut prev_order: Vec<String> = Vec::new();
     let mut prev_empties = Vec::new();
     if let Some(prev) = prev
@@ -356,23 +357,15 @@ fn update_index(
     {
         prev_floor = prev.noise_floor;
         embedded_since_floor = prev.embedded_since_floor;
+        prev_empties = prev.empties;
         if prev.chunking == chunking {
             reusable = true;
             prev_ann = prev.ann;
-            prev_empties = prev.empties;
             prev_order = file_order(&prev.records);
-            // Looked up by `&str`, so a path is copied once per file rather
-            // than once per record.
-            for record in prev.records {
-                match prev_chunks.get_mut(record.path.as_str()) {
-                    Some(records) => records.push(record),
-                    None => {
-                        prev_chunks.insert(record.path.to_string(), vec![record]);
-                    }
-                }
-            }
+            prev_chunks = by_file(prev.records);
         } else {
-            recut = prev.records;
+            recut_from = Some(prev.chunking);
+            recut = by_file(prev.records);
         }
     }
     let prev_hash: HashMap<&str, u64> = prev_chunks
@@ -399,7 +392,7 @@ fn update_index(
         .iter()
         .filter(|(path, _)| !unchanged.contains(path.as_str()))
         .flat_map(|(_, records)| records)
-        .chain(&recut)
+        .chain(recut.values().flatten())
         .map(|r| (r.text_hash, r.vector.clone()))
         .collect();
 
@@ -466,18 +459,34 @@ fn update_index(
                 // holds for them, so a search meanwhile still finds them.
                 let carried: Vec<Record> = scanned[done..]
                     .iter()
-                    .filter_map(|&(i, _, _)| prev_chunks.get(&relative(&config.root, &files[i].0)))
+                    .filter_map(|&(i, _, _)| {
+                        let rel = relative(&config.root, &files[i].0);
+                        prev_chunks.get(&rel).or_else(|| recut.get(&rel))
+                    })
                     .flatten()
                     .cloned()
                     .collect();
                 let kept = index.records.len();
                 index.records.extend(carried);
-                index.empties = empties.clone();
+                // A run that is cutting every file again carries records made
+                // under the settings it is leaving, so it saves the index
+                // under those: the next run cuts every file again and keeps
+                // the vector of every chunk whose text it still holds, rather
+                // than taking the files this one never reached for gone.
+                let settings = match recut_from {
+                    Some(before) => std::mem::replace(&mut index.chunking, before),
+                    None => chunking,
+                };
+                index.empties = match recut_from {
+                    Some(_) => prev_empties.clone(),
+                    None => empties.clone(),
+                };
                 index.noise_floor = prev_floor;
                 index.embedded_since_floor = embedded_since_floor + queue.embedded;
                 let began = std::time::Instant::now();
                 index.save(&config.index_path())?;
                 save_took = began.elapsed();
+                index.chunking = settings;
                 index.records.truncate(kept);
                 saved = embedded;
                 last_save = std::time::Instant::now();
@@ -551,6 +560,21 @@ fn update_index(
 
     let saved = index.save(&config.index_path());
     Ok((stats, Some(index), saved))
+}
+
+/// Groups records by the file they came from. Looked up by `&str`, so a path
+/// is copied once per file rather than once per record.
+fn by_file(records: Vec<Record>) -> HashMap<String, Vec<Record>> {
+    let mut by_path: HashMap<String, Vec<Record>> = HashMap::new();
+    for record in records {
+        match by_path.get_mut(record.path.as_str()) {
+            Some(held) => held.push(record),
+            None => {
+                by_path.insert(record.path.to_string(), vec![record]);
+            }
+        }
+    }
+    by_path
 }
 
 /// Reads and cuts one file of a build, taking the vector of every chunk whose
@@ -3335,6 +3359,43 @@ mod tests {
             panic!("a blank file is cut into nothing");
         };
         assert_eq!((stored, kept), (hash, FileStat::UNKNOWN));
+    }
+
+    /// A release that cuts files differently reads every file again. Stopping
+    /// that run has to leave the records of the files it never reached where
+    /// the next run can take their vectors up, not an index that looks
+    /// complete and sends the next run to the model for everything.
+    #[test]
+    fn a_stopped_recut_keeps_the_records_of_the_files_it_did_not_reach() {
+        let dir = crate::testutil::TempDir::new();
+        for i in 0..10 {
+            dir.write(
+                &format!("f{i}.rs"),
+                &format!("fn item_{i}() {{ gravel_{i}() }}\n"),
+            );
+        }
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+        let before = chunk_keys(&config);
+
+        let after = Config {
+            max_chunk_lines: config.max_chunk_lines + 10,
+            ..config.clone()
+        };
+        let halted = Pace {
+            every: std::time::Duration::ZERO,
+            halt_after: Some(4),
+        };
+        assert!(index_and_keep(&after, false, &[], halted).is_err());
+        assert_eq!(chunk_keys(&after), before, "every file still answers");
+
+        let (stats, _) = index_and_keep(&after, false, &[], Pace::default()).unwrap();
+        assert_eq!(stats.embedded, 10, "every file is cut again");
+        assert_eq!(stats.vectors, 0, "and none of it goes to the model again");
+        assert_eq!(chunk_keys(&after), before);
     }
 
     fn chunk_keys(config: &Config) -> Vec<(String, usize, usize, u64, u64)> {
