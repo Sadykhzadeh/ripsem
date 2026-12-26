@@ -305,13 +305,21 @@ pub fn macro_definition(text: &str, at: usize) -> Option<MacroDefinition> {
     })
 }
 
+/// The longest head of a macro-defined function that is read, so that a file of lines that each
+/// open a parenthesis and never close it costs its size and not its size squared: every line start
+/// is looked at, and without a bound each would read the rest of the file.
+#[cfg(feature = "treesitter")]
+const MACRO_HEAD: usize = 1024;
+
 /// Where the parenthesis opened at `open` closes, past the ones in string and character constants.
+/// None when it takes more than [`MACRO_HEAD`] bytes to get there.
 #[cfg(feature = "treesitter")]
 fn closing_parenthesis(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut quote = None;
     let mut at = open;
-    while at < bytes.len() {
+    let end = bytes.len().min(open.saturating_add(MACRO_HEAD));
+    while at < end {
         match (quote, bytes[at]) {
             (Some(_), b'\\') => at += 1,
             (Some(q), b) if b == q => quote = None,
