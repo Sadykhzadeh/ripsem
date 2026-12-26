@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 118;
+const REVISION: u32 = 167;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -451,7 +451,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (118, expected),
+            (167, expected),
             "{seen}"
         );
     }
@@ -517,7 +517,7 @@ mod cutting {
             "{labels:?}"
         );
         let lambda = "auto f = [](const char* path) {\n    std::ifstream file(path);\n};\n";
-        assert_eq!(declared_labels("c.cpp", lambda), Vec::<String>::new());
+        assert_eq!(declared_labels("c.cpp", lambda), ["var f"]);
         let ops = "struct S {\n  operator int() const { std::ifstream f(path); return 1; }\n};\nS::operator bool() const { std::ifstream k(p); return true; }\n";
         assert_eq!(
             declared_labels("d.cpp", ops),
@@ -726,6 +726,22 @@ mod cutting {
     }
 
     #[test]
+    fn a_javascript_function_given_to_a_wrapper_is_named_by_the_variable_it_is_bound_to() {
+        let js = "const Btn = React.memo(function () { a(); });\nexport const Row = memo(forwardRef((props, ref) => {\n  b();\n}));\nconst save = _.debounce(() => c(), 100);\nclass Form {\n  onKey = throttle(() => {}, 5);\n}\nconst names = list.map((x) => x.name);\nconst timer = setTimeout(() => {}, 5);\n";
+        assert_eq!(
+            declared_labels("a.js", js),
+            [
+                "fn Btn",
+                "fn Row",
+                "fn save",
+                "class Form",
+                "fn Form::onKey"
+            ]
+        );
+        assert!(has(&cut_code("a.js", js), 2, 4, "fn Row"));
+    }
+
+    #[test]
     fn a_file_without_declarations_to_cut_out_is_one_record() {
         let src = "use a::b;\nuse a::c;\nconst X: u8 = 1;\n";
         assert_eq!(cut_code("a.rs", src).len(), 1);
@@ -808,6 +824,17 @@ mod cutting {
 
     #[test]
     fn a_cpp_conversion_operator_keeps_its_pointer_and_reference() {
+        let prototypes =
+            "struct S {\n    operator int();\n    explicit operator bool() const;\n    S();\n};\n";
+        assert_eq!(
+            declared_labels("a.cpp", prototypes),
+            [
+                "struct S",
+                "fn S::operator int",
+                "fn S::operator bool",
+                "fn S::S"
+            ]
+        );
         let cpp = "struct S {\n    operator const char*() const { return p; }\n    operator std::vector<int>&() { return v; }\n    operator int() const { return 1; }\n    operator Foo<int>**() { return 0; }\n};\n";
         assert_eq!(
             declared_labels("a.cpp", cpp),
@@ -890,6 +917,12 @@ mod cutting {
     }
 
     #[test]
+    fn a_kotlin_class_with_several_members_on_one_line_is_declared() {
+        let kt = "class C { init { ini() } companion object { fun make() = 1 } }\n";
+        assert_eq!(declared_labels("a.kt", kt), ["class C", "fn C::make"]);
+    }
+
+    #[test]
     fn kotlin_get_and_set_calls_with_arguments_leave_the_function_declared() {
         let kt = "fun Application.main() {\n    routing {\n        val s = all()\n        get(\"/all\") {\n            call.respondText(all())\n        }\n        get(\"/one\") {\n            call.respondText(one())\n        }\n        set(\"k\", 1)\n    }\n}\n\nclass C {\n    val v: Int\n        get() = 1\n}\n\nfun other() = 1\n";
         assert_eq!(
@@ -950,7 +983,49 @@ mod cutting {
         let kt = "abstract class R {\n  public class Options\n  private constructor(\n    internal val s: String,\n  ) {\n    fun a() = b(1)\n  }\n\n  fun z() = 1\n}\n";
         assert_eq!(
             declared_labels("a.kt", kt),
-            ["class R", "class R::Options", "fn R::Options::a", "fn R::z"]
+            [
+                "class R",
+                "class R::Options",
+                "val R::Options::s",
+                "fn R::Options::a",
+                "fn R::z"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_properties_events_and_constants_of_a_csharp_class_are_declared() {
+        let cs = "class A {\n    public int Size => go();\n    public string Name { get; set; } = \"x\";\n    public event EventHandler Opened, Closed;\n    public event EventHandler Both { add { } remove { } }\n    public int this[int i] => at(i);\n    const int Max = 1, Min = 0;\n    static readonly Regex Word = new Regex(\"w\");\n    private int count;\n    void Run() {\n        const int local = 1;\n        int other = 2;\n    }\n}\ninterface I {\n    int Id { get; }\n}\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            [
+                "class A",
+                "property A::Size",
+                "property A::Name",
+                "event A::Opened",
+                "event A::Closed",
+                "event A::Both",
+                "property A::this[int i]",
+                "const A::Max",
+                "const A::Min",
+                "static A::Word",
+                "fn A::Run",
+                "interface I",
+                "property I::Id",
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.cs")).unwrap();
+        let within: Vec<String> = crate::calls::call_sites(cs, &spec)
+            .into_iter()
+            .map(|c| format!("{} in {}", c.callee, c.enclosing.unwrap().label()))
+            .collect();
+        assert_eq!(
+            within,
+            [
+                "go in property A::Size",
+                "at in property A::this[int i]",
+                "Regex in static A::Word",
+            ]
         );
     }
 
@@ -965,6 +1040,20 @@ mod cutting {
                 "class N::C",
                 "type N::C::Pick",
                 "fn N::C::F"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_qt_class_with_an_export_macro_and_slots_and_signals_is_declared() {
+        let cpp = "class API_EXPORT Panel : public QObject {\n    Q_OBJECT\npublic slots:\n    void onClick();\nsignals:\n    void changed();\nprivate:\n    int size;\n};\nvoid Panel::onClick() {}\n";
+        assert_eq!(
+            declared_labels("panel.cpp", cpp),
+            [
+                "class Panel",
+                "fn Panel::onClick",
+                "fn Panel::changed",
+                "fn Panel::onClick",
             ]
         );
     }
@@ -1206,6 +1295,38 @@ mod cutting {
     }
 
     #[test]
+    fn a_ruby_class_built_by_a_call_is_declared_with_its_methods() {
+        let rb = "class Shop\n  Point = Struct.new(:x) do\n    def far; end\n  end\n  NotFound = Class.new(StandardError)\n  Pair = Data.define(:a, :b)\n  LIMIT = Point.new(3)\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", rb),
+            [
+                "class Shop",
+                "struct Shop::Point",
+                "fn Shop::Point::far",
+                "class Shop::NotFound",
+                "class Shop::Pair",
+                "const Shop::LIMIT",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ruby_method_alias_and_a_method_defined_by_a_string_are_declared() {
+        let rb = "class A\n  alias size length\n  alias :== :eql?\n  alias $new $old\n  alias_method :empty?, :blank?\n  alias_method \"full\", \"any?\"\n  define_method(\"open\") { 1 }\n  define_method(\"#{x}_at\") { 1 }\n  puts \"plain\"\nend\n";
+        assert_eq!(
+            declared_labels("a.rb", rb),
+            [
+                "class A",
+                "fn A::size",
+                "fn A::==",
+                "fn A::empty?",
+                "fn A::full",
+                "fn A::open",
+            ]
+        );
+    }
+
+    #[test]
     fn a_ruby_setter_method_is_declared_with_its_equals_sign() {
         let rb = "class V\n  def size=(n)\n    @n = check(n)\n  end\n\n  def self.mode=(m)\n    @m = m\n  end\n\n  def size\n    @n\n  end\nend\n";
         assert_eq!(
@@ -1236,11 +1357,27 @@ mod cutting {
     }
 
     #[test]
+    fn every_name_of_a_c_typedef_is_declared() {
+        let c = "typedef struct node { int v; } node_t, *node_p;\ntypedef unsigned long ulong_t, *ulong_p;\ntypedef int (*cmp_t)(int, int);\n";
+        assert_eq!(
+            declared_labels("a.c", c),
+            [
+                "type node_t",
+                "type node_p",
+                "struct node",
+                "type ulong_t",
+                "type ulong_p",
+                "type cmp_t",
+            ]
+        );
+    }
+
+    #[test]
     fn a_scala_auxiliary_constructor_is_named_by_its_class() {
         let scala = "class Store(val name: String) {\n  def this() = this(\"default\")\n}\n";
         assert_eq!(
             declared_labels("Store.scala", scala),
-            ["class Store", "fn Store::Store"]
+            ["class Store", "val Store::name", "fn Store::Store"]
         );
     }
 
@@ -1294,6 +1431,22 @@ mod cutting {
         found.sort();
         found.dedup();
         assert_eq!(found, ["fn add", "fn make"]);
+    }
+
+    #[test]
+    fn a_header_with_an_enum_class_or_a_virtual_method_is_read_as_cpp() {
+        for (h, expected) in [
+            (
+                "#pragma once\nenum class Mode { Read };\n",
+                vec!["enum Mode", "enum Mode::Read"],
+            ),
+            (
+                "struct Shape {\n    virtual ~Shape();\n};\n",
+                vec!["struct Shape", "fn Shape::~Shape"],
+            ),
+        ] {
+            assert_eq!(declared_labels("a.h", h), expected, "{h}");
+        }
     }
 
     #[test]
@@ -1481,6 +1634,39 @@ mod cutting {
     }
 
     #[test]
+    fn a_php_property_and_a_defined_constant_are_declared() {
+        let php = "<?php\nnamespace App;\ndefine('MAX', 1);\nif (!defined('MIN')) {\n    \\define(\"MIN\", 0);\n}\nclass A {\n    public string $name;\n    private static ?int $a = null, $b;\n    function m() {\n        $local = 1;\n        define('INNER', 2);\n    }\n}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "mod App",
+                "const MAX",
+                "const MIN",
+                "class App::A",
+                "property App::A::name",
+                "property App::A::a",
+                "property App::A::b",
+                "fn App::A::m",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_type_alias_is_declared() {
+        let py = "type Vec[T] = list[T]\ntype Id = int\ntype(x)\ntype(x).cache = 1\n";
+        assert_eq!(declared_labels("a.py", py), ["type Vec", "type Id"]);
+    }
+
+    #[test]
+    fn a_scala_package_object_holds_its_members() {
+        let scala = "package object util {\n  def pad(n: Int): String = \" \" * n\n}\n";
+        assert_eq!(
+            declared_labels("a.scala", scala),
+            ["object util", "fn util::pad"]
+        );
+    }
+
+    #[test]
     fn an_anonymous_scala_given_is_named_as_the_compiler_names_it() {
         let scala = "given Show[Int] with\n  def show(t: Int): String = t.toString\n\ngiven [T](using o: Ord[T]): Show[List[T]] with\n  def show(xs: List[T]): String = xs.toString\n\ngiven Ordering[Foo] = Ordering.by(_.k)\n\ngiven intOrd: Ordering[Int] with\n  def compare(a: Int, b: Int): Int = a - b\n";
         assert_eq!(
@@ -1540,6 +1726,28 @@ mod cutting {
     }
 
     #[test]
+    fn a_cpp_concept_is_declared_as_a_concept() {
+        let cpp = "template <class T>\nconcept Num = requires(T t) { t + 1; };\n";
+        assert_eq!(declared_labels("a.cpp", cpp), ["concept Num"]);
+    }
+
+    #[test]
+    fn a_cpp_member_specialization_is_named_as_its_template_is() {
+        let cpp = "template <>\nvoid Box::put<int>(int v) {}\n";
+        assert_eq!(declared_labels("a.cpp", cpp), ["fn Box::put"]);
+    }
+
+    #[test]
+    fn a_cpp_member_defaulted_outside_its_class_is_declared() {
+        let cpp =
+            "auto Foo::operator<=>(const Foo& o) const = default;\nbool (*check)(int) = nullptr;\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            ["fn Foo::operator<=>", "var check"]
+        );
+    }
+
+    #[test]
     fn a_template_member_defined_outside_its_class_is_named_as_inside_it() {
         let src = "template <typename T>\nclass Box {\n  T get() const { return v_; }\n};\n\n\
                    template <typename T>\nvoid Box<T>::put(T v) { v_ = v; }\n\n\
@@ -1582,7 +1790,12 @@ mod cutting {
             "public record Item(string Name, int Qty)\n{\n    public int Total() => Qty * 2;\n}\n";
         assert_eq!(
             declared_labels("a.cs", cs),
-            ["record Item", "fn Item::Total"]
+            [
+                "record Item",
+                "property Item::Name",
+                "property Item::Qty",
+                "fn Item::Total"
+            ]
         );
     }
 
@@ -1590,7 +1803,10 @@ mod cutting {
     fn a_struct_named_in_a_variable_or_a_parameter_is_not_declared() {
         let c = "struct point {\n    int x;\n};\n\nstatic struct point origin = {0};\n\n\
                  int dist(struct point *a)\n{\n    struct point c = *a;\n    enum mode m = A;\n    return c.x;\n}\n";
-        assert_eq!(declared_labels("a.c", c), ["struct point", "fn dist"]);
+        assert_eq!(
+            declared_labels("a.c", c),
+            ["struct point", "var origin", "fn dist"]
+        );
         let cpp = "class Shape {\n};\n\nint total(class Shape *s)\n{\n    return 1;\n}\n";
         assert_eq!(declared_labels("a.cpp", cpp), ["class Shape", "fn total"]);
     }
@@ -1644,23 +1860,51 @@ mod cutting {
     }
 
     #[test]
-    fn a_scala_value_is_not_declared_under_the_name_of_its_type() {
+    fn a_scala_value_is_declared_under_its_name_and_not_that_of_its_type() {
         let scala = "object Config {\n  val limit: Int = 5\n  var name: String = \"x\"\n  \
                      lazy val cache: Map[String, Int] = Map()\n  def area(r: Double): Double = r\n}\n";
         assert_eq!(
             declared_labels("a.scala", scala),
-            ["object Config", "fn Config::area"]
+            [
+                "object Config",
+                "val Config::limit",
+                "val Config::name",
+                "val Config::cache",
+                "fn Config::area",
+            ]
         );
     }
 
     #[test]
     fn a_typescript_enum_is_not_declared_again_under_its_first_member() {
         let ts = "export enum Color {\n  Red,\n  Green,\n  Blue,\n}\n";
-        assert_eq!(declared_labels("a.ts", ts), ["enum Color"]);
+        assert_eq!(
+            declared_labels("a.ts", ts),
+            [
+                "enum Color",
+                "enum Color::Red",
+                "enum Color::Green",
+                "enum Color::Blue",
+            ]
+        );
         let assigned = "enum Level {\n  Low = 1,\n  High = 2,\n}\n";
         assert_eq!(
             declared_labels("a.ts", assigned),
             ["enum Level", "enum Level::Low", "enum Level::High"]
+        );
+    }
+
+    #[test]
+    fn a_typescript_enum_member_is_declared_with_or_without_a_value() {
+        let ts = "enum Color {\n  Red,\n  Green = 2,\n  Blue // last\n}\nconst c = { a: x.b, d: x.e };\n";
+        assert_eq!(
+            declared_labels("a.ts", ts),
+            [
+                "enum Color",
+                "enum Color::Red",
+                "enum Color::Green",
+                "enum Color::Blue",
+            ]
         );
     }
 
@@ -1670,6 +1914,23 @@ mod cutting {
         assert_eq!(
             declared_labels("Color.java", java),
             ["enum Color", "enum Color::RED", "enum Color::GREEN"]
+        );
+    }
+
+    #[test]
+    fn a_java_static_final_field_is_a_constant_like_one_of_an_interface() {
+        let java = "class K {\n    static final int MAX = 1;\n    public static final String A = \"a\", B = \"b\";\n    private final int size = 2;\n    static int count;\n}\ninterface J {\n    int C = 1, D = 2;\n}\n";
+        assert_eq!(
+            declared_labels("K.java", java),
+            [
+                "class K",
+                "const K::MAX",
+                "const K::A",
+                "const K::B",
+                "interface J",
+                "const J::C",
+                "const J::D",
+            ]
         );
     }
 
@@ -1721,6 +1982,22 @@ mod cutting {
     }
 
     #[test]
+    fn a_rust_associated_type_is_declared_in_its_trait_as_in_an_impl() {
+        let rs = "trait Load {\n    type Out;\n    type Item: Clone;\n    fn load(x: &Self::Out) -> Self::Item;\n}\nimpl Load for S {\n    type Out = u8;\n}\n";
+        assert_eq!(
+            declared_labels("a.rs", rs),
+            [
+                "trait Load",
+                "type Load::Out",
+                "type Load::Item",
+                "fn Load::load",
+                "impl S",
+                "type S::Out",
+            ]
+        );
+    }
+
+    #[test]
     fn a_rust_local_constant_or_static_is_not_declared() {
         let rs = "const TOP: u8 = 1;\n\nfn load() {\n    const LIMIT: u8 = 3;\n    static HOLD: u8 = 1;\n    let local = 2;\n    LIMIT + HOLD + local\n}\n\n\
                   impl Store {\n    const CAP: usize = 4;\n}\n";
@@ -1757,9 +2034,24 @@ mod cutting {
     }
 
     #[test]
+    fn every_name_of_a_go_package_variable_or_constant_is_declared() {
+        let go = "package main\n\nvar a, b = 1, 2\n\nconst (\n\tC, D = iota, iota\n\tE, _\n)\n\nvar ErrX, ErrY error\n\nvar _ Reader = (*File)(nil)\n\nfunc run() {\n\tvar x, y int\n}\n";
+        assert_eq!(
+            declared_labels("a.go", go),
+            [
+                "var a", "var b", "const C", "const D", "const E", "var ErrX", "var ErrY",
+                "fn run",
+            ]
+        );
+    }
+
+    #[test]
     fn a_kotlin_secondary_constructor_is_named_by_its_class_like_a_java_one() {
         let kt = "class Box(val item: Int) {\n    constructor(x: Int, y: Int) : this(x) {\n        println(y)\n    }\n}\n";
-        assert_eq!(declared_labels("a.kt", kt), ["class Box", "fn Box::Box"]);
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["class Box", "val Box::item", "fn Box::Box"]
+        );
     }
 
     #[test]
@@ -1779,6 +2071,31 @@ mod cutting {
         assert_eq!(declared_labels("a.js", js), ["fn parse"]);
         let py = "double = lambda x: x * 2\n\ndef run():\n    helper = lambda x: x\n    return helper(1)\n";
         assert_eq!(declared_labels("a.py", py), ["fn double", "fn run"]);
+    }
+
+    #[test]
+    fn a_class_or_function_that_is_the_whole_module_is_declared_once_by_its_own_name() {
+        for (js, expected) in [
+            (
+                "module.exports = class Store {\n  load() {}\n};\n",
+                vec!["class Store", "fn Store::load"],
+            ),
+            (
+                "exports = module.exports = function createApp() {\n};\n",
+                vec!["fn createApp"],
+            ),
+            ("module.exports = function () {};\n", vec!["fn exports"]),
+            (
+                "const Final = exports.default = class NodePath {\n  get() {}\n};\n",
+                vec!["class NodePath", "fn NodePath::get"],
+            ),
+            (
+                "const A = class B {\n  load() {}\n};\n",
+                vec!["class A", "fn A::load"],
+            ),
+        ] {
+            assert_eq!(declared_labels("a.js", js), expected, "{js}");
+        }
     }
 
     #[test]
@@ -1837,7 +2154,7 @@ mod cutting {
         let scala = "object Geometry {\n  def area(r: Double): Double = r\n  val Pi = 3.14\n}\n";
         assert_eq!(
             declared_labels("a.scala", scala),
-            ["object Geometry", "fn Geometry::area"]
+            ["object Geometry", "fn Geometry::area", "val Geometry::Pi"]
         );
     }
 
@@ -1911,12 +2228,22 @@ mod cutting {
                 "fn String.shout",
                 "val answer",
                 "class Box",
+                "val Box::item",
                 "val Box::size"
             ]
         );
         let annotated =
             "@file:JvmName(\"Utils\")\n\npackage demo\n\nfun main() {\n    println(1)\n}\n";
         assert_eq!(declared_labels("Utils.kt", annotated), ["fn main"]);
+    }
+
+    #[test]
+    fn a_kotlin_extension_property_is_named_with_its_receiver_as_a_function_is() {
+        let kt = "val String.initial: Char get() = this[0]\nfun String.shout() = uppercase()\nval plain: String = \"\"\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            ["val String.initial", "fn String.shout", "val plain"]
+        );
     }
 
     #[test]
@@ -2018,6 +2345,357 @@ mod cutting {
             declared_labels("a.php", class),
             ["mod A", "fn A::r", "class A::C", "fn A::C::m"]
         );
+    }
+
+    #[test]
+    fn a_c_variable_at_the_top_of_a_file_is_declared_and_a_local_is_not() {
+        let c = "int count;\nconst char *names[] = {\"a\"};\nstruct pt { int x; } origin;\nstatic const struct ops my_ops = {\n    .open = my_open,\n};\nint x1, *x2, x3 = 4;\nvoid (*handler)(int);\nint load(int);\n#ifdef FAST\nstatic int fast = 1;\n#endif\nint main(void) {\n    int local;\n    static int kept;\n    return 0;\n}\n";
+        assert_eq!(
+            declared_labels("a.c", c),
+            [
+                "var count",
+                "var names",
+                "var origin",
+                "struct pt",
+                "var my_ops",
+                "var x1",
+                "var x2",
+                "var x3",
+                "var handler",
+                "fn load",
+                "var fast",
+                "fn main",
+            ]
+        );
+        let cpp = "namespace app {\nstatic std::vector<int> all = make();\nclass W {\n    int size = 1;\n};\n}\nint app::W::total = 3;\ntemplate <class T> constexpr T pi = T(3);\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "mod app",
+                "var app::all",
+                "class app::W",
+                "var app::W::total",
+                "var pi",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_c_function_headed_by_a_macro_is_named_by_what_the_macro_is_given() {
+        let c = "SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf,\n\t\tsize_t, count)\n{\n\treturn g(fd);\n}\nMODULE_LICENSE(\"GPL\");\nLIST_HEAD(all);\n";
+        assert_eq!(declared_labels("a.c", c), ["fn read"]);
+        let read = &chunk_source(Path::new("a.c"), c, &Config::default())[0].declarations[0];
+        assert_eq!((read.start_line, read.end_line), (1, 5));
+        let spec = crate::lang::detect(Path::new("a.c")).unwrap();
+        let call = &crate::calls::call_sites(c, &spec)[0];
+        assert_eq!(
+            (
+                call.callee.as_str(),
+                call.enclosing.as_ref().map(Symbol::label)
+            ),
+            ("g", Some("fn read".to_string()))
+        );
+        let cpp = "TEST(Suite, First) {\n  a();\n}\nTEST_F(Fix, Second) {\n  b();\n}\nTEST_CASE(\"adds (two)\", \"[math]\") {\n  c();\n}\nBENCHMARK_F(Fix, Run)(State& s) {\n}\nBOOST_AUTO_TEST_CASE(boosted) {\n}\nstruct RGB {\n  RGB(Color) {}\n};\nvoid run() {\n  TEST(A, b);\n}\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "fn Suite::First",
+                "fn Fix::Second",
+                "fn adds (two)",
+                "fn Fix::Run",
+                "fn boosted",
+                "struct RGB",
+                "fn RGB::RGB",
+                "fn run",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_c_prototype_whose_name_starts_the_line_after_its_macros_is_declared() {
+        let h = "FPDF_EXPORT unsigned long FPDF_CALLCONV\nFPDF_GetLastError();\nFPDF_EXPORT int FPDF_CALLCONV\nFPDF_Count(int a,\n           int b);\nFPDF_EXPORT void FPDF_CALLCONV FPDF_Init(void);\nFPDF_EXPORT FPDF_BOOL FPDF_CALLCONV\nFPDF_Close(DOC* doc);\nFPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_Save(DOC* doc);\n";
+        assert_eq!(
+            declared_labels("view.h", h),
+            [
+                "fn FPDF_GetLastError",
+                "fn FPDF_Count",
+                "fn FPDF_Init",
+                "fn FPDF_Close",
+                "fn FPDF_Save",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_headed_by_a_macro_in_a_cpp_function_is_no_function() {
+        let cpp = "void run() {\n    FOREACH(x, all) {\n        d();\n    }\n}\n";
+        assert_eq!(declared_labels("a.cpp", cpp), ["fn run"]);
+        let spec = crate::lang::detect(Path::new("a.cpp")).unwrap();
+        let calls = crate::calls::call_sites(cpp, &spec);
+        let within = calls.iter().find(|c| c.callee == "d").unwrap();
+        assert_eq!(within.enclosing.as_ref().unwrap().label(), "fn run");
+    }
+
+    #[test]
+    fn what_a_variable_or_a_constant_holds_is_not_named_under_it() {
+        let within = |file: &str, src: &str| {
+            let spec = crate::lang::detect(Path::new(file)).unwrap();
+            let calls = crate::calls::call_sites(src, &spec);
+            let call = calls.into_iter().find(|c| c.callee == "go").unwrap();
+            call.enclosing.unwrap().label()
+        };
+        let cpp = "namespace n {\nstruct Ops {\n    int run() { return go(); }\n} ops;\n}\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            ["mod n", "var n::ops", "struct n::Ops", "fn n::Ops::run"]
+        );
+        assert_eq!(within("a.cpp", cpp), "fn n::Ops::run");
+        let java = "class K {\n    static final Runnable JOB = new Runnable() {\n        public void run() {\n            go();\n        }\n    };\n}\n";
+        assert_eq!(
+            declared_labels("K.java", java),
+            ["class K", "const K::JOB", "fn K::run"]
+        );
+        assert_eq!(within("K.java", java), "fn K::run");
+    }
+
+    #[test]
+    fn a_c_typedef_of_a_standard_name_is_declared() {
+        let c = "typedef unsigned long size_t;\ntypedef unsigned int uint32_t, *uint32_p;\ntypedef unsigned _Addr uintptr_t;\n";
+        assert_eq!(
+            declared_labels("a.c", c),
+            [
+                "type size_t",
+                "type uint32_t",
+                "type uint32_p",
+                "type uintptr_t"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_static_data_member_of_a_cpp_class_is_declared() {
+        let cpp = "class Buf {\n    static constexpr int kMax = 8;\n    inline static int a = 1, *b;\n    static Pool pool;\n    static void* make(int n);\n    int size;\n    const int cap = 2;\n};\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "class Buf",
+                "var Buf::kMax",
+                "var Buf::a",
+                "var Buf::b",
+                "var Buf::pool",
+                "fn Buf::make",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rust_constant_with_no_name_is_not_declared() {
+        let rs = "const _: () = assert!(N > 1);\nconst _: () = {\n    impl Show for S {\n        fn show(&self) {}\n    }\n    fn check() {}\n};\nconst N: u8 = 2;\n";
+        assert_eq!(
+            declared_labels("a.rs", rs),
+            ["impl S", "fn S::show", "fn check", "const N"]
+        );
+    }
+
+    #[test]
+    fn an_element_of_a_java_annotation_is_a_function() {
+        let java = "@interface Path {\n    String value() default \"\";\n    int[] codes();\n}\n";
+        assert_eq!(
+            declared_labels("Path.java", java),
+            ["type Path", "fn Path::value", "fn Path::codes"]
+        );
+    }
+
+    #[test]
+    fn a_scala_value_of_a_file_or_an_object_is_declared_and_a_local_one_is_not() {
+        let sbt = "lazy val core = project.settings(shared)\nval a, b = 1\nval (x, y) = pair()\n";
+        assert_eq!(
+            declared_labels("build.sbt", sbt),
+            ["val core", "val a", "val b"]
+        );
+        let scala = "trait Store {\n  val size: Int\n  def load() = {\n    val local = 1\n    local\n  }\n  private var hits = count { val inner = 2; inner }\n}\nobject Rows:\n  val all = read()\n  def one =\n    val local = 1\n    local\n";
+        assert_eq!(
+            declared_labels("a.scala", scala),
+            [
+                "trait Store",
+                "val Store::size",
+                "fn Store::load",
+                "val Store::hits",
+                "object Rows",
+                "val Rows::all",
+                "fn Rows::one",
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.scala")).unwrap();
+        let calls = crate::calls::call_sites(scala, &spec);
+        let within = calls.iter().find(|c| c.callee == "read").unwrap();
+        assert_eq!(within.enclosing.as_ref().unwrap().label(), "val Rows::all");
+    }
+
+    #[test]
+    fn a_ruby_constant_is_declared() {
+        let rb = "LIMIT = 5\nclass Queue\n  NAMES = %w[a b].freeze\n  CALL = ->(x) { x }\n  Row = Struct.new(:id)\n  @count = 1\n  VERSION ||= \"1\"\n  def run; size = 1; end\nend\nQueue::STEP = 2\n";
+        assert_eq!(
+            declared_labels("a.rb", rb),
+            [
+                "const LIMIT",
+                "class Queue",
+                "const Queue::NAMES",
+                "fn Queue::CALL",
+                "struct Queue::Row",
+                "const Queue::VERSION",
+                "fn Queue::run",
+                "const Queue::STEP",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_python_constant_is_declared_and_other_variables_are_not() {
+        let py = "MAX_SIZE = 5\nTABLE: dict[str, int] = {}\nHOST = LOCAL_HOST = \"::1\"\nT = TypeVar(\"T\")\nlogger = get()\nif DEBUG:\n    LEVEL = 1\n\n\nclass Color(Enum):\n    RED = 1\n    size = 2\n\n    def f(self):\n        LOCAL = 3\n        self.LIMIT = 4\n        MAX_SIZE == 5\n";
+        assert_eq!(
+            declared_labels("a.py", py),
+            [
+                "const MAX_SIZE",
+                "const TABLE",
+                "const HOST",
+                "const LOCAL_HOST",
+                "const LEVEL",
+                "class Color",
+                "const Color::RED",
+                "fn Color::f",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_javascript_module_exports_and_its_constants_are_declared() {
+        let ts = "import x from \"x\";\nconst MAX_SIZE = 5, other = 1;\nexport const useStore = create((set) => ({ a: 1 })), second = 2;\nexport let current: T | undefined;\nexport const { a, b } = pair();\nconst app = express();\nexport declare const VERSION: string;\nfunction f() {\n  const LOCAL_MAX = 1;\n}\nclass K {\n  static readonly limit = 1;\n  static MAX = 2;\n  static cache = new Map();\n  readonly SIZE = 3;\n}\nnamespace N {\n  export const inner = 1;\n}\n";
+        assert_eq!(
+            declared_labels("a.ts", ts),
+            [
+                "const MAX_SIZE",
+                "const useStore",
+                "const second",
+                "var current",
+                "const VERSION",
+                "fn f",
+                "class K",
+                "const K::limit",
+                "const K::MAX",
+                "mod N",
+                "const N::inner",
+            ]
+        );
+        let spec = crate::lang::detect(Path::new("a.ts")).unwrap();
+        let calls = crate::calls::call_sites(ts, &spec);
+        let within = |name: &str| {
+            let call = calls.iter().find(|c| c.callee == name).unwrap();
+            call.enclosing.as_ref().map(Symbol::label)
+        };
+        assert_eq!(within("create").as_deref(), Some("const useStore"));
+        assert_eq!(within("express"), None);
+        let js = "const TABLE = {};\nclass K {\n  static LIMIT = 1;\n}\n";
+        assert_eq!(
+            declared_labels("a.js", js),
+            ["const TABLE", "class K", "const K::LIMIT"]
+        );
+    }
+
+    #[test]
+    fn a_kotlin_property_in_a_constructor_is_declared() {
+        let kt = "data class User(val name: String, private var age: Int = 1, plain: Int) {\n    val size = 1\n}\nclass Job(\n    val id: Int,\n    val run: () -> Unit,\n) {\n    fun start() {\n        run()\n    }\n}\n";
+        assert_eq!(
+            declared_labels("a.kt", kt),
+            [
+                "class User",
+                "val User::name",
+                "val User::age",
+                "val User::size",
+                "class Job",
+                "val Job::id",
+                "val Job::run",
+                "fn Job::start",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_of_a_scala_case_class_is_declared() {
+        let scala = "case class Point(x: Int, y: Int = 1)(implicit o: Ord)\nclass Box(val item: Int, size: Int, private var hits: Int)\n";
+        assert_eq!(
+            declared_labels("a.scala", scala),
+            [
+                "class Point",
+                "val Point::x",
+                "val Point::y",
+                "class Box",
+                "val Box::item",
+                "val Box::hits",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_property_a_php_constructor_promotes_is_declared_in_the_class() {
+        let php = "<?php\nclass Sender {\n    public function __construct(private readonly Mailer $mailer, protected int $tries = 3, int $plain = 1) {\n        go();\n    }\n    public function send() {}\n}\n";
+        assert_eq!(
+            declared_labels("a.php", php),
+            [
+                "class Sender",
+                "fn Sender::__construct",
+                "property Sender::mailer",
+                "property Sender::tries",
+                "fn Sender::send",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_property_of_a_positional_csharp_record_is_declared() {
+        let cs = "public record Point(int X, int Y = 1) {\n    public int Sum(int z) => X;\n}\nclass Box(int size) { }\n";
+        assert_eq!(
+            declared_labels("a.cs", cs),
+            [
+                "record Point",
+                "property Point::X",
+                "property Point::Y",
+                "fn Point::Sum",
+                "class Box",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_before_the_function_a_wrapper_is_given_is_passed_over() {
+        let js = "const Row = memo(/* cheap */ (props) => {});\nconst Cell = React.memo(\n  // why\n  function () {},\n);\nconst none = memo(/* nothing */);\n";
+        assert_eq!(declared_labels("a.js", js), ["fn Row", "fn Cell"]);
+    }
+
+    #[test]
+    fn a_macro_called_in_a_cpp_class_is_no_method() {
+        let cpp = "class Box {\n public:\n    Box();\n    int MAX_SIZE();\n private:\n    DISALLOW_COPY_AND_ASSIGN(Box);\n    int n;\n};\nclass URI {\n    URI(int a);\n};\n";
+        assert_eq!(
+            declared_labels("a.cpp", cpp),
+            [
+                "class Box",
+                "fn Box::Box",
+                "fn Box::MAX_SIZE",
+                "class URI",
+                "fn URI::URI"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_c_variable_with_an_attribute_after_its_name_is_declared() {
+        let c = "static const struct of_device_id ids[] __initconst = {\n    { .compatible = \"x\" },\n};\nstatic int debug __read_mostly = 1;\nint count __percpu;\nint after(void) { return 1; }\n";
+        assert_eq!(
+            declared_labels("a.c", c),
+            ["var ids", "var debug", "var count", "fn after"]
+        );
+        let macros = "API unsigned long CALL\nint n;\n";
+        assert_eq!(declared_labels("b.c", macros), ["var n"]);
     }
 
     #[test]
