@@ -1658,8 +1658,11 @@ impl Searcher {
         note: bool,
     ) -> Result<CallPage> {
         let names = self.files_to_read(scope, prefixes)?;
-        let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
+        // One more call than the page shows says that another page follows, and
+        // reading the files it would take to find further calls answers nothing
+        // that is asked here.
+        let found = crate::callers::find_upto(&self.root, &names, query, end);
         let (declared, other_case, stale) = match found.is_empty() && offset == 0 {
             true => match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
                 Ok(Definitions {

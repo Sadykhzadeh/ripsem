@@ -147,6 +147,29 @@ pub fn find(root: &Path, files: &[&str], query: &Query) -> Vec<Found> {
         .collect()
 }
 
+/// How many files are read at once by [`find_upto`]. Large enough that a
+/// repository of ordinary size is one or two rounds, small enough that a page
+/// of calls near the front of the tree does not read the whole of it.
+const READ_AT_ONCE: usize = 64;
+
+/// The calls [`find`] would give, but only as far as `wanted` of them: the
+/// files are read in batches in the order given, and no further batch is read
+/// once there are more than `wanted` calls in hand. The calls are the same, in
+/// the same order, and the count is exact whenever it is not above `wanted`,
+/// which is what a page needs to say whether anything follows it. An answer
+/// with no call still reads every file, since nothing short of that can tell
+/// that there is none.
+pub fn find_upto(root: &Path, files: &[&str], query: &Query, wanted: usize) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for batch in files.chunks(READ_AT_ONCE) {
+        out.par_extend(batch.par_iter().flat_map_iter(|rel| in_file(root, rel, query)));
+        if out.len() > wanted {
+            break;
+        }
+    }
+    out
+}
+
 fn in_file(root: &Path, rel: &str, query: &Query) -> Vec<Found> {
     let Ok(bytes) = std::fs::read(root.join(rel)) else {
         return Vec::new();
@@ -519,6 +542,35 @@ mod tests {
         for raw in ["!valid", "?x", "a?b", "a!!", "Index?::load"] {
             assert!(Query::parse(raw).is_err(), "{raw}");
         }
+    }
+
+    /// The first page of calls used to read and parse every file that holds
+    /// the name, which for a common name is the whole repository and takes
+    /// seconds. It reads as far as it must and no further, and the calls it
+    /// gives are the ones a full pass gives, in the same order.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_page_of_calls_reads_no_further_than_it_must() {
+        let dir = crate::testutil::TempDir::new();
+        let names: Vec<String> = (0..300).map(|at| format!("f{at:03}.rs")).collect();
+        for name in &names {
+            dir.write(name, "fn f() {\n    load();\n}\n");
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let query = Query::parse("load").unwrap();
+        let all = find(dir.path(), &names, &query);
+        assert_eq!(all.len(), 300);
+
+        let page = find_upto(dir.path(), &names, &query, 5);
+        assert!(page.len() > 5, "a page of 5 knows that more follow");
+        assert!(page.len() < all.len(), "{} of 300 files read", page.len());
+        assert_eq!(page[..6], all[..6]);
+
+        // A name nothing calls is only known to be uncalled once every file
+        // has been read, and a page past the last call still counts them all.
+        let none = Query::parse("missing").unwrap();
+        assert!(find_upto(dir.path(), &names, &none, 5).is_empty());
+        assert_eq!(find_upto(dir.path(), &names, &query, 1_000).len(), 300);
     }
 
     #[cfg(feature = "treesitter")]
