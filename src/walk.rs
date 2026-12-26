@@ -214,12 +214,27 @@ fn walk_listing(config: &Config, patterns: bool, max_bytes: u64) -> Result<Listi
     builder.filter_entry(move |entry| !is_internal(entry.path(), &root));
     let (sender, receiver) = std::sync::mpsc::channel();
     let (shut_sender, shut_receiver) = std::sync::mpsc::channel();
+    let (rules_sender, rules_receiver) = std::sync::mpsc::channel();
     builder.build_parallel().run(|| {
         let sender = sender.clone();
         let shut = shut_sender.clone();
+        let rules = rules_sender.clone();
         Box::new(move |result| {
             match result {
                 Ok(entry) => {
+                    // The rules of a directory are read as it is entered, and
+                    // a file or a line the crate could not read is left on the
+                    // entry rather than reported as a walk error.
+                    if let Some(error) = entry.error() {
+                        for why in broken_rules(error) {
+                            let _ = rules.send(why);
+                        }
+                    }
+                    if is_rules_file(entry.path())
+                        && let Some(why) = unreadable_rules(entry.path())
+                    {
+                        let _ = rules.send(why);
+                    }
                     if entry.file_type().is_some_and(|t| t.is_file())
                         && let Ok(meta) = entry.metadata()
                         && meta.len() <= max_bytes
@@ -230,6 +245,9 @@ fn walk_listing(config: &Config, patterns: bool, max_bytes: u64) -> Result<Listi
                 // A directory that cannot be opened. Other walk errors, such as a
                 // link that loops, are not a lost directory.
                 Err(error) => {
+                    for why in broken_rules(&error) {
+                        let _ = rules.send(why);
+                    }
                     if let Some(path) = unopened_dir(&error) {
                         let _ = shut.send(path);
                     }
@@ -240,6 +258,19 @@ fn walk_listing(config: &Config, patterns: bool, max_bytes: u64) -> Result<Listi
     });
     drop(sender);
     drop(shut_sender);
+    drop(rules_sender);
+    // Rules that did not take effect leave files in the index that the project
+    // asked to keep out, so the walk is refused rather than carried out partly.
+    let mut broken: Vec<String> = rules_receiver.into_iter().collect();
+    broken.sort_unstable();
+    broken.dedup();
+    if let Some(why) = broken.first() {
+        let rest = match broken.len() {
+            1 => String::new(),
+            n => format!(" ({} more such file)", n - 1),
+        };
+        anyhow::bail!("{why}{rest}; fix the file or take the line out");
+    }
     // Threads finish in any order; the index lists files in one.
     let mut candidates: Vec<(PathBuf, FileStat)> = receiver.into_iter().collect();
     sort_by_path(&mut candidates);
@@ -247,6 +278,47 @@ fn walk_listing(config: &Config, patterns: bool, max_bytes: u64) -> Result<Listi
     dirs.sort_unstable();
     dirs.dedup();
     Ok((candidates, dirs))
+}
+
+/// The name of the ignore file a project writes for this tool alone.
+const RULES_FILE: &str = ".ripsemignore";
+
+/// Why the rules a walk error carries were not all applied, when the error is
+/// about [`RULES_FILE`]: a file the walk could not read, or a pattern it could
+/// not read, each of which it otherwise passes over. A project writes that file
+/// to keep its own files out of the index, so a rule that did not take effect
+/// is an error rather than a warning. A `.gitignore` is left as git leaves it,
+/// which is to skip the line it cannot read.
+fn broken_rules(error: &ignore::Error) -> Vec<String> {
+    match error {
+        ignore::Error::Partial(errors) => errors.iter().flat_map(broken_rules).collect(),
+        ignore::Error::WithDepth { err, .. } => broken_rules(err),
+        ignore::Error::WithPath { path, err } if is_rules_file(path) => {
+            vec![rules_not_applied(path, &format!("{err}"))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn is_rules_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == RULES_FILE)
+}
+
+fn rules_not_applied(path: &Path, why: &str) -> String {
+    let path = crate::cli::show_path(path);
+    let shown = crate::cli::printable(&path);
+    format!("the rules in {shown} were not applied: {why}")
+}
+
+/// Why a [`RULES_FILE`] could not be opened, when it could not be. The crate
+/// that walks the tree passes over a rules file it cannot read, keeping only
+/// the errors in the ones it can, so this is the one check of its own the walk
+/// makes: a file the project wrote to keep its own files out of the index.
+fn unreadable_rules(path: &Path) -> Option<String> {
+    match std::fs::File::open(path) {
+        Ok(_) => None,
+        Err(e) => Some(rules_not_applied(path, &format!("{e}"))),
+    }
 }
 
 /// The directory a walk error says could not be read, when it says one.
@@ -933,6 +1005,51 @@ mod tests {
         let overrides = overrides.build().unwrap();
         assert!(overrides.matched("vendor/third_party", true).is_ignore());
         assert!(!overrides.matched("vendor/own.rs", false).is_ignore());
+    }
+
+    /// A project writes `.ripsemignore` to keep files out of the index, so a
+    /// pattern in it that the walk cannot read used to leave those files
+    /// indexed without a word. A `.gitignore` keeps git's own behaviour, which
+    /// is to pass the line over.
+    #[test]
+    fn a_pattern_in_the_rules_that_cannot_be_read_is_an_error() {
+        let dir = TempDir::new();
+        dir.write("keep.rs", "fn main() {}\n");
+        std::fs::create_dir(dir.path().join("secrets")).unwrap();
+        dir.write("secrets/k.rs", "const KEY: &str = \"\";\n");
+        dir.write(".ripsemignore", "secrets/**{\n");
+        let config = config_at(dir.path());
+        let err = format!("{:#}", collect(&config).unwrap_err());
+        assert!(err.contains(".ripsemignore"), "{err}");
+        assert!(err.contains("line 1"), "{err}");
+        assert!(err.contains("secrets/**{"), "{err}");
+
+        std::fs::remove_file(dir.path().join(".ripsemignore")).unwrap();
+        dir.write(".gitignore", "secrets/**{\n");
+        let kept = collect(&config).expect("git skips a line it cannot read");
+        assert!(
+            kept.iter().any(|path| path.ends_with("secrets/k.rs")),
+            "{kept:?}"
+        );
+    }
+
+    /// Rules nobody can read hide nothing, so the files they name were
+    /// indexed and only the file itself was reported as unreadable.
+    #[test]
+    #[cfg(unix)]
+    fn rules_that_cannot_be_read_at_all_are_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        dir.write("keep.rs", "fn main() {}\n");
+        dir.write(".ripsemignore", "keep.rs\n");
+        let rules = dir.path().join(".ripsemignore");
+        std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = format!("{:#}", collect(&config_at(dir.path())).unwrap_err());
+        // Restored first, so the directory can be removed whatever follows.
+        std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(err.contains(".ripsemignore"), "{err}");
+        assert!(err.contains("Permission denied"), "{err}");
     }
 
     #[test]
