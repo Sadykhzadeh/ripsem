@@ -1173,6 +1173,15 @@ fn skipped_line(paths: &[pipeline::Skipped]) -> String {
     }
 }
 
+/// Warns about the files an update could not read, so an answer that is missing
+/// a declaration or a call of theirs does not read as a complete one. Nothing is
+/// said with `-q`, which prints only the answer.
+fn warn_unreadable(skipped: &[pipeline::Skipped], quiet: bool) {
+    if !quiet && !skipped.is_empty() {
+        eprintln!("warning: {}", skipped_line(skipped));
+    }
+}
+
 /// The files a run left out and why, as one line; `None` when it left none out.
 fn left_out_line(counts: &walk::Tally) -> Option<String> {
     let reasons: Vec<String> = [
@@ -1577,9 +1586,7 @@ fn cmd_search(root: &Path, words: &[String], opts: &SearchOpts) -> Result<()> {
         scope.as_ref(),
         text.as_ref(),
     )?;
-    if !opts.quiet && !page.unreadable.is_empty() {
-        eprintln!("warning: {}", skipped_line(&page.unreadable));
-    }
+    warn_unreadable(&page.unreadable, opts.quiet);
     show(page, opts, shown(opts), &pipeline::query_words(&query))?;
     warn_about_backend(&config);
     Ok(())
@@ -1654,6 +1661,7 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
         text.as_ref(),
     )
     .map_err(|e| similar_line_hint(given, e))?;
+    warn_unreadable(&page.unreadable, opts.quiet);
     show(page, opts, shown(opts), &[])?;
     warn_about_backend(&config);
     Ok(())
@@ -1677,7 +1685,8 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool
     let path = mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?
         .ok_or_else(|| anyhow::anyhow!("'{raw}' names no file"))?;
     pipeline::build_first_index(&config)?;
-    let declarations = pipeline::outline_once(&config, &path)?;
+    let (declarations, unreadable) = pipeline::outline_once(&config, &path)?;
+    warn_unreadable(&unreadable, quiet);
     if quiet {
         std::process::exit(i32::from(declarations.is_empty()));
     }
@@ -1719,8 +1728,12 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         opts.since.as_deref(),
     )?;
     pipeline::build_first_index(&config)?;
-    let pipeline::Definitions { found, other_case } =
-        pipeline::definitions_once(&config, name, scope.as_ref())?;
+    let pipeline::Definitions {
+        found,
+        other_case,
+        unreadable,
+    } = pipeline::definitions_once(&config, name, scope.as_ref())?;
+    warn_unreadable(&unreadable, opts.quiet);
     if opts.quiet {
         std::process::exit(i32::from(found.is_empty()));
     }
@@ -1924,6 +1937,7 @@ fn cmd_callers(
         )?;
         // A tree with no call is told the way a lookup with no call is, below.
         if !up.hits.is_empty() || opts.offset > 0 {
+            warn_unreadable(&up.unreadable, opts.quiet);
             let note = up.capped && !up.more && !opts.quiet;
             show_places(up.hits, up.more, opts, shown(opts), &[])?;
             if note {
@@ -1947,6 +1961,7 @@ fn cmd_callers(
         &prefixes,
         plain,
     )?;
+    warn_unreadable(&page.unreadable, opts.quiet);
     if plain && page.hits.is_empty() && opts.offset == 0 {
         out!("{}", no_calls_message(&query, &page));
         return Ok(());
@@ -2018,6 +2033,7 @@ fn cmd_callees(
         scope.as_ref(),
         &prefixes,
     )?;
+    warn_unreadable(&page.unreadable, opts.quiet);
     if let Some(path) = page.stale.first() {
         anyhow::bail!(
             "{path} changed since it was indexed and the index could not be updated; run `ripsem index`"
