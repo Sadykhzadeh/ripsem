@@ -72,7 +72,8 @@ fn names_own_type(lang: &str, qualifier: &[String]) -> bool {
 }
 
 /// Whether a name that reads as called is an operator of the language, as `sizeof` is, that the
-/// grammar takes for a function.
+/// grammar takes for a function. Read only of a call with nothing in front of it: `$c->empty()` in
+/// PHP and `o.nameof()` in C# are methods, which both languages let a reserved word name.
 fn is_operator_word(lang: &str, name: &Node, text: &str) -> bool {
     let word = &text[name.start_byte()..name.end_byte()];
     match lang {
@@ -325,7 +326,7 @@ fn tree_calls(text: &str, spec: &LangSpec, tree: &tree_sitter::Tree) -> Vec<Call
             continue;
         }
         if let Some((name, qualifier)) = call_of(&node, parent, spec.name, text, owner.as_deref())
-            && !is_operator_word(spec.name, &name, text)
+            && !(qualifier.is_empty() && is_operator_word(spec.name, &name, text))
         {
             let (callee, qualifier, shift) = match spec.name {
                 "bash" => shell_file_name(&name, text),
@@ -4446,6 +4447,23 @@ mod tests {
         assert_eq!(sites("a.cs", csharp), ["G 1:22 in fn A::F"]);
         let php = "<?php\nif (isset($a) && !Empty(f(1))) { g(2); }\n";
         assert_eq!(sites("a.php", php), ["f 2:25 in -", "g 2:34 in -"]);
+    }
+
+    #[test]
+    fn a_method_named_as_an_operator_is_a_call() {
+        let php = "<?php\nclass Collection {\n  public function empty(): bool { return true; }\n  \
+                   public function use_them($c) {\n    $c->empty();\n    $c?->isset();\n    \
+                   return Collection::empty();\n  }\n}\n";
+        assert_eq!(
+            sites("a.php", php),
+            [
+                "c::empty 5:9 in fn Collection::use_them",
+                "c::isset 6:10 in fn Collection::use_them",
+                "Collection::empty 7:24 in fn Collection::use_them",
+            ]
+        );
+        let csharp = "class A { void F(B o) { o.nameof(); } }\n";
+        assert_eq!(sites("a.cs", csharp), ["o::nameof 1:27 in fn A::F"]);
     }
 
     #[test]
