@@ -1374,7 +1374,10 @@ impl Searcher {
     /// Whether the tree on disk is the one the index was built from: every file
     /// the walk lists is indexed, or left out, under the stat the index stored
     /// for it, and every indexed file is listed. A stat the index does not trust
-    /// counts as a change, since a refresh would read that file again.
+    /// is settled by reading that one file, since a file written in the second
+    /// the index was saved is stored with no stat at all, and taking that for a
+    /// change made every tool of the server redo, from the index on disk, the
+    /// update the watcher had just made.
     fn tree_matches(&self, config: &Config) -> bool {
         let Ok(listed) = walk::list(config) else {
             return false;
@@ -1392,7 +1395,8 @@ impl Searcher {
         listed.iter().all(|(path, stat)| {
             let rel = relative(&config.root, path);
             match held.remove(rel.as_str()) {
-                Some(stored) => stored.trusts(stat),
+                Some(stored) if stored.trusts(stat) => true,
+                Some(stored) => stored == FileStat::UNKNOWN && self.holds_current(&rel),
                 None => left_out.get(rel.as_str()).is_some_and(|s| s.trusts(stat)),
             }
         }) && held.is_empty()
@@ -3947,6 +3951,33 @@ mod tests {
 
         index_repo(&config, false).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), current);
+    }
+
+    /// A file written in the second the index was saved is stored with no stat
+    /// at all, since it may change again within that second unseen. Taking that
+    /// for a changed tree made every server tool redo the update the watcher had
+    /// just made; reading the one file settles it. A file whose text really did
+    /// change is still a changed tree.
+    #[test]
+    fn a_file_with_no_stat_whose_text_the_index_holds_is_no_change_of_the_tree() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "alpha bravo charlie delta echo foxtrot");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+        let index = Index::load(&config.index_path()).unwrap();
+        assert!(
+            index.records.iter().all(|r| r.stat == FileStat::UNKNOWN),
+            "a file written just now is stored with no stat"
+        );
+        let embedder = Arc::new(LazyEmbedder::new(&config));
+        let held = searcher_over(&config, index, embedder, None).unwrap();
+        assert!(held.tree_matches(&config));
+
+        dir.write("a.rs", "omega bravo charlie delta echo foxtrot");
+        assert!(!held.tree_matches(&config));
     }
 
     /// The previous format kept no stat, so no file can be trusted on the
