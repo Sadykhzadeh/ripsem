@@ -437,7 +437,7 @@ impl Index {
         sort_and_truncate(&mut ranked, candidate_depth(k), &self.records);
         let floor = self.noise_floor.unwrap_or(0.0);
         let mut taken: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
-        let mut split: std::collections::HashSet<(&str, &Symbol)> =
+        let mut split: std::collections::HashSet<(&str, &Symbol, usize)> =
             std::collections::HashSet::new();
         let mut out: Vec<Hit> = Vec::with_capacity(k.min(ranked.len()));
         for hit in ranked {
@@ -452,8 +452,8 @@ impl Index {
             {
                 continue;
             }
-            if let Some(symbol) = record.piece_of()
-                && !split.insert((record.path.as_str(), symbol))
+            if let Some(key) = self.piece_key(hit.record_idx)
+                && !split.insert(key)
             {
                 continue;
             }
@@ -557,6 +557,34 @@ impl Index {
         self.best_of_each_place(candidates, k)
     }
 
+    /// Which declaration the record at `at` is one piece of, as the file it is
+    /// in, its symbol, and the line the declaration starts on. A file can
+    /// declare the same name more than once, as an overload does, and the
+    /// pieces past the first carry the symbol without the declaration, so the
+    /// start is read from the piece of the same run that does carry it, and
+    /// failing that from where the run begins. `None` when the record holds a
+    /// whole declaration.
+    fn piece_key(&self, at: usize) -> Option<(&str, &Symbol, usize)> {
+        let record = &self.records[at];
+        let symbol = record.piece_of()?;
+        let mut start = record.start_line;
+        for earlier in self.records[..=at].iter().rev() {
+            if earlier.path != record.path || earlier.symbol.as_ref() != Some(symbol) {
+                break;
+            }
+            let declared = earlier.declarations.iter().find(|d| {
+                d.symbol == *symbol
+                    && d.start_line <= earlier.start_line
+                    && earlier.start_line <= d.end_line
+            });
+            if let Some(d) = declared {
+                return Some((record.path.as_str(), symbol, d.start_line));
+            }
+            start = earlier.start_line;
+        }
+        Some((record.path.as_str(), symbol, start))
+    }
+
     /// Text about cooking or sport is as unrelated to any code as a query
     /// can be. The second best of the closest matches such text finds is the
     /// floor, so one probe that happens to land near a stray comment does not
@@ -583,7 +611,7 @@ impl Index {
     /// `k`, so the caller still gets `k` distinct places.
     fn best_of_each_place(&self, ranked: Vec<Candidate>, k: usize) -> Vec<Hit> {
         let mut taken: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
-        let mut split: std::collections::HashSet<(&str, &Symbol)> =
+        let mut split: std::collections::HashSet<(&str, &Symbol, usize)> =
             std::collections::HashSet::new();
         // `k` comes from the caller, so cap the reservation at the index size.
         let mut out = Vec::with_capacity(k.min(self.records.len()));
@@ -599,8 +627,8 @@ impl Index {
             {
                 continue;
             }
-            if let Some(symbol) = record.piece_of()
-                && !split.insert((record.path.as_str(), symbol))
+            if let Some(key) = self.piece_key(candidate.record_idx)
+                && !split.insert(key)
             {
                 continue;
             }
@@ -1256,6 +1284,44 @@ mod tests {
 
         let hits = index.search(&[1.0, 0.0, 0.0], 2);
         assert_eq!(paths(&index, &hits), ["big.rs", "small.rs"]);
+    }
+
+    /// A file can declare one name twice, as an overload does. Two such
+    /// declarations, each too long for a chunk, are two places, although all
+    /// four pieces carry the same name and only the first piece of each
+    /// carries the declaration it belongs to.
+    #[test]
+    fn two_long_declarations_of_one_name_in_one_file_are_two_places() {
+        let mut index = Index::new(3, Backend::Hash, "test".into());
+        let symbol = Symbol {
+            kind: "fn".into(),
+            name: "Loader::load".into(),
+        };
+        for (start, end, vector, declared) in [
+            (1, 40, vec![1.0, 0.0, 0.0], Some((1, 73))),
+            (41, 73, vec![0.95, 0.05, 0.0], None),
+            (75, 114, vec![0.9, 0.1, 0.0], Some((75, 146))),
+            (115, 146, vec![0.85, 0.15, 0.0], None),
+        ] {
+            let mut piece = placed("Loader.java", start, end, vector);
+            piece.symbol = Some(symbol.clone());
+            if let Some((from, to)) = declared {
+                piece.declarations = vec![Declaration {
+                    symbol: symbol.clone(),
+                    start_line: from,
+                    end_line: to,
+                }]
+                .into();
+            }
+            index.records.push(piece);
+        }
+
+        let hits = index.search(&[1.0, 0.0, 0.0], 5);
+        let lines: Vec<usize> = hits
+            .iter()
+            .map(|h| index.records[h.record_idx].start_line)
+            .collect();
+        assert_eq!(lines, [1, 75]);
     }
 
     /// A type and its `impl` blocks share a name but are separate places.
