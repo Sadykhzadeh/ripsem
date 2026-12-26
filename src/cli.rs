@@ -933,7 +933,7 @@ fn index_facts(
                 }
                 (Some(facts), None)
             }
-            Err(e) => (None, Some(e.to_string())),
+            Err(e) => (None, Some(format!("{e:#}"))),
         }
     }
 }
@@ -1589,6 +1589,23 @@ pub(crate) fn is_symbol_name(raw: &str, root: &Path) -> bool {
     !raw.is_empty() && !raw.contains(['/', '\\']) && !root.join(from_here(raw, root)).exists()
 }
 
+/// The name `symbol` and `similar` look up for `raw`: `refresh` for the
+/// `refresh()` prose writes, and an error for one with an empty part, as
+/// `Session::`, which no declaration can have. The parentheses of a C++
+/// `operator()` are its name.
+pub(crate) fn declared_name(raw: &str) -> Result<&str> {
+    let raw = raw.trim();
+    let name = match raw.strip_suffix("()").map(str::trim_end) {
+        Some(rest) if rest.rsplit([':', '.']).next() != Some("operator") => rest,
+        _ => raw,
+    };
+    anyhow::ensure!(
+        name.split("::").all(|part| !part.trim().is_empty()),
+        "'{raw}' is not a declaration's name; give a name such as refresh or Session::refresh"
+    );
+    Ok(name)
+}
+
 fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     anyhow::ensure!(
         !target.trim().is_empty(),
@@ -1606,8 +1623,9 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
     pipeline::build_first_index(&config)?;
     let named = match lines {
         None if is_symbol_name(raw, &config.root) => {
-            let found = pipeline::definitions_once(&config, raw.trim(), None)?;
-            pipeline::symbol_target(raw.trim(), &found)?
+            let name = declared_name(raw)?;
+            let found = pipeline::definitions_once(&config, name, None)?;
+            pipeline::symbol_target(name, &found)?
         }
         _ => None,
     };
@@ -1687,6 +1705,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         !name.trim().is_empty(),
         "the name is empty; say which declaration to find"
     );
+    let name = declared_name(name)?;
     let config = load_config(root)?;
     let scope = scope_from(
         &config,
@@ -1696,7 +1715,8 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         opts.since.as_deref(),
     )?;
     pipeline::build_first_index(&config)?;
-    let found = pipeline::definitions_once(&config, name.trim(), scope.as_ref())?;
+    let pipeline::Definitions { found, other_case } =
+        pipeline::definitions_once(&config, name, scope.as_ref())?;
     if opts.quiet {
         std::process::exit(i32::from(found.is_empty()));
     }
@@ -1713,7 +1733,11 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
             true => "in the files the filters keep",
             false => "in the index",
         };
-        eprintln!("no declaration named {} {kept}", printable(name.trim()));
+        eprintln!(
+            "no declaration named {} {kept}{}",
+            printable(name),
+            other_case_note(&other_case)
+        );
     }
     if opts.vimgrep {
         print_vimgrep(&config, found.iter().map(|(path, d)| (path.as_str(), d)));
@@ -1751,6 +1775,27 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// What an answer that finds no declaration of a name adds when the name is
+/// declared in another case.
+pub(crate) fn other_case_note(names: &[String]) -> String {
+    let shown: Vec<Cow<str>> = names.iter().map(|name| printable(name)).collect();
+    match shown.len() {
+        0 => String::new(),
+        1 => format!(", but {} is declared", shown[0]),
+        _ => format!(", but {} are declared", shown.join(" and ")),
+    }
+}
+
+/// [`other_case_note`], or advice to look at the spelling when no declared name
+/// is that close.
+#[cfg(feature = "treesitter")]
+fn spelling_note(names: &[String]) -> String {
+    match names.is_empty() {
+        true => "; check the spelling".to_string(),
+        false => other_case_note(names),
+    }
 }
 
 /// Prints each declaration as `path:line:column:text`, for an editor's quickfix
@@ -1898,20 +1943,28 @@ fn cmd_callers(
         || opts.files_with_matches
         || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!("{}", no_calls_message(&query, page.declared));
+        out!("{}", no_calls_message(&query, &page));
         return Ok(());
     }
     show_places(page.hits, page.more, opts, shown(opts), &[])
 }
 
-/// What a `callers` lookup with no call says. A name the index declares but
-/// nothing calls is told from one it has never seen.
+/// What a `callers` lookup with no call says. A name that is called, but not
+/// with the qualifier asked for, is told from one the index declares but nothing
+/// calls, and that from one it has never seen.
 #[cfg(feature = "treesitter")]
-pub(crate) fn no_calls_message(query: &crate::callers::Query, declared: usize) -> String {
+pub(crate) fn no_calls_message(query: &crate::callers::Query, page: &pipeline::CallPage) -> String {
     let (name, callee) = (printable(&query.raw), printable(&query.callee));
-    match declared {
+    if page.otherwise_qualified > 0 {
+        return format!(
+            "no calls of {name} found, but {callee} is called {} with another qualifier or none; `ripsem callers {callee}` lists them",
+            plural(page.otherwise_qualified, "time")
+        );
+    }
+    match page.declared {
         0 => format!(
-            "no calls of {name} found, and no declaration named {callee} in the index; check the spelling"
+            "no calls of {name} found, and no declaration named {callee} in the index{}",
+            spelling_note(&page.other_case)
         ),
         n => format!(
             "no calls of {name} found, but {callee} is declared {} in the index; `ripsem symbol {callee}` shows where",
@@ -1972,10 +2025,7 @@ fn cmd_callees(
         || opts.files_with_matches
         || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!(
-            "{}",
-            no_callees_message(&query, page.declaration.as_ref(), only, filtered)
-        );
+        out!("{}", no_callees_message(&query, &page, only, filtered));
         return Ok(());
     }
     let note = page.capped && !page.more && !opts.quiet;
@@ -1991,14 +2041,20 @@ fn cmd_callees(
 #[cfg(feature = "treesitter")]
 pub(crate) fn no_callees_message(
     query: &crate::callers::Query,
-    declaration: Option<&crate::callees::Declared>,
+    page: &pipeline::CalleePage,
     only: crate::callees::Only,
     filtered: bool,
 ) -> String {
     let name = printable(&query.raw);
-    match declaration {
-        None if filtered => format!("no declaration named {name} in the files the filters keep"),
-        None => format!("no declaration named {name} in the index; check the spelling"),
+    match &page.declaration {
+        None if filtered => format!(
+            "no declaration named {name} in the files the filters keep{}",
+            other_case_note(&page.other_case)
+        ),
+        None => format!(
+            "no declaration named {name} in the index{}",
+            spelling_note(&page.other_case)
+        ),
         Some((path, d)) => format!(
             "no{} calls found inside {} at {}:{}-{}",
             match only {

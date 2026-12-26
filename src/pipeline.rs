@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -10,12 +11,10 @@ use regex::Regex;
 
 use crate::config::Config;
 use crate::fingerprint::FileStat;
-#[cfg(feature = "treesitter")]
-use crate::index::path_in_scope;
-use crate::index::{Index, Record, same_file};
+use crate::index::{Index, Record, path_in_scope, same_file};
 use crate::lexical::TermHash;
-use crate::scope::Scope;
-use crate::symbol::Declaration;
+use crate::scope::{Scope, nothing_under};
+use crate::symbol::{Declaration, Symbol};
 use crate::{chunk, embed, fingerprint, quant, walk};
 
 #[derive(Debug)]
@@ -255,17 +254,29 @@ pub(crate) fn leave_to_exit<T>(value: T) {
     std::mem::forget(value);
 }
 
-/// Like [`index_repo`], and also hands back the index as it now stands on
-/// disk, so a search that refreshed first does not read and decode it again.
-/// `None` when the records in memory are not in the order the file holds them,
-/// which an ANN graph built over that file depends on. The files in `rehash`
-/// are read again whatever their stat says.
+/// [`update_index`], failing when the index could not be saved.
 fn index_and_keep(
     config: &Config,
     force: bool,
     rehash: &[String],
     pace: Pace,
 ) -> Result<(IndexStats, Option<Index>)> {
+    let (stats, index, saved) = update_index(config, force, rehash, pace)?;
+    saved.map(|()| (stats, index))
+}
+
+/// Like [`index_repo`], and also hands back the index, so a search that
+/// refreshed first does not read and decode it again, and whether it could be
+/// saved: a read-only checkout is searched as it is now all the same. The index
+/// is `None` when the records in memory are not in the order the file holds
+/// them, which an ANN graph built over that file depends on. The files in
+/// `rehash` are read again whatever their stat says.
+fn update_index(
+    config: &Config,
+    force: bool,
+    rehash: &[String],
+    pace: Pace,
+) -> Result<(IndexStats, Option<Index>, Result<()>)> {
     // Loaded on the first chunk that needs a vector: a reindex that finds
     // nothing changed, or only files removed, never needs the model.
     let mut embedder: Option<Box<dyn embed::Embedder>> = None;
@@ -316,9 +327,10 @@ fn index_and_keep(
         }
         index.empties = empties;
         // Once, so the next load does not convert the old layout again.
-        if std::mem::take(&mut index.outdated) || moved {
-            index.save(&config.index_path())?;
-        }
+        let saved = match std::mem::take(&mut index.outdated) || moved {
+            true => index.save(&config.index_path()),
+            false => Ok(()),
+        };
         let stats = IndexStats {
             files: settled.files,
             embedded: 0,
@@ -328,7 +340,7 @@ fn index_and_keep(
             unreadable,
             rebuilt: None,
         };
-        return Ok((stats, prev));
+        return Ok((stats, prev, saved));
     }
     let mut prev_chunks: HashMap<String, Vec<Record>> = HashMap::new();
     let mut prev_ann = None;
@@ -542,12 +554,12 @@ fn index_and_keep(
         && (prev_floor.is_some() || index.records.is_empty());
     if unchanged {
         if file_order(&index.records) != prev_order {
-            return Ok((stats, None));
+            return Ok((stats, None, Ok(())));
         }
         index.noise_floor = prev_floor;
         index.embedded_since_floor = embedded_since_floor;
         index.ann = prev_ann;
-        return Ok((stats, Some(index)));
+        return Ok((stats, Some(index), Ok(())));
     }
 
     index.noise_floor = prev_floor;
@@ -575,8 +587,8 @@ fn index_and_keep(
         index.ann = crate::ann::build(vectors);
     }
 
-    index.save(&config.index_path())?;
-    Ok((stats, Some(index)))
+    let saved = index.save(&config.index_path());
+    Ok((stats, Some(index), saved))
 }
 
 /// A file with nothing to index: its path, content hash and stat.
@@ -820,6 +832,55 @@ pub fn changed_on_disk(config: &Config, index: &Index) -> Vec<String> {
         .filter(|(path, hash, stat)| bytes_matching(&config.root, path, *hash, *stat).is_none())
         .map(|(path, _, _)| path.to_string())
         .collect()
+}
+
+/// Whether `scope` admits the file `path` and it lies under one of `prefixes`,
+/// when there are any.
+fn in_scope(path: &str, scope: Option<&Scope>, prefixes: &[String]) -> bool {
+    scope.is_none_or(|scope| scope.admits(path))
+        && (prefixes.is_empty() || prefixes.iter().any(|p| path_in_scope(path, p)))
+}
+
+/// Refuses a scope that would otherwise answer "no matches", which reads as the
+/// code not existing: one no indexed file passes, or one with a mistyped
+/// directory beside a right one. `prefixes` are directories held apart from the
+/// scope, as `callers` does with its paths.
+///
+/// A path that is on disk with nothing indexed under it, such as the empty
+/// `__init__.py` or the ignored `target` that a shell glob lists, is not
+/// mistyped, so beside others it is let through.
+fn check_scope(
+    root: &Path,
+    index: &Index,
+    scope: Option<&Scope>,
+    prefixes: &[String],
+) -> Result<()> {
+    let indexed = |prefix: &String| index.records.iter().any(|r| path_in_scope(&r.path, prefix));
+    let mistyped: Vec<String> = scope
+        .map_or(&[][..], Scope::prefixes)
+        .iter()
+        .chain(prefixes)
+        .filter(|prefix| !indexed(prefix) && !root.join(prefix).exists())
+        .cloned()
+        .collect();
+    if !mistyped.is_empty() {
+        anyhow::bail!(nothing_under(&mistyped));
+    }
+    let limited = scope.is_some() || !prefixes.is_empty();
+    let passes = |r: &Record| in_scope(&r.path, scope, prefixes);
+    if limited && !index.records.iter().any(passes) {
+        anyhow::bail!(match scope {
+            None => nothing_under(prefixes),
+            Some(scope) => {
+                let own = !scope.prefixes().is_empty() && !index.covers(scope);
+                match prefixes.is_empty() || own {
+                    true => scope.nothing_matches(),
+                    false => scope.nothing_matches_under(prefixes),
+                }
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Adds `path` to a list of stale files, once.
@@ -1332,13 +1393,7 @@ impl Searcher {
         if query.trim().is_empty() {
             anyhow::bail!("the query is empty; say what to look for");
         }
-        // A mistyped scope would otherwise answer "no matches", which reads as
-        // the code not existing.
-        if let Some(scope) = scope
-            && !self.index.covers(scope)
-        {
-            anyhow::bail!(scope.nothing_matches());
-        }
+        check_scope(&self.root, &self.index, scope, &[])?;
         let qv = self.embedder.get()?.embed_query(query)?;
         let terms = crate::lexical::query_terms(query);
         let names = crate::lexical::query_names(query);
@@ -1451,11 +1506,7 @@ impl Searcher {
         if norm > 0.0 {
             query.iter_mut().for_each(|v| *v /= norm);
         }
-        if let Some(scope) = scope
-            && !self.index.covers(scope)
-        {
-            anyhow::bail!(scope.nothing_matches());
-        }
+        check_scope(&self.root, &self.index, scope, &[])?;
 
         let end = offset.saturating_add(limit);
         let wanted = match text {
@@ -1480,25 +1531,14 @@ impl Searcher {
     /// all of them when there are none, in path order.
     #[cfg(feature = "treesitter")]
     fn files_to_read(&self, scope: Option<&Scope>, prefixes: &[String]) -> Result<Vec<&str>> {
-        if let Some(scope) = scope
-            && !self.index.covers(scope)
-        {
-            anyhow::bail!(scope.nothing_matches());
-        }
+        check_scope(&self.root, &self.index, scope, prefixes)?;
         let files: std::collections::BTreeSet<&str> = self
             .index
             .records
             .iter()
             .map(|r| r.path.as_str())
-            .filter(|path| scope.is_none_or(|s| s.admits(path)))
-            .filter(|path| prefixes.is_empty() || prefixes.iter().any(|p| path_in_scope(path, p)))
+            .filter(|path| in_scope(path, scope, prefixes))
             .collect();
-        if files.is_empty() && !prefixes.is_empty() {
-            anyhow::bail!(match scope {
-                Some(scope) => scope.nothing_matches_under(prefixes),
-                None => Scope::under(&prefixes[0]).nothing_matches(),
-            });
-        }
         Ok(files.into_iter().collect())
     }
 
@@ -1542,20 +1582,38 @@ impl Searcher {
         let names = self.files_to_read(scope, prefixes)?;
         let found = crate::callers::find(&self.root, &names, query);
         let end = offset.saturating_add(limit);
-        let (declared, stale) = match found.is_empty() && offset == 0 {
-            true => match definitions_of(&self.index, &query.callee, None) {
-                Ok(all) => (
+        let (declared, other_case, stale) = match found.is_empty() && offset == 0 {
+            true => match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
+                Ok(Definitions {
+                    found: all,
+                    other_case,
+                }) => (
                     all.len(),
+                    other_case,
                     stale_files(&self.root, &self.index, all.iter().map(|(p, _)| p.as_str())),
                 ),
-                Err(_) => (0, Vec::new()),
+                Err(_) => (0, Vec::new(), Vec::new()),
             },
-            false => (0, Vec::new()),
+            false => (0, Vec::new(), Vec::new()),
         };
+        // `callers run.sh` asks for a script, of which a command `sh` is no call.
+        let bare = match found.is_empty()
+            && offset == 0
+            && !query.qualifier.is_empty()
+            && crate::lang::detect(Path::new(&query.raw)).is_none()
+        {
+            true => crate::callers::Query::parse(&query.callee).ok(),
+            false => None,
+        };
+        let otherwise_qualified = bare.map_or(0, |bare| {
+            crate::callers::find(&self.root, &names, &bare).len()
+        });
         Ok(CallPage {
             more: found.len() > end,
             hits: found.into_iter().skip(offset).take(limit).collect(),
             declared,
+            other_case,
+            otherwise_qualified,
             stale,
         })
     }
@@ -1576,26 +1634,13 @@ impl Searcher {
         scope: Option<&Scope>,
         prefixes: &[String],
     ) -> Result<CalleePage> {
-        if !prefixes.is_empty() {
-            let under = |path: &str| prefixes.iter().any(|p| path_in_scope(path, p));
-            if !self
-                .index
-                .records
-                .iter()
-                .any(|r| scope.is_none_or(|s| s.admits(&r.path)) && under(&r.path))
-            {
-                anyhow::bail!(match scope {
-                    Some(scope) => scope.nothing_matches_under(prefixes),
-                    None => Scope::under(&prefixes[0]).nothing_matches(),
-                });
-            }
-        }
-        let mut found = definitions_of(&self.index, name, scope)?;
-        if !prefixes.is_empty() {
-            found.retain(|(path, _)| prefixes.iter().any(|p| path_in_scope(path, p)));
-        }
+        let Definitions { found, other_case } =
+            definitions_of(&self.root, &self.index, name, scope, prefixes)?;
         let Some(declaration) = crate::callees::choose(&self.root, name, found)? else {
-            return Ok(CalleePage::default());
+            return Ok(CalleePage {
+                other_case,
+                ..CalleePage::default()
+            });
         };
         let stale = stale_files(
             &self.root,
@@ -1634,7 +1679,7 @@ impl Searcher {
             capped: tree.capped,
             hits: tree.calls.into_iter().skip(offset).take(limit).collect(),
             declaration: Some(declaration),
-            stale: Vec::new(),
+            ..CalleePage::default()
         })
     }
 
@@ -1959,6 +2004,46 @@ pub fn build_first_index(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The index as a command that asks one question reads it: brought up to date
+/// with the tree, or as it is on disk when that failed.
+struct Current {
+    searcher: Searcher,
+    unreadable: Vec<Skipped>,
+    updated: bool,
+}
+
+fn open_current(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Current> {
+    if !config.index_path().exists() {
+        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+    }
+    let refreshed = refresh(config, &[]);
+    let searcher = match refreshed.index {
+        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
+        None => open_with(config, embedder),
+    }?;
+    Ok(Current {
+        searcher,
+        unreadable: refreshed.unreadable,
+        updated: !refreshed.failed,
+    })
+}
+
+#[cfg(feature = "treesitter")]
+impl Current {
+    /// A searcher that has read the files in `stale` again, for asking once
+    /// more. `None` when there are none or the index cannot be updated.
+    fn reread(&self, config: &Config, stale: &[String]) -> Result<Option<Searcher>> {
+        if stale.is_empty() || !self.updated {
+            return Ok(None);
+        }
+        let Some(index) = refresh(config, stale).index else {
+            return Ok(None);
+        };
+        let mtime = file_mtime(&config.index_path());
+        searcher_over(config, index, self.searcher.embedder(), mtime).map(Some)
+    }
+}
+
 /// Like [`search_scoped`], for the page of `limit` hits that starts at place
 /// `offset` of the ranking, of the hits whose chunk matches `text` when there
 /// is one; see [`Searcher::query_page`].
@@ -1978,28 +2063,22 @@ pub fn search_page(
     // Loading the model and decoding the index are independent, so they run
     // side by side. Without an index there is nothing to search and no reason
     // to load (or download) a model.
-    let mut current = None;
-    let mut unreadable = Vec::new();
     if config.index_path().exists() {
         embedder.warm();
-        (current, unreadable) = refresh(config, &[]);
     }
-    let searcher = match current {
-        Some(index) => {
-            let mtime = file_mtime(&config.index_path());
-            searcher_over(config, index, Arc::clone(&embedder), mtime)
-        }
-        None => open_with(config, Arc::clone(&embedder)),
-    };
-    let found = searcher.and_then(|searcher| {
-        let found = search_answer(config, &searcher, query, limit, offset, scope, text);
-        leave_to_exit(searcher.index);
-        found
+    let found = open_current(config, Arc::clone(&embedder)).and_then(|current| {
+        let held = &current.searcher;
+        let found = match current.updated {
+            true => search_answer(config, held, query, limit, offset, scope, text),
+            false => held.query_page(query, limit, offset, scope, text),
+        };
+        leave_to_exit(current.searcher.index);
+        found.map(|page| (page, current.unreadable))
     });
     if found.is_err() {
         embedder.settle();
     }
-    found.map(|mut page| {
+    found.map(|(mut page, unreadable)| {
         page.unreadable.extend(unreadable);
         page.unreadable.sort_unstable();
         page.unreadable.dedup();
@@ -2020,14 +2099,14 @@ pub fn answer_with_reread(
     if page.stale.is_empty() {
         return Ok(page);
     }
-    let (index, unreadable) = refresh(config, &page.stale);
-    let Some(index) = index else {
+    let refreshed = refresh(config, &page.stale);
+    let Some(index) = refreshed.index else {
         return Ok(page);
     };
     let mtime = file_mtime(&config.index_path());
     let fresh = searcher_over(config, index, held.embedder(), mtime)?;
     let mut again = ask(&fresh)?;
-    again.unreadable = unreadable;
+    again.unreadable = refreshed.unreadable;
     Ok(again)
 }
 
@@ -2047,6 +2126,11 @@ pub fn similar_answer(
     let page = answer_with_reread(config, held, |s| {
         s.similar_page(target, limit, offset, scope, text)
     })?;
+    with_current_target(page, target)
+}
+
+/// `page`, unless it names its target as changed since it was indexed.
+fn with_current_target(page: Page, target: &Target) -> Result<Page> {
     if page.stale.contains(&target.path) {
         anyhow::bail!(
             "{} changed since it was indexed and the index could not be updated; run `ripsem index`",
@@ -2082,6 +2166,13 @@ pub struct CallPage {
     /// index holds under the scope, wherever the paths asked about are, so a name that is never called can be told from one
     /// that does not exist. Zero otherwise.
     pub declared: usize,
+    /// When the index holds no declaration of the name either, the declared
+    /// names that differ from it only in case.
+    pub other_case: Vec<String>,
+    /// When the first page has no call of a qualified name: how many calls of
+    /// its last part there are in the same files, qualified otherwise or not at
+    /// all. Zero otherwise.
+    pub otherwise_qualified: usize,
     /// Files that declare the name but changed since they were indexed, so
     /// `declared` was counted from text the files no longer hold.
     pub stale: Vec<String>,
@@ -2101,37 +2192,15 @@ pub fn callers_page(
     prefixes: &[String],
 ) -> Result<CallPage> {
     build_first_index(config)?;
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let mut found = searcher.callers_page(query, limit, offset, scope, prefixes);
-    let stale = match &found {
-        Ok(page) => page.stale.clone(),
-        Err(_) => Vec::new(),
-    };
-    let fresh = match stale.is_empty() {
-        true => None,
-        false => match refresh(config, &stale).0 {
-            Some(index) => Some(searcher_over(
-                config,
-                index,
-                searcher.embedder(),
-                file_mtime(&config.index_path()),
-            )?),
-            None => None,
-        },
-    };
-    if let Some(fresh) = fresh {
-        found = fresh.callers_page(query, limit, offset, scope, prefixes);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let ask = |searcher: &Searcher| searcher.callers_page(query, limit, offset, scope, prefixes);
+    let mut found = ask(&current.searcher);
+    let stale = found.as_ref().map_or(&[][..], |page| &page.stale);
+    if let Some(fresh) = current.reread(config, stale)? {
+        found = ask(&fresh);
         leave_to_exit(fresh.index);
     }
-    leave_to_exit(searcher.index);
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2157,17 +2226,11 @@ pub fn callers_up_page(
     prefixes: &[String],
 ) -> Result<UpPage> {
     build_first_index(config)?;
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let found = searcher.callers_up_page(query, depth, limit, offset, scope, prefixes);
-    leave_to_exit(searcher.index);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let found = current
+        .searcher
+        .callers_up_page(query, depth, limit, offset, scope, prefixes);
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2179,6 +2242,8 @@ pub struct CalleePage {
     /// The declaration the calls are in, None when the index holds none of
     /// the name asked about.
     pub declaration: Option<crate::callees::Declared>,
+    /// When it holds none, the declared names that differ from it only in case.
+    pub other_case: Vec<String>,
     pub hits: Vec<crate::callees::Callee>,
     pub more: bool,
     /// The tree was cut at its call limit, so calls past the last one are not listed.
@@ -2203,37 +2268,16 @@ pub fn callees_page(
     prefixes: &[String],
 ) -> Result<CalleePage> {
     build_first_index(config)?;
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let mut found = searcher.callees_page(name, walk, limit, offset, scope, prefixes);
-    let stale = match &found {
-        Ok(page) => page.stale.clone(),
-        Err(_) => Vec::new(),
-    };
-    let fresh = match stale.is_empty() {
-        true => None,
-        false => match refresh(config, &stale).0 {
-            Some(index) => Some(searcher_over(
-                config,
-                index,
-                searcher.embedder(),
-                file_mtime(&config.index_path()),
-            )?),
-            None => None,
-        },
-    };
-    if let Some(fresh) = fresh {
-        found = fresh.callees_page(name, walk, limit, offset, scope, prefixes);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let ask =
+        |searcher: &Searcher| searcher.callees_page(name, walk, limit, offset, scope, prefixes);
+    let mut found = ask(&current.searcher);
+    let stale = found.as_ref().map_or(&[][..], |page| &page.stale);
+    if let Some(fresh) = current.reread(config, stale)? {
+        found = ask(&fresh);
         leave_to_exit(fresh.index);
     }
-    leave_to_exit(searcher.index);
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2275,17 +2319,15 @@ pub fn similar_page(
     scope: Option<&Scope>,
     text: Option<&Regex>,
 ) -> Result<Page> {
-    if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
-    }
-    let embedder = Arc::new(LazyEmbedder::new(config));
-    let (refreshed, _) = refresh(config, &[]);
-    let searcher = match refreshed {
-        Some(index) => searcher_over(config, index, embedder, file_mtime(&config.index_path())),
-        None => open_with(config, embedder),
-    }?;
-    let found = similar_answer(config, &searcher, target, limit, offset, scope, text);
-    leave_to_exit(searcher.index);
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let held = &current.searcher;
+    let found = match current.updated {
+        true => similar_answer(config, held, target, limit, offset, scope, text),
+        false => held
+            .similar_page(target, limit, offset, scope, text)
+            .and_then(|page| with_current_target(page, target)),
+    };
+    leave_to_exit(current.searcher.index);
     found
 }
 
@@ -2305,8 +2347,7 @@ fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declarat
     if !config.index_path().exists() {
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
-    let (refreshed, _) = refresh(config, &[path.to_string()]);
-    let index = match refreshed {
+    let index = match refresh(config, &[path.to_string()]).index {
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
@@ -2367,33 +2408,53 @@ fn declarations_of(index: &Index, path: &str) -> Result<Vec<Declaration>> {
     Ok(found)
 }
 
+/// What a lookup of a declaration's name finds.
+pub struct Definitions {
+    /// Each declaration of the name with the file it is in.
+    pub found: Vec<(String, Declaration)>,
+    /// When there is none, the first declared names that differ from the one
+    /// asked for in the case of their letters alone: `Session` for `session`.
+    pub other_case: Vec<String>,
+}
+
 /// The declarations the index holds under the name `name`, which is either
 /// the whole qualified name (`Session::refresh`) or its last part (`refresh`),
 /// each with the file it is in. The tree is read again first, as a search
 /// does, so the line ranges are the ones on disk.
-pub fn definitions(
-    config: &Config,
-    name: &str,
-    scope: Option<&Scope>,
-) -> Result<Vec<(String, Declaration)>> {
+pub fn definitions(config: &Config, name: &str, scope: Option<&Scope>) -> Result<Definitions> {
     definitions_in(config, name, scope, false)
 }
 
+/// How many places the refusal of a name declared more than once lists.
+const PLACES_SHOWN: usize = 20;
+
 /// The place `similar` looks from when its target is a declaration's name: the
 /// span of the one declaration `symbol` finds, None when it finds none, and a
-/// refusal listing the places when there are several.
-pub fn symbol_target(name: &str, found: &[(String, Declaration)]) -> Result<Option<Target>> {
-    match found {
+/// refusal listing the first places when there are several, or naming the
+/// declarations that differ only in case when that is all there is.
+pub fn symbol_target(name: &str, lookup: &Definitions) -> Result<Option<Target>> {
+    match &lookup.found[..] {
+        [] if !lookup.other_case.is_empty() => anyhow::bail!(
+            "no declaration named {name} in the index{}",
+            crate::cli::other_case_note(&lookup.other_case)
+        ),
         [] => Ok(None),
         [(path, declaration)] => Ok(Some(Target {
             path: path.clone(),
             lines: Some((declaration.start_line, declaration.end_line)),
         })),
         many => {
-            let places: Vec<String> = many
+            let mut places: Vec<String> = many
                 .iter()
+                .take(PLACES_SHOWN)
                 .map(|(path, d)| format!("  {path}:{}  {}", d.start_line, d.symbol.label()))
                 .collect();
+            let more = many.len().saturating_sub(PLACES_SHOWN);
+            if more > 0 {
+                places.push(format!(
+                    "  and {more} more; `ripsem symbol {name}` lists them"
+                ));
+            }
             anyhow::bail!(
                 "'{name}' is declared {} times; say which with its place, as `ripsem similar path:line`:\n{}",
                 many.len(),
@@ -2404,11 +2465,7 @@ pub fn symbol_target(name: &str, found: &[(String, Declaration)]) -> Result<Opti
 }
 
 /// [`definitions`] for a process that exits soon after, such as `ripsem symbol`.
-pub fn definitions_once(
-    config: &Config,
-    name: &str,
-    scope: Option<&Scope>,
-) -> Result<Vec<(String, Declaration)>> {
+pub fn definitions_once(config: &Config, name: &str, scope: Option<&Scope>) -> Result<Definitions> {
     definitions_in(config, name, scope, true)
 }
 
@@ -2417,24 +2474,28 @@ fn definitions_in(
     name: &str,
     scope: Option<&Scope>,
     exiting: bool,
-) -> Result<Vec<(String, Declaration)>> {
+) -> Result<Definitions> {
     if !config.index_path().exists() {
         anyhow::bail!("no index yet; run `ripsem index` in this directory first");
     }
-    let (refreshed, _) = refresh(config, &[]);
-    let mut index = match refreshed {
+    let refreshed = refresh(config, &[]);
+    let mut index = match refreshed.index {
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
-    let mut found = definitions_of(&index, name, scope);
+    let mut found = definitions_of(&config.root, &index, name, scope, &[]);
     let stale = match &found {
-        Ok(all) => stale_files(&config.root, &index, all.iter().map(|(p, _)| p.as_str())),
+        Ok(all) => {
+            let paths = all.found.iter().map(|(path, _)| path.as_str());
+            stale_files(&config.root, &index, paths)
+        }
         Err(_) => Vec::new(),
     };
     if !stale.is_empty()
-        && let (Some(fresh), _) = refresh(config, &stale)
+        && !refreshed.failed
+        && let Some(fresh) = refresh(config, &stale).index
     {
-        found = definitions_of(&fresh, name, scope);
+        found = definitions_of(&config.root, &fresh, name, scope, &[]);
         index = fresh;
     }
     if exiting {
@@ -2444,28 +2505,44 @@ fn definitions_in(
 }
 
 /// The declarations `index` holds under the name `name`, as [`definitions`]
-/// lists them.
+/// lists them, in the files under one of `prefixes` when there are any.
 fn definitions_of(
+    root: &Path,
     index: &Index,
     name: &str,
     scope: Option<&Scope>,
-) -> Result<Vec<(String, Declaration)>> {
-    if let Some(scope) = scope
-        && !index.covers(scope)
-    {
-        anyhow::bail!(scope.nothing_matches());
-    }
+    prefixes: &[String],
+) -> Result<Definitions> {
+    check_scope(root, index, scope, prefixes)?;
     let dotted = (!name.contains("::") && name.contains('.')).then(|| name.replace('.', "::"));
-    let is_named = |symbol: &crate::symbol::Symbol| {
-        symbol.is_named(name)
-            || dotted
-                .as_deref()
-                .is_some_and(|dotted| symbol.is_named(dotted))
+    let dotted = dotted.as_deref().map(without_raw_prefixes);
+    // `fn Session::refresh`, as the answers of every command print it.
+    let label = name
+        .split_once(' ')
+        .map(|(kind, name)| (kind, without_raw_prefixes(name.trim_start())));
+    let name = &*without_raw_prefixes(name);
+    let is_named = |symbol: &Symbol| {
+        let named = |symbol: &Symbol| {
+            symbol.is_named(name)
+                || dotted
+                    .as_deref()
+                    .is_some_and(|dotted| symbol.is_named(dotted))
+                || label
+                    .as_ref()
+                    .is_some_and(|(kind, name)| symbol.kind == *kind && symbol.is_named(name))
+        };
+        match without_raw_prefixes(&symbol.name) {
+            Cow::Borrowed(_) => named(symbol),
+            Cow::Owned(name) => named(&Symbol {
+                kind: symbol.kind.clone(),
+                name,
+            }),
+        }
     };
     let mut found: Vec<(String, Declaration)> = index
         .records
         .iter()
-        .filter(|record| scope.is_none_or(|scope| scope.admits(&record.path)))
+        .filter(|record| in_scope(&record.path, scope, prefixes))
         .flat_map(|record| {
             record
                 .declarations
@@ -2492,7 +2569,57 @@ fn definitions_of(
     });
     found.dedup();
     anyhow::ensure!(cfg!(feature = "treesitter") || !found.is_empty(), NO_SYNTAX);
-    Ok(found)
+    let other_case = match found.is_empty() {
+        true => names_in_other_case(index, name, scope, prefixes),
+        false => Vec::new(),
+    };
+    Ok(Definitions { found, other_case })
+}
+
+/// A name with its Rust raw identifiers written as the names they are, so
+/// `r#type` and `type` are one name.
+fn without_raw_prefixes(name: &str) -> Cow<'_, str> {
+    if !name.contains("r#") {
+        return Cow::Borrowed(name);
+    }
+    let parts: Vec<&str> = name
+        .split("::")
+        .map(|part| part.strip_prefix("r#").unwrap_or(part))
+        .collect();
+    Cow::Owned(parts.join("::"))
+}
+
+/// The first declared names, in alphabetical order, that are `name` but for the
+/// case of their letters, each with as many parts as were asked for.
+fn names_in_other_case(
+    index: &Index,
+    name: &str,
+    scope: Option<&Scope>,
+    prefixes: &[String],
+) -> Vec<String> {
+    const SHOWN: usize = 3;
+    let asked = name.to_lowercase();
+    let dotted = asked.replace('.', "::");
+    let mut names = std::collections::BTreeSet::new();
+    for record in index.records.iter() {
+        if !in_scope(&record.path, scope, prefixes) {
+            continue;
+        }
+        for symbol in record.declarations.iter().map(|d| &d.symbol) {
+            let lower = without_raw_prefixes(&symbol.name).to_lowercase();
+            let same = [&asked, &dotted].into_iter().find(|asked| {
+                lower
+                    .strip_suffix(asked.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
+            });
+            if let Some(asked) = same {
+                let parts: Vec<&str> = symbol.name.split("::").collect();
+                let wanted = asked.split("::").count().min(parts.len());
+                names.insert(parts[parts.len() - wanted..].join("::"));
+            }
+        }
+    }
+    names.into_iter().take(SHOWN).collect()
 }
 
 /// [`outline`] answered from `held`, while the file on disk is the text the
@@ -2511,9 +2638,9 @@ pub fn held_definitions(
     held: &Searcher,
     name: &str,
     scope: Option<&Scope>,
-) -> Option<Result<Vec<(String, Declaration)>>> {
+) -> Option<Result<Definitions>> {
     held.tree_matches(config)
-        .then(|| definitions_of(&held.index, name, scope))
+        .then(|| definitions_of(&config.root, &held.index, name, scope, &[]))
 }
 
 const NO_SYNTAX: &str = "this build has no syntax support, so it knows no declarations to list; build with the treesitter feature";
@@ -2527,16 +2654,33 @@ pub fn rebuilt_line(reason: &str) -> String {
     )
 }
 
+/// What [`refresh`] ended with.
+struct Refreshed {
+    index: Option<Index>,
+    unreadable: Vec<Skipped>,
+    /// The index could not be brought up to date. Trying again for the same
+    /// question would fail, and warn, the same way.
+    failed: bool,
+}
+
 /// Brings the index up to date with the tree while the model loads, so an
 /// edit made since the last `ripsem index` is found where it is now. When
 /// nothing changed this only walks the tree and reads the files whose size or
-/// time moved. A failure, such as a read-only checkout, leaves the search to
-/// the index as it is. Returns the index it ended with, when it has one that
-/// matches the file. The files in `rehash` are read whatever their stat.
-fn refresh(config: &Config, rehash: &[String]) -> (Option<Index>, Vec<Skipped>) {
-    match index_and_keep(config, false, rehash, Pace::default()) {
-        Ok((stats, index)) => {
-            if let Some(reason) = &stats.rebuilt {
+/// time moved. An index that cannot be saved, as in a read-only checkout, still
+/// answers this search, and that is only worth a warning when files had to be
+/// embedded for it; any other failure leaves the search to the index as it is
+/// on disk. The index it ended with is handed back when it has one. The files in
+/// `rehash` are read whatever their stat.
+fn refresh(config: &Config, rehash: &[String]) -> Refreshed {
+    match update_index(config, false, rehash, Pace::default()) {
+        Ok((stats, index, saved)) => {
+            if let Err(e) = saved
+                && (stats.embedded > 0 || stats.rebuilt.is_some())
+            {
+                eprintln!(
+                    "warning: could not save the updated index, so each search updates it again: {e:#}"
+                );
+            } else if let Some(reason) = &stats.rebuilt {
                 eprintln!("warning: {}", rebuilt_line(reason));
             } else if stats.embedded > 0 {
                 eprintln!(
@@ -2544,11 +2688,21 @@ fn refresh(config: &Config, rehash: &[String]) -> (Option<Index>, Vec<Skipped>) 
                     crate::cli::plural(stats.embedded, "file")
                 );
             }
-            (index, stats.unreadable)
+            Refreshed {
+                index,
+                unreadable: stats.unreadable,
+                failed: false,
+            }
         }
         Err(e) => {
-            eprintln!("warning: could not update the index: {e:#}");
-            (None, Vec::new())
+            eprintln!(
+                "warning: could not update the index, so changes since it was built may be missing: {e:#}"
+            );
+            Refreshed {
+                index: None,
+                unreadable: Vec::new(),
+                failed: true,
+            }
         }
     }
 }
@@ -3237,7 +3391,8 @@ mod tests {
         assert_eq!(declarations[0].symbol.name, "refresh");
         let found = held_definitions(&config, &held, "refresh", None)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .found;
         assert_eq!(found[0].0, "auth.rs");
     }
 
@@ -3261,16 +3416,26 @@ mod tests {
         let declarations = outline(&config, "auth.rs").unwrap();
         assert_eq!(declarations[0].symbol.name, "renew");
         assert!(held_definitions(&config, &held, "added", None).is_none());
-        let found = definitions(&config, "added", None).unwrap();
+        let found = definitions(&config, "added", None).unwrap().found;
         assert_eq!(found[0].0, "new.rs");
-        assert!(definitions(&config, "refresh", None).unwrap().is_empty());
+        assert!(
+            definitions(&config, "refresh", None)
+                .unwrap()
+                .found
+                .is_empty()
+        );
 
         let held = open(&config).unwrap();
         std::fs::remove_file(dir.path().join("new.rs")).unwrap();
         assert!(held_definitions(&config, &held, "added", None).is_none());
         assert!(held_outline(&held, "new.rs").is_none());
         assert!(outline(&config, "new.rs").is_err());
-        assert!(definitions(&config, "added", None).unwrap().is_empty());
+        assert!(
+            definitions(&config, "added", None)
+                .unwrap()
+                .found
+                .is_empty()
+        );
     }
 
     #[cfg(feature = "hnsw")]
@@ -3578,7 +3743,7 @@ mod tests {
             .unwrap()
             .set_modified(aged)
             .unwrap();
-        let found = definitions(&config, "alpha_fn", None).unwrap();
+        let found = definitions(&config, "alpha_fn", None).unwrap().found;
         assert!(
             found.is_empty(),
             "alpha_fn is gone from the file: {found:?}"

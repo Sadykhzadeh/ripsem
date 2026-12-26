@@ -592,15 +592,16 @@ fn symbol_schema() -> Value {
         "outputSchema": {
             "type": "object",
             "properties": {
-                "declarations": { "type": "array", "items": definition }
+                "declarations": { "type": "array", "items": definition },
+                "left_out": { "type": "integer", "minimum": 0, "description": "How many more declarations of the name there are than the ones listed." }
             },
             "required": ["declarations"]
         },
-        "description": "Find where a function, type or other declaration with this name is defined in this repository, with the file and line range of each one. Use it when you know a name and want its definition rather than the places that use it: `refresh` finds `fn Session::refresh`, and `Session::refresh` finds only that one. `path`, `lang`, `glob` and `since` narrow the answer as they do for `search`. For a question with no name in hand, use `search`.",
+        "description": format!("Find where a function, type or other declaration with this name is defined in this repository, with the file and line range of each one. Use it when you know a name and want its definition rather than the places that use it: `refresh` finds `fn Session::refresh`, and `Session::refresh` finds only that one. `path`, `lang`, `glob` and `since` narrow the answer as they do for `search`; of a name with more than {MAX_LIMIT} declarations, the first {MAX_LIMIT} are listed with how many are left out. For a question with no name in hand, use `search`."),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "The declaration's name, whole (`Session::refresh`) or its last part (`refresh`)." },
+                "name": { "type": "string", "description": "The declaration's name, whole (`Session::refresh`) or its last part (`refresh`), with or without the kind other results print before it (`fn Session::refresh`)." },
                 "path": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Optional subdirectory (relative to the repo) to limit the declarations to, e.g. 'src/embed'; a list keeps those under any of them." },
                 "lang": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only files of these languages or extensions, e.g. 'rust' or ['py', 'ts']; a '!' before a name leaves it out, e.g. '!json'. A file is matched by its name, so a script with no extension is not taken by 'bash'." },
                 "glob": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only paths matching these globs; a leading ! excludes, e.g. ['*.rs', '!*_test.rs']." },
@@ -994,15 +995,25 @@ fn parse_callers(
 }
 
 /// The text of a `find_callers` answer with no call: a name that is declared
-/// but never called is told from one the index does not hold.
+/// but never called is told from one the index does not hold, and both from one
+/// that is called, but not with the qualifier asked for.
 #[cfg(feature = "treesitter")]
-fn no_calls_text(query: &crate::callers::Query, declared: usize) -> String {
+fn no_calls_text(query: &crate::callers::Query, page: &pipeline::CallPage) -> String {
     let (name, callee) = (
         crate::cli::printable(&query.raw),
         crate::cli::printable(&query.callee),
     );
-    match declared {
-        0 => format!("No calls of {name} found, and no declaration named {callee} in the index."),
+    if page.otherwise_qualified > 0 {
+        return format!(
+            "No calls of {name} found, but {callee} is called {} with another qualifier or none; ask for {callee} to list them.",
+            crate::cli::plural(page.otherwise_qualified, "time")
+        );
+    }
+    match page.declared {
+        0 => format!(
+            "No calls of {name} found, and no declaration named {callee} in the index{}.",
+            crate::cli::other_case_note(&page.other_case)
+        ),
         n => format!(
             "No calls of {name} found, but {callee} is declared {} in the index; the symbol tool shows where.",
             crate::cli::plural(n, "time")
@@ -1027,7 +1038,7 @@ fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::caller
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_calls_text(query, page.declared) }],
+            "content": [{ "type": "text", "text": no_calls_text(query, &page) }],
             "isError": false
         }),
         false => {
@@ -1355,13 +1366,17 @@ fn callees_options(args: &Value) -> Result<(crate::callees::Walk, Value)> {
 #[cfg(feature = "treesitter")]
 fn no_callees_text(
     query: &crate::callers::Query,
-    declaration: Option<&crate::callees::Declared>,
+    page: &pipeline::CalleePage,
     filtered: bool,
     only: crate::callees::Only,
 ) -> String {
     let name = crate::cli::printable(&query.raw);
-    match declaration {
-        None => format!("No declaration named {name} {}.", where_it_looked(filtered)),
+    match &page.declaration {
+        None => format!(
+            "No declaration named {name} {}{}.",
+            where_it_looked(filtered),
+            crate::cli::other_case_note(&page.other_case)
+        ),
         Some((path, d)) => format!(
             "No{} calls found inside {} at {}:{}-{}.",
             match only {
@@ -1403,7 +1418,7 @@ fn callees_result(
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_callees_text(query, page.declaration.as_ref(), filtered, only) }],
+            "content": [{ "type": "text", "text": no_callees_text(query, &page, filtered, only) }],
             "isError": false
         }),
         false => {
@@ -1495,7 +1510,7 @@ fn tool_error(id: Value, e: &anyhow::Error) -> Value {
     ok(
         id,
         json!({
-            "content": [{ "type": "text", "text": format!("{e}") }],
+            "content": [{ "type": "text", "text": format!("{e:#}") }],
             "isError": true
         }),
     )
@@ -1587,7 +1602,9 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         filters.since.as_deref(),
     )?;
     let place = match lines {
-        None if crate::cli::is_symbol_name(file, root) => Place::Name(file.trim().to_string()),
+        None if crate::cli::is_symbol_name(file, root) => {
+            Place::Name(crate::cli::declared_name(file)?.to_string())
+        }
         _ => {
             let path =
                 scope_prefix(file, root)?.ok_or_else(|| anyhow!("'{file}' names no file"))?;
@@ -1718,12 +1735,20 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         None => pipeline::definitions(config, &name, call.scope.as_ref()),
     };
     match found {
-        Ok(found) => {
-            let text = if found.is_empty() {
+        Ok(pipeline::Definitions {
+            mut found,
+            other_case,
+        }) => {
+            // A name such as `new` can have thousands of declarations, which
+            // would fill the context of the agent that asked.
+            let left_out = found.len().saturating_sub(MAX_LIMIT);
+            found.truncate(MAX_LIMIT);
+            let mut text = if found.is_empty() {
                 format!(
-                    "no declaration named {} {}",
+                    "no declaration named {} {}{}",
                     crate::cli::printable(&name),
-                    where_it_looked(filtered)
+                    where_it_looked(filtered),
+                    crate::cli::other_case_note(&other_case)
                 )
             } else {
                 found
@@ -1740,11 +1765,19 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
                     .collect::<Vec<_>>()
                     .join("\n")
             };
+            if left_out > 0 {
+                text.push_str(&format!(
+                    "\n\n{} not shown; qualify the name, or narrow it with path, lang or glob.",
+                    crate::cli::plural(left_out, "more declaration")
+                ));
+            }
             let rows: Vec<Value> = found
                 .iter()
                 .map(|(path, d)| crate::cli::definition_row(path, d))
                 .collect();
-            declarations_result(id, text, rows)
+            let mut result = declarations_result(id, text, rows);
+            result["result"]["structuredContent"]["left_out"] = json!(left_out);
+            result
         }
         Err(e) => tool_error(id, &e),
     }
@@ -1788,7 +1821,7 @@ fn parse_symbol(args: &Value, root: &Path) -> Result<SymbolCall> {
         Some(Value::String(name)) if name.trim().is_empty() => {
             bail!("'name' is empty; say which declaration to find")
         }
-        Some(Value::String(name)) => name.trim().to_string(),
+        Some(Value::String(name)) => crate::cli::declared_name(name)?.to_string(),
         Some(other) => bail!("'name' must be a string, not {other}"),
     };
     let prefixes = scope_prefixes(&strings("path", given("path"))?, root)?;
@@ -2027,7 +2060,7 @@ fn failed(id: Value, e: &anyhow::Error) -> Value {
     ok(
         id,
         json!({
-            "content": [{ "type": "text", "text": format!("search failed: {e}") }],
+            "content": [{ "type": "text", "text": format!("search failed: {e:#}") }],
             "isError": true
         }),
     )
@@ -4989,6 +5022,60 @@ mod tests {
             rows["declarations"].as_array().unwrap().is_empty(),
             "{rows}"
         );
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn symbol_lists_the_first_declarations_of_a_common_name_and_counts_the_rest() {
+        let dir = crate::testutil::TempDir::new();
+        for i in 0..MAX_LIMIT + 7 {
+            dir.write(&format!("src/m{i:02}.rs"), "pub fn new() {}\n");
+        }
+        dir.write("lib/one.rs", "pub fn new() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+        let schema = symbol_schema()["outputSchema"].clone();
+
+        let all = call_tool(&config, "symbol", json!({ "name": "new", "path": "src" }));
+        let text = all["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("fn new").count(), MAX_LIMIT, "{text}");
+        assert!(text.contains("7 more declarations not shown"), "{text}");
+        let data = &all["result"]["structuredContent"];
+        conforms(data, &schema, "symbol").unwrap();
+        assert_eq!(data["declarations"].as_array().unwrap().len(), MAX_LIMIT);
+        assert_eq!(data["left_out"], 7);
+
+        let one = call_tool(&config, "symbol", json!({ "name": "new", "path": "lib" }));
+        assert_eq!(
+            one["result"]["content"][0]["text"],
+            "lib/one.rs:1-1  fn new"
+        );
+        assert_eq!(one["result"]["structuredContent"]["left_out"], 0);
+    }
+
+    /// An error names its cause, such as the permission an index file lacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_search_of_an_index_it_may_not_read_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = indexed_project();
+        let config = Config::load(&dir.path().canonicalize().unwrap()).unwrap();
+        let index = config.index_path();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&index).is_ok() {
+            return;
+        }
+        let failed = call_tool(&config, "search", json!({ "query": "verify password" }));
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        let text = failed["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("reading index "), "{text}");
+        assert!(text.contains("Permission denied"), "{text}");
     }
 
     /// A pattern is tried only on the best-ranked places, so an empty answer
