@@ -538,7 +538,13 @@ impl<'a> Sources<'a> {
         family: Option<&'static str>,
     ) {
         let bare_methods = matches!(family, Some("c" | "java" | "csharp" | "ruby"));
-        let mut scope = within.map(|within| within.name.as_str());
+        // Go writes a method as `Store::Load` and holds it in no node that stands for the type, so
+        // its heritage is empty; it has no implicit receiver either, and a bare `Load()` there is
+        // the function of the package and never the method of the type the call sits in.
+        let methods_of_the_type = family != Some("go");
+        let mut scope = methods_of_the_type
+            .then(|| within.map(|within| within.name.as_str()))
+            .flatten();
         while let Some(name) = scope {
             let found: Vec<Candidate> = all
                 .iter()
@@ -1637,6 +1643,10 @@ mod tests {
                    void g() {\n  load();\n}\n";
         assert_eq!(leads(&[("a.cpp", cpp)], "A::f"), ["load -> a.cpp:3"]);
         assert_eq!(leads(&[("a.cpp", cpp)], "g"), ["load -> a.cpp:1"]);
+        // Go has no implicit receiver: the method of the receiver type is no answer to `Load()`.
+        let go = "package main\n\ntype Store struct{}\n\nfunc (s Store) Load() {}\n\n\
+                  func Load() {}\n\nfunc (s Store) Save() {\n\tLoad()\n}\n";
+        assert_eq!(leads(&[("a.go", go)], "Store::Save"), ["Load -> a.go:7"]);
     }
 
     #[cfg(feature = "treesitter")]
