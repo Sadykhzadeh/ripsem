@@ -1262,7 +1262,7 @@ pub fn open(config: &Config) -> Result<Searcher> {
 fn open_with(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Searcher> {
     let index_path = config.index_path();
     if !index_path.exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     // Taken before the decode: a rebuild landing during it leaves a newer
     // mtime than the one recorded, so the next refresh still picks it up.
@@ -2094,7 +2094,7 @@ struct Current {
 
 fn open_current(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Current> {
     if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     let refreshed = refresh(config, &[]);
     let searcher = match refreshed.index {
@@ -2428,7 +2428,7 @@ pub fn outline_once(config: &Config, path: &str) -> Result<Vec<Declaration>> {
 
 fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declaration>> {
     if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     let index = match refresh(config, &[path.to_string()]).index {
         Some(index) => index,
@@ -2559,7 +2559,7 @@ fn definitions_in(
     exiting: bool,
 ) -> Result<Definitions> {
     if !config.index_path().exists() {
-        anyhow::bail!("no index yet; run `ripsem index` in this directory first");
+        return Err(no_index_yet(config));
     }
     let refreshed = refresh(config, &[]);
     let mut index = match refreshed.index {
@@ -2787,6 +2787,17 @@ fn refresh(config: &Config, rehash: &[String]) -> Refreshed {
                 failed: true,
             }
         }
+    }
+}
+
+/// There is no index file. A server keeps the index current in a thread of
+/// its own, so when that failed, its reason is why there is none and nothing
+/// else would reach whoever asked.
+fn no_index_yet(config: &Config) -> anyhow::Error {
+    let advice = "no index yet; run `ripsem index` in this directory first";
+    match crate::watch::last_failure(&config.root) {
+        Some(why) => anyhow::anyhow!("{advice}. Building it here failed: {why}"),
+        None => anyhow::anyhow!("{advice}"),
     }
 }
 

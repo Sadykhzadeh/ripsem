@@ -15,19 +15,51 @@ use crate::walk;
 
 static INDEXING: AtomicBool = AtomicBool::new(false);
 
+/// Why the last attempt to bring a root's index up to date failed, until one
+/// succeeds. A server reports it, since nothing else here reaches the client,
+/// and it is held per root because one server moves between projects.
+static FAILURES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 /// Whether this process is building or updating the index right now.
 pub fn indexing() -> bool {
     INDEXING.load(Ordering::Relaxed)
 }
 
+/// Why the index under `root` could not be brought up to date, when this
+/// process last tried and failed. `None` once one of its attempts succeeded.
+pub fn last_failure(root: &Path) -> Option<String> {
+    failures().get(root).cloned()
+}
+
+fn failures() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, String>> {
+    FAILURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A line for whoever reads the terminal or the log.
+enum Note {
+    /// What was indexed, or what is no longer being watched.
+    Said(String),
+    /// The index could not be brought up to date, or not kept current.
+    Failed(String),
+}
+
+impl Note {
+    fn line(&self) -> &str {
+        match self {
+            Note::Said(line) | Note::Failed(line) => line,
+        }
+    }
+}
+
 /// The reports are for whoever reads the terminal or the log. A reader that has
 /// gone, such as a pipe closed by `| head`, does not stop the index being kept.
 pub fn run(config: Config) -> Result<()> {
-    keep_current(config, true, |line| {
+    keep_current(config, true, |note: Note| {
         let _ = writeln!(
             std::io::stderr(),
             "{}",
-            crate::cli::printable_message(&line)
+            crate::cli::printable_message(note.line())
         );
     })
 }
@@ -41,9 +73,19 @@ pub fn run(config: Config) -> Result<()> {
 /// index is on its way instead of that there is none.
 pub fn spawn(config: Config) {
     INDEXING.store(true, Ordering::Relaxed);
+    let root = config.root.clone();
     std::thread::spawn(move || {
-        if let Err(e) = keep_current(config, false, |line| tracing::info!("{line}")) {
-            tracing::warn!("stopped keeping the index current: {e:#}");
+        // A failure is logged as one: the default filter shows warnings only,
+        // so at `info` the reason an agent's searches find no index would be
+        // nowhere at all.
+        let report = |note: Note| match &note {
+            Note::Said(line) => tracing::info!("{line}"),
+            Note::Failed(line) => tracing::warn!("{line}"),
+        };
+        if let Err(e) = keep_current(config, false, report) {
+            let line = format!("stopped keeping the index current: {e:#}");
+            failures().insert(root, line.clone());
+            tracing::warn!("{line}");
         }
         // A watch that never got as far as an index must not leave searches
         // waiting for one.
@@ -54,7 +96,7 @@ pub fn spawn(config: Config) {
 /// `strict` ends the watch when the first index fails, as a command run by hand
 /// should, where a server answering an agent keeps watching and retries on the
 /// next change, as it does after any later failure.
-fn keep_current(config: Config, strict: bool, report: impl Fn(String)) -> Result<()> {
+fn keep_current(config: Config, strict: bool, report: impl Fn(Note)) -> Result<()> {
     // Watching starts first, so an edit made while the first index is built
     // still reaches it.
     let (tx, rx) = channel();
@@ -88,23 +130,34 @@ fn keep_current(config: Config, strict: bool, report: impl Fn(String)) -> Result
 fn follow(
     mut config: Config,
     strict: bool,
-    report: impl Fn(String),
+    report: &impl Fn(Note),
     events: &Receiver<notify::Result<notify::Event>>,
     mut watch_new: impl FnMut(&[PathBuf]),
 ) -> Result<()> {
+    // Every failure is kept, so a server can say why it has no index to
+    // search: its thread reports to a log that shows warnings only.
+    let root = config.root.clone();
+    let report = |note: Note| {
+        if let Note::Failed(line) = &note {
+            failures().insert(root.clone(), line.clone());
+        }
+        report(note);
+    };
     match index(&config) {
         Ok(stats) => {
             if let Some(reason) = &stats.rebuilt {
-                report(pipeline::rebuilt_line(reason));
+                report(Note::Said(pipeline::rebuilt_line(reason)));
             }
-            report(format!(
+            report(Note::Said(format!(
                 "indexed {} ({}); watching for changes",
                 plural(stats.files, "file"),
                 plural(stats.chunks, "chunk")
-            ))
+            )))
         }
         Err(e) if strict => return Err(e),
-        Err(e) => report(format!("indexing failed, still watching: {e:#}")),
+        Err(e) => report(Note::Failed(format!(
+            "indexing failed, still watching: {e:#}"
+        ))),
     }
 
     while let Ok(first) = events.recv() {
@@ -120,7 +173,7 @@ fn follow(
         if !config.data_dir().is_dir() {
             let data_dir = config.data_dir();
             let gone = crate::cli::printable(&crate::cli::show_path(&data_dir)).into_owned();
-            report(format!("stopped watching: {gone} is gone"));
+            report(Note::Said(format!("stopped watching: {gone} is gone")));
             return Ok(());
         }
         watch_new(&burst.paths);
@@ -128,9 +181,9 @@ fn follow(
         // burst. Indexing under the old settings would overwrite that index.
         match Config::load_again(&config.root, &config) {
             Ok(fresh) => config = fresh,
-            Err(e) => report(format!(
+            Err(e) => report(Note::Failed(format!(
                 "config unreadable, keeping the previous one: {e:#}"
-            )),
+            ))),
         }
         // Writes under an ignored `target/` or inside `.git` cannot change the
         // index, so they should not cost a walk of the whole tree.
@@ -140,14 +193,19 @@ fn follow(
         match index(&config) {
             Ok(stats) => {
                 if let Some(reason) = &stats.rebuilt {
-                    report(pipeline::rebuilt_line(reason));
+                    report(Note::Said(pipeline::rebuilt_line(reason)));
                 }
-                report(format!("reindexed: {}", plural(stats.chunks, "chunk")))
+                report(Note::Said(format!(
+                    "reindexed: {}",
+                    plural(stats.chunks, "chunk")
+                )))
             }
             // Failures are often transient (a file removed mid-scan, a scanner
             // holding the index open). Quitting would leave the index frozen
             // while a running session keeps querying it.
-            Err(e) => report(format!("reindex failed, still watching: {e:#}")),
+            Err(e) => report(Note::Failed(format!(
+                "reindex failed, still watching: {e:#}"
+            ))),
         }
     }
     Ok(())
@@ -157,7 +215,7 @@ fn follow(
 /// directory, as it does one the process cannot read, the tree is watched one
 /// directory at a time instead, so the rest of it stays watched. Returns whether
 /// the recursive watch holds.
-fn watch_tree(watcher: &mut RecommendedWatcher, root: &Path, report: &impl Fn(String)) -> bool {
+fn watch_tree(watcher: &mut RecommendedWatcher, root: &Path, report: &impl Fn(Note)) -> bool {
     if watcher.watch(root, RecursiveMode::Recursive).is_ok() {
         return true;
     }
@@ -168,7 +226,7 @@ fn watch_tree(watcher: &mut RecommendedWatcher, root: &Path, report: &impl Fn(St
 
 /// Watches each directory under `dir` on its own, without following symbolic
 /// links, and reports the ones that could not be watched.
-fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl Fn(String)) {
+fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl Fn(Note)) {
     let mut failed: Vec<PathBuf> = Vec::new();
     for entry in ignore::WalkBuilder::new(dir)
         .standard_filters(false)
@@ -189,13 +247,13 @@ fn watch_directories(watcher: &mut RecommendedWatcher, dir: &Path, report: &impl
     };
     let shown = crate::cli::printable(&crate::cli::show_path(first)).into_owned();
     match failed.len() {
-        1 => report(format!(
+        1 => report(Note::Said(format!(
             "could not watch {shown}; changes in it will not be seen"
-        )),
-        n => report(format!(
+        ))),
+        n => report(Note::Said(format!(
             "could not watch {}, starting with {shown}; changes in them will not be seen",
             plural(n, "directory")
-        )),
+        ))),
     }
 }
 
@@ -203,6 +261,9 @@ fn index(config: &Config) -> Result<IndexStats> {
     INDEXING.store(true, Ordering::Relaxed);
     let result = pipeline::index_repo(config, false);
     INDEXING.store(false, Ordering::Relaxed);
+    if result.is_ok() {
+        failures().remove(&config.root);
+    }
     result
 }
 
@@ -322,8 +383,8 @@ mod tests {
 
         let (tx, reports) = channel();
         std::thread::spawn(move || {
-            let _ = keep_current(config, false, |line| {
-                let _ = tx.send(line);
+            let _ = keep_current(config, false, |note: Note| {
+                let _ = tx.send(note.line().to_string());
             });
         });
         let wait = Duration::from_secs(20);
@@ -373,8 +434,8 @@ mod tests {
             let _ = follow(
                 config,
                 false,
-                |line| {
-                    let _ = tx.send(line);
+                &|note: Note| {
+                    let _ = tx.send(note.line().to_string());
                 },
                 &incoming,
                 |_| {},
@@ -409,6 +470,54 @@ mod tests {
         );
     }
 
+    /// A server builds the first index in a thread of its own, where a failure
+    /// reaches nobody: the log shows warnings only, and a search then says
+    /// there is no index without saying that building one failed, or why. The
+    /// reason is kept for the search to name. Here the data directory is a
+    /// file; in practice it is one the process may not write.
+    #[test]
+    fn the_reason_the_first_index_failed_is_kept_for_a_search_to_name() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() {}\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            backend: crate::config::Backend::Hash,
+            ..Default::default()
+        };
+        std::fs::write(config.data_dir(), "not a directory").unwrap();
+        assert!(last_failure(&config.root).is_none());
+
+        let (tx, reports) = channel();
+        let (_events, incoming) = channel();
+        let watched = config.clone();
+        std::thread::spawn(move || {
+            let _ = follow(
+                watched,
+                false,
+                &|note: Note| {
+                    let _ = tx.send((matches!(note, Note::Failed(_)), note.line().to_string()));
+                },
+                &incoming,
+                |_| {},
+            );
+        });
+        let (failed, line) = reports
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a report of the failure");
+        assert!(failed, "reported as a failure: {line}");
+        assert!(line.contains("is not a directory"), "{line}");
+
+        let kept = last_failure(&config.root).expect("the reason is kept");
+        assert!(kept.contains("is not a directory"), "{kept}");
+        let refused = match pipeline::definitions(&config, "alpha", None) {
+            Err(e) => e,
+            Ok(_) => panic!("there is no index to answer from"),
+        };
+        let message = format!("{refused:#}");
+        assert!(message.contains("no index yet"), "{message}");
+        assert!(message.contains("is not a directory"), "{message}");
+    }
+
     /// A scanner holding the index file open fails a save, and the server
     /// that watches for an agent's edits must not stop watching for it.
     #[test]
@@ -433,8 +542,8 @@ mod tests {
             let _ = follow(
                 config,
                 false,
-                |line| {
-                    let _ = tx.send(line);
+                &|note: Note| {
+                    let _ = tx.send(note.line().to_string());
                 },
                 &incoming,
                 |_| {},

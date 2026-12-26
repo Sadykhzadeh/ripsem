@@ -1898,6 +1898,14 @@ fn index_status(config: &Config, id: Value, args: &Value) -> Value {
     }
     let mut report = crate::cli::status_report(config);
     report["updating"] = json!(crate::watch::indexing());
+    // Why there is no index, when this server tried to build one and could
+    // not. `ripsem status` reads a file and has no such reason to give.
+    if report["index"]["present"] == json!(false)
+        && report["index"]["error"].is_null()
+        && let Some(why) = crate::watch::last_failure(&config.root)
+    {
+        report["index"]["error"] = json!(why);
+    }
     let text = serde_json::to_string_pretty(&report).unwrap_or_default();
     ok(
         id,
