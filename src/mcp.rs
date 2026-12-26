@@ -68,10 +68,8 @@ fn serve_on(
     mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> Result<()> {
-    let watching = config.data_dir().is_dir();
-    if watching {
-        watch(config.clone());
-    }
+    let mut watched = None;
+    let watching = keep_current(&config, &mut watched, &watch);
     let mut roots = Roots {
         follow: !explicit && !watching,
         ..Default::default()
@@ -118,10 +116,12 @@ fn serve_on(
                         session = None;
                         tried = None;
                     }
-                    if dir == config.root && config.data_dir().is_dir() {
-                        watch(config.clone());
-                        roots.follow = false;
-                    }
+                }
+                // `ripsem index` or `ripsem init` may have been run beside the
+                // server since the last message, here or in a root the client
+                // has just named.
+                if keep_current(&config, &mut watched, &watch) {
+                    roots.follow = false;
                 }
                 hold_the_index(&mut session, &mut tried, &mut config);
                 reply(&config, session.as_ref(), &request)
@@ -289,6 +289,20 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
 /// another model while the server runs. The held index cannot take it, so the
 /// configuration is read again, and when it names another model or backend the
 /// server opens the new index under it.
+/// Starts keeping the index of `config`'s project current, and says whether it
+/// did. `watched` is the project this server already keeps current, so no
+/// directory gets a second watcher. A directory without a `.ripsem` data
+/// directory has not opted in and is left alone; the check is made again at
+/// every message, because the project may be indexed while the server runs.
+fn keep_current(config: &Config, watched: &mut Option<PathBuf>, watch: &impl Fn(Config)) -> bool {
+    if watched.as_deref() == Some(config.root.as_path()) || !config.data_dir().is_dir() {
+        return false;
+    }
+    *watched = Some(config.root.clone());
+    watch(config.clone());
+    true
+}
+
 fn hold_the_index(
     session: &mut Option<pipeline::Searcher>,
     tried: &mut Option<[Option<std::time::SystemTime>; 2]>,
@@ -3769,6 +3783,52 @@ mod tests {
             buf[..bytes.len()].copy_from_slice(&bytes);
             Ok(bytes.len())
         }
+    }
+
+    /// A client may start the server in a project that has no index yet, and
+    /// the user then builds one with `ripsem index` beside it. Nothing else
+    /// tells the server about it, so it has to notice and start keeping that
+    /// index current instead of answering from the file for as long as it runs.
+    #[test]
+    fn a_project_indexed_after_the_server_started_is_kept_current() {
+        let project = crate::testutil::TempDir::new();
+        let opened = Config::load(project.path()).unwrap();
+        let root = opened.root.clone();
+        let indexed = root.clone();
+        let nothing = || -> Box<dyn FnOnce()> { Box::new(|| {}) };
+        let [initialize, initialized] = opening(json!({}));
+        let steps = Steps(
+            [
+                (initialize, nothing()),
+                (
+                    initialized,
+                    Box::new(move || {
+                        let config = Config {
+                            backend: crate::config::Backend::Hash,
+                            root: indexed,
+                            ..Default::default()
+                        };
+                        config.save().unwrap();
+                        std::fs::write(config.root.join("auth.rs"), "fn authenticate() {}\n")
+                            .unwrap();
+                        pipeline::index_repo(&config, false).unwrap();
+                    }) as Box<dyn FnOnce()>,
+                ),
+                (search_call(), nothing()),
+            ]
+            .into(),
+        );
+        let watched = std::cell::RefCell::new(Vec::new());
+        let mut out = Vec::new();
+        serve_on(
+            opened,
+            true,
+            |config: Config| watched.borrow_mut().push(config.root),
+            std::io::BufReader::new(steps),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(watched.into_inner(), [root]);
     }
 
     /// The user runs `ripsem init` in the project the server has already moved
