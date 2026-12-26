@@ -1823,15 +1823,30 @@ fn print_vimgrep<'a>(
     config: &Config,
     declarations: impl Iterator<Item = (&'a str, &'a crate::symbol::Declaration)>,
 ) {
-    let mut file: Option<(&str, String)> = None;
+    // The line each declaration starts on is looked up by its number, so the
+    // start of every line of a file is noted once rather than counted from the
+    // top for each, which costs the square of their number.
+    let mut file: Option<(&str, String, Vec<usize>)> = None;
     for (path, d) in declarations {
-        if file.as_ref().is_none_or(|(held, _)| *held != path) {
+        if file.as_ref().is_none_or(|(held, ..)| *held != path) {
             let bytes = std::fs::read(config.root.join(path)).unwrap_or_default();
-            file = Some((path, walk::decode_text(&bytes).into_owned()));
+            let text = walk::decode_text(&bytes).into_owned();
+            let starts = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+                .collect();
+            file = Some((path, text, starts));
         }
         let line = file
             .as_ref()
-            .and_then(|(_, text)| text.lines().nth(d.start_line - 1))
+            .and_then(|(_, text, starts)| {
+                let from = *starts.get(d.start_line.checked_sub(1)?)?;
+                let to = starts.get(d.start_line).map_or(text.len(), |&at| at);
+                let whole = &text[from..to];
+                Some(match whole.strip_suffix('\n') {
+                    Some(line) => line.strip_suffix('\r').unwrap_or(line),
+                    None => whole,
+                })
+            })
             .unwrap_or_default();
         let column = name_column(line, d.symbol.leaf());
         out!(
