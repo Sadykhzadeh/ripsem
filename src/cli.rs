@@ -1928,6 +1928,12 @@ fn cmd_callers(
             return Ok(());
         }
     }
+    let plain = !(opts.quiet
+        || opts.json
+        || opts.jsonl
+        || opts.vimgrep
+        || opts.files_with_matches
+        || opts.count_by_file);
     let page = pipeline::callers_page(
         &config,
         &query,
@@ -1935,13 +1941,8 @@ fn cmd_callers(
         opts.offset,
         scope.as_ref(),
         &prefixes,
+        plain,
     )?;
-    let plain = !(opts.quiet
-        || opts.json
-        || opts.jsonl
-        || opts.vimgrep
-        || opts.files_with_matches
-        || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
         out!("{}", no_calls_message(&query, &page));
         return Ok(());

@@ -936,12 +936,12 @@ fn find_callers(
         }
     }
     let found = match session {
-        Some(s) => s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes),
+        Some(s) => s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes, true),
         None if crate::watch::indexing() => Err(anyhow!(
             "the index is being built in the background; search again shortly"
         )),
         None => pipeline::open(config)
-            .and_then(|s| s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes)),
+            .and_then(|s| s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes, true)),
     };
     match found {
         Ok(page) => ok(id, callers_result(page, offset, &query)),

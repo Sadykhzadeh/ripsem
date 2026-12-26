@@ -1569,8 +1569,11 @@ impl Searcher {
     /// admits and that lie under one of `prefixes`, or in every indexed file
     /// when there are none. Files are read in path order and the calls in
     /// each in source order; the page is the window `offset` to `offset +
-    /// limit` of them.
+    /// limit` of them. `note` says that an answer with no call is told in
+    /// words, which costs a second pass over the files to count the calls of
+    /// the name without its qualifier.
     #[cfg(feature = "treesitter")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn callers_page(
         &self,
         query: &crate::callers::Query,
@@ -1578,6 +1581,7 @@ impl Searcher {
         offset: usize,
         scope: Option<&Scope>,
         prefixes: &[String],
+        note: bool,
     ) -> Result<CallPage> {
         let names = self.files_to_read(scope, prefixes)?;
         let found = crate::callers::find(&self.root, &names, query);
@@ -1596,8 +1600,10 @@ impl Searcher {
             },
             false => (0, Vec::new(), Vec::new()),
         };
-        // `callers run.sh` asks for a script, of which a command `sh` is no call.
-        let bare = match found.is_empty()
+        // `callers run.sh` asks for a script, of which a command `sh` is no call. Counting them
+        // reads and parses every file a second time, so it waits for an answer that says so.
+        let bare = match note
+            && found.is_empty()
             && offset == 0
             && !query.qualifier.is_empty()
             && crate::lang::detect(Path::new(&query.raw)).is_none()
@@ -2183,6 +2189,7 @@ pub struct CallPage {
 /// brought up to date, then searched. See [`Searcher::callers_page`] for
 /// `scope` and `prefixes`.
 #[cfg(feature = "treesitter")]
+#[allow(clippy::too_many_arguments)]
 pub fn callers_page(
     config: &Config,
     query: &crate::callers::Query,
@@ -2190,10 +2197,12 @@ pub fn callers_page(
     offset: usize,
     scope: Option<&Scope>,
     prefixes: &[String],
+    note: bool,
 ) -> Result<CallPage> {
     build_first_index(config)?;
     let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
-    let ask = |searcher: &Searcher| searcher.callers_page(query, limit, offset, scope, prefixes);
+    let ask =
+        |searcher: &Searcher| searcher.callers_page(query, limit, offset, scope, prefixes, note);
     let mut found = ask(&current.searcher);
     let stale = found.as_ref().map_or(&[][..], |page| &page.stale);
     if let Some(fresh) = current.reread(config, stale)? {
@@ -3786,7 +3795,7 @@ mod tests {
             .set_modified(aged)
             .unwrap();
         let query = crate::callers::Query::parse("beta_call").unwrap();
-        let page = callers_page(&config, &query, 10, 0, None, &[]).unwrap();
+        let page = callers_page(&config, &query, 10, 0, None, &[], true).unwrap();
         assert!(page.hits.is_empty());
         assert_eq!(page.declared, 0, "beta_call is gone from the file");
     }
