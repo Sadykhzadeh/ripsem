@@ -424,45 +424,7 @@ fn update_index(
                 if !changed && prev_chunks.contains_key(&rel) {
                     return Prepared::Unchanged(rel, *stat);
                 }
-                let Ok(bytes) = std::fs::read(path) else {
-                    return Prepared::Skipped;
-                };
-                let text = walk::decode_text(&bytes);
-                let chunks = chunk::chunk_source(path, &text, config);
-                if chunks.is_empty() {
-                    return Prepared::Empty(rel, hash, *stat);
-                }
-                let pending = chunks
-                    .into_iter()
-                    .map(|c| {
-                        let label = c
-                            .symbol
-                            .as_ref()
-                            .filter(|s| !s.is_heading())
-                            .map(|s| s.label());
-                        let input = embed::document_input(&rel, label.as_deref(), &c.text);
-                        let text_hash = fingerprint::content_hash(input.as_bytes());
-                        let pending = Pending {
-                            path: rel.clone(),
-                            start_line: c.start_line,
-                            end_line: c.end_line,
-                            snippet: truncate(&dedent(&c.text), SNIPPET_BYTES),
-                            file_hash: hash,
-                            stat: *stat,
-                            terms: crate::lexical::TermVector::new(
-                                &c.text,
-                                &rel,
-                                c.symbol.as_ref().map(|s| s.name.as_str()),
-                            ),
-                            symbol: c.symbol,
-                            declarations: c.declarations,
-                            text_hash,
-                            vector: known_vectors.get(&text_hash).cloned(),
-                        };
-                        (pending, input)
-                    })
-                    .collect();
-                Prepared::Cut(pending)
+                prepare_file(config, path, rel, hash, *stat, &known_vectors)
             })
             .collect();
 
@@ -589,6 +551,67 @@ fn update_index(
 
     let saved = index.save(&config.index_path());
     Ok((stats, Some(index), saved))
+}
+
+/// Reads and cuts one file of a build, taking the vector of every chunk whose
+/// text has one already. `hash` and `stat` are what the walk saw. The bytes
+/// read here are the bytes that are cut, so they decide the hash that is
+/// stored: a file written between the walk and this read would otherwise be
+/// indexed under the hash of text it no longer holds, and every later run would
+/// trust that text. A stat of unknown then has the next run read the file
+/// again, so the index converges on whatever the file settles at.
+fn prepare_file(
+    config: &Config,
+    path: &Path,
+    rel: String,
+    hash: u64,
+    stat: FileStat,
+    known_vectors: &HashMap<u64, crate::quant::QuantizedVector>,
+) -> Prepared {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Prepared::Skipped;
+    };
+    let read_hash = fingerprint::content_hash(&bytes);
+    let (hash, stat) = match read_hash == hash {
+        true => (hash, stat),
+        false => (read_hash, FileStat::UNKNOWN),
+    };
+    let text = walk::decode_text(&bytes);
+    let chunks = chunk::chunk_source(path, &text, config);
+    if chunks.is_empty() {
+        return Prepared::Empty(rel, hash, stat);
+    }
+    let pending = chunks
+        .into_iter()
+        .map(|c| {
+            let label = c
+                .symbol
+                .as_ref()
+                .filter(|s| !s.is_heading())
+                .map(|s| s.label());
+            let input = embed::document_input(&rel, label.as_deref(), &c.text);
+            let text_hash = fingerprint::content_hash(input.as_bytes());
+            let pending = Pending {
+                path: rel.clone(),
+                start_line: c.start_line,
+                end_line: c.end_line,
+                snippet: truncate(&dedent(&c.text), SNIPPET_BYTES),
+                file_hash: hash,
+                stat,
+                terms: crate::lexical::TermVector::new(
+                    &c.text,
+                    &rel,
+                    c.symbol.as_ref().map(|s| s.name.as_str()),
+                ),
+                symbol: c.symbol,
+                declarations: c.declarations,
+                text_hash,
+                vector: known_vectors.get(&text_hash).cloned(),
+            };
+            (pending, input)
+        })
+        .collect();
+    Prepared::Cut(pending)
 }
 
 /// A file with nothing to index: its path, content hash and stat.
@@ -3269,6 +3292,49 @@ mod tests {
         let (stats, updated) = index_and_keep(&config, false, &[], Pace::default()).unwrap();
         assert_eq!(stats.embedded, 1);
         assert_eq!(updated.unwrap().encode_body().unwrap(), on_disk());
+    }
+
+    /// A file written between the walk that hashed it and the read that cuts
+    /// it: the records hold the text that was cut, so they have to hold the
+    /// hash of that text, and a stat that sends the next run back to the file.
+    #[test]
+    fn a_file_cut_from_other_bytes_than_the_walk_hashed_is_stored_under_the_bytes_that_were_cut() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() {}\n");
+        dir.write("blank.rs", "\n\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        let walked = |name: &str| {
+            let path = dir.path().join(name);
+            let stat = FileStat::of(&std::fs::metadata(&path).unwrap());
+            let hash = fingerprint::content_hash(&std::fs::read(&path).unwrap());
+            (path, hash, stat)
+        };
+
+        let (path, hash, stat) = walked("a.rs");
+        let elsewhere = fingerprint::content_hash(b"fn alpha() { something_else() }\n");
+        let known = HashMap::new();
+        let moved = prepare_file(&config, &path, "a.rs".into(), elsewhere, stat, &known);
+        let Prepared::Cut(chunks) = moved else {
+            panic!("a.rs holds a declaration, so it is cut");
+        };
+        assert_eq!(chunks[0].0.file_hash, hash, "the hash of what was cut");
+        assert_eq!(chunks[0].0.stat, FileStat::UNKNOWN, "read again next run");
+
+        let still = prepare_file(&config, &path, "a.rs".into(), hash, stat, &known);
+        let Prepared::Cut(chunks) = still else {
+            panic!("a.rs holds a declaration, so it is cut");
+        };
+        assert_eq!((chunks[0].0.file_hash, chunks[0].0.stat), (hash, stat));
+
+        let (path, hash, stat) = walked("blank.rs");
+        let moved = prepare_file(&config, &path, "blank.rs".into(), elsewhere, stat, &known);
+        let Prepared::Empty(_, stored, kept) = moved else {
+            panic!("a blank file is cut into nothing");
+        };
+        assert_eq!((stored, kept), (hash, FileStat::UNKNOWN));
     }
 
     fn chunk_keys(config: &Config) -> Vec<(String, usize, usize, u64, u64)> {
