@@ -105,8 +105,8 @@ fn script_declarations(text: &str) -> Vec<Declaration> {
             continue;
         };
         let row = script.row;
-        let mut pending: Vec<(Node, Option<Symbol>)> = vec![(tree.root_node(), None)];
-        while let Some((node, scope)) = pending.pop() {
+        let mut pending: Vec<(Node, Option<Symbol>, usize)> = vec![(tree.root_node(), None, 0)];
+        while let Some((node, scope, depth)) = pending.pop() {
             let inner = match crate::symbol::raw_declaration(&node, code) {
                 Some((kind, (start, end))) => {
                     let symbol = crate::symbol::named(kind, &code[start..end], scope.as_ref());
@@ -119,9 +119,17 @@ fn script_declarations(text: &str) -> Vec<Declaration> {
                 }
                 None => scope,
             };
+            // A script nested deeper than this is left to the line windows the
+            // page is cut into, as a script file's own tree walk leaves it: each
+            // level carries the names of every level above it, so the
+            // declarations of a deeply nested script grow in the square of its
+            // length.
+            if depth >= crate::semantic::MAX_DEPTH {
+                continue;
+            }
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                pending.push((child, inner.clone()));
+                pending.push((child, inner.clone(), depth + 1));
             }
         }
     }
@@ -2165,6 +2173,37 @@ mod cutting {
                     <script type=\"text/x-handlebars\">\nfunction hbs() {}\n</script>\n\
                     <script type=\"text/javascript\">\nfunction real() {}\n</script>\n";
         assert_eq!(declared_labels("page.html", html), ["fn real"]);
+    }
+
+    /// Each level of a nested function carries the names of every level above
+    /// it, so a page whose script nests thousands of them deep stored names, and
+    /// an index, that grew in the square of its length: 80 KB of page gave 47 MB
+    /// of index against 0.2 MB for the same script in a `.js` file. The walk now
+    /// stops at the same depth a script file's does. The page is read here
+    /// through this one function, since cutting a page nested even a few hundred
+    /// levels deep overflows the stack of a test thread.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_page_declares_no_more_levels_of_its_script_than_a_script_file_does() {
+        let deep = 4 * crate::semantic::MAX_DEPTH;
+        let body = format!(
+            "<script>\n{}\n{}\n</script>\n",
+            "function a() {\n".repeat(deep),
+            "}\n".repeat(deep)
+        );
+        let found = script_declarations(&body);
+        let widest = found.iter().map(|d| d.symbol.label().len()).max().unwrap();
+        assert!(
+            widest <= 2 * crate::semantic::MAX_DEPTH,
+            "{widest} characters in the widest name"
+        );
+        assert!(
+            found.len() <= crate::semantic::MAX_DEPTH,
+            "{} declarations",
+            found.len()
+        );
+        // The script's own functions are still declared.
+        assert!(found.iter().any(|d| d.symbol.label() == "fn a"));
     }
 
     #[test]

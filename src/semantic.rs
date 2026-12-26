@@ -1293,7 +1293,7 @@ fn is_closing(line: &str) -> bool {
 /// levels overflow the stack. Only generated text nests that deep (a chain of
 /// thousands of `+`, a JSON document nested as deep), and line windows serve
 /// it as well as anything.
-const MAX_DEPTH: usize = 512;
+pub(crate) const MAX_DEPTH: usize = 512;
 
 /// The nodes on the way down to one nested deeper than [`MAX_DEPTH`], by id,
 /// and whether it is the last one the walk may go into.
