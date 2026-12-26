@@ -1457,13 +1457,17 @@ impl Searcher {
         }))
     }
 
-    /// The page `offset` to `offset + limit` of a ranking, with the ranking
-    /// taken deeper whenever the page comes back short. `rank` gives the best
-    /// `k` places; [`Searcher::places`] then drops those a wider hit already
-    /// covers and those whose file has changed, so the best `k` places can
-    /// hold fewer than one page of them. Without ranking deeper, a short page
-    /// is indistinguishable from the end of the results, which is what the
-    /// caller is told it is.
+    /// The page `offset` to `offset + limit` of a ranking, taken deeper
+    /// whenever the page comes back short. `rank` gives the best `k` places;
+    /// [`Searcher::places`] then drops those a wider hit already covers and
+    /// those whose file has changed, so the best `k` places can hold fewer
+    /// than one page of them. Without going deeper, a short page is
+    /// indistinguishable from the end of the results, which is what the caller
+    /// is told it is.
+    ///
+    /// A `text` pattern is still tried on no more places than [`TEXT_DEPTH`]
+    /// says, since each costs a read of its file: a page that is short because
+    /// few of them match stays short.
     fn page_of(
         &self,
         limit: usize,
@@ -1476,28 +1480,33 @@ impl Searcher {
         let end = offset.saturating_add(limit);
         // Chunk text is not in memory when the ranking is cut, so a pattern
         // is tried on a deeper stretch of it than the page asks for.
-        let wanted = match text {
-            Some(_) => end.saturating_mul(TEXT_DEPTH_FACTOR).max(TEXT_DEPTH),
-            None => end,
-        };
+        let text_depth = end
+            .saturating_mul(TEXT_DEPTH_FACTOR)
+            .max(TEXT_DEPTH)
+            .saturating_add(SPARE_HITS);
         // No ranking holds more places than the index holds records, so this
         // is the depth at which the results are certainly used up.
-        let deepest = self.index.records.len().max(1);
-        let mut k = wanted.saturating_add(SPARE_HITS);
+        let deepest = self.index.records.len();
+        let mut needed = end.saturating_add(SPARE_HITS);
         loop {
-            let ranked = rank(k);
-            // A ranking that gave fewer places than it was asked for has no
-            // more to give, however deep the next round went.
-            let used_up = ranked.len() < k;
-            let (hits, stale) = match text {
-                Some(text) => self.matching(ranked, text, end.saturating_add(SPARE_HITS)),
-                None => (ranked, Vec::new()),
+            // Fewer hits than were asked for are all there are to have.
+            let (hits, stale, more) = match text {
+                Some(text) => {
+                    let (hits, stale) = self.matching(rank(text_depth), text, needed);
+                    let more = hits.len() >= needed;
+                    (hits, stale, more)
+                }
+                None => {
+                    let hits = rank(needed);
+                    let more = hits.len() >= needed && needed < deepest;
+                    (hits, Vec::new(), more)
+                }
             };
             let page = with_stale(self.places(hits, names, words, offset, end), stale);
-            if used_up || page.hits.len() >= limit || k >= deepest {
+            if !more || page.hits.len() >= limit {
                 return page;
             }
-            k = k.saturating_mul(DEEPER).min(deepest);
+            needed = needed.saturating_mul(DEEPER);
         }
     }
 
@@ -3357,6 +3366,36 @@ mod tests {
         let (stats, updated) = index_and_keep(&config, false, &[], Pace::default()).unwrap();
         assert_eq!(stats.embedded, 1);
         assert_eq!(updated.unwrap().encode_body().unwrap(), on_disk());
+    }
+
+    /// Each place a pattern is tried on costs a read of its file, so a pattern
+    /// that nothing matches is given up at the depth `TEXT_DEPTH` says, and
+    /// not after every file of the repository has been read.
+    #[test]
+    fn a_pattern_nothing_matches_is_not_tried_on_the_whole_index() {
+        let dir = crate::testutil::TempDir::new();
+        for i in 0..TEXT_DEPTH * 2 {
+            dir.write(&format!("f{i}.rs"), &format!("fn step{i}() {{}}\n"));
+        }
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+        let searcher = open(&config).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let absent = Regex::new("no such text").unwrap();
+        let page = searcher.page_of(5, 0, Some(&absent), &[], &[], |k| {
+            asked.borrow_mut().push(k);
+            (0..k.min(searcher.index.records.len()))
+                .map(|record_idx| crate::index::Hit {
+                    record_idx,
+                    score: 1.0,
+                })
+                .collect()
+        });
+        assert!(page.hits.is_empty());
+        assert_eq!(asked.into_inner(), [TEXT_DEPTH + SPARE_HITS]);
     }
 
     /// A file written between the walk that hashed it and the read that cuts

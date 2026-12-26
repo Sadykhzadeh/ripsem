@@ -1388,6 +1388,12 @@ fn a_page_whose_next_places_lie_inside_the_first_hit_is_filled_from_deeper() {
 
     let second = pipeline::search_page(&config, "createStore", 5, 5, None, None).unwrap();
     assert_eq!(places(&second.hits), places(&big.hits[5..10]));
+
+    // The same with a pattern that all of these places match.
+    let text = regex::Regex::new("store").unwrap();
+    let matching = pipeline::search_page(&config, "createStore", 5, 0, None, Some(&text)).unwrap();
+    assert_eq!(places(&matching.hits), places(&big.hits[..5]));
+    assert!(matching.next.is_some());
 }
 
 #[test]
