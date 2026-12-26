@@ -194,6 +194,7 @@ fn cut(path: &Path, text: &str, config: &Config) -> Vec<Chunk> {
     chunk_file(text, config.chunk_lines, config.chunk_overlap)
 }
 
+#[cfg(feature = "treesitter")]
 fn is_html(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
