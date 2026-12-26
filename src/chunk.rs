@@ -2412,6 +2412,18 @@ mod cutting {
     }
 
     #[test]
+    fn a_c_function_headed_by_a_macro_that_gives_no_name_is_named_after_the_macro() {
+        let init = "NAPI_MODULE_INIT() {\n  return setup(env, exports);\n}\n";
+        assert_eq!(declared_labels("a.c", init), ["fn NAPI_MODULE_INIT"]);
+        let void = "MODULE_INIT(void) {\n  return register_all();\n}\n";
+        assert_eq!(declared_labels("a.c", void), ["fn MODULE_INIT"]);
+        let typed = "DEFINE_ALLOCATOR(struct inode, inode_cache) {\n  return make(1);\n}\n";
+        assert_eq!(declared_labels("a.c", typed), ["fn DEFINE_ALLOCATOR"]);
+        let unnamed = "TEST_CASE(\"\") {\n  a();\n}\n";
+        assert_eq!(declared_labels("a.cpp", unnamed), ["fn TEST_CASE"]);
+    }
+
+    #[test]
     fn a_c_prototype_whose_name_starts_the_line_after_its_macros_is_declared() {
         let h = "FPDF_EXPORT unsigned long FPDF_CALLCONV\nFPDF_GetLastError();\nFPDF_EXPORT int FPDF_CALLCONV\nFPDF_Count(int a,\n           int b);\nFPDF_EXPORT void FPDF_CALLCONV FPDF_Init(void);\nFPDF_EXPORT FPDF_BOOL FPDF_CALLCONV\nFPDF_Close(DOC* doc);\nFPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_Save(DOC* doc);\n";
         assert_eq!(

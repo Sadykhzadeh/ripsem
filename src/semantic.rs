@@ -844,7 +844,10 @@ fn read_macro_definitions(text: &str) -> Option<String> {
     let mut out: Option<Vec<u8>> = None;
     let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
     for at in starts {
-        if let Some(made) = symbol::macro_definition(text, at).filter(|m| m.direct) {
+        // Only where the name can be read back, so no function is left under the written-over one.
+        if let Some(made) =
+            symbol::macro_definition(text, at).filter(|m| m.direct && m.names(text, at))
+        {
             let bytes = out.get_or_insert_with(|| text.as_bytes().to_vec());
             bytes[at + 1] = b' ';
             for b in &mut bytes[made.arguments.0..made.arguments.1] {

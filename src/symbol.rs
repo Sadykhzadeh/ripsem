@@ -338,20 +338,30 @@ fn closing_parenthesis(bytes: &[u8], open: usize) -> Option<usize> {
 impl MacroDefinition {
     /// The bytes of the name the macro, written at `at`, gives its function: the text of a string,
     /// as in `TEST_CASE("adds")`, both names of a test in a suite or a method of a class, `Suite,
-    /// First`, which [`named`] joins, and else the first argument.
+    /// First`, which [`named`] joins, and else the first argument. The macro's own word where its
+    /// arguments name nothing, `NAPI_MODULE_INIT() {` or `DEFINE_ALLOCATOR(struct inode, cache) {`.
     fn name(&self, text: &str, at: usize) -> Option<(usize, usize)> {
         let (from, to) = self.arguments;
         let span = |part: &str| {
             let start = part.as_ptr() as usize - text.as_ptr() as usize;
             (start, start + part.len())
         };
+        let word = Some((at, from - 1));
         let arguments = text[from..to].trim();
         if let Some(string) = arguments.strip_prefix('"') {
-            let name = &string[..string.find('"')?];
-            return (!name.is_empty()).then(|| span(name));
+            let name = string.find('"').map_or("", |end| &string[..end]);
+            return match name.is_empty() {
+                true => word,
+                false => Some(span(name)),
+            };
         }
         let mut parts = arguments.split(',').map(str::trim);
-        let first = parts.next().filter(|p| is_plain_name(p))?;
+        let Some(first) = parts
+            .next()
+            .filter(|p| is_plain_name(p) && !is_type_word(p))
+        else {
+            return word;
+        };
         let macro_name = &text[at..from - 1];
         let pairs = macro_name.ends_with("_F")
             || macro_name.ends_with("_P")
@@ -362,12 +372,38 @@ impl MacroDefinition {
             _ => Some(span(first)),
         }
     }
+
+    /// Whether the function the macro heads can be named, so that [`crate::semantic::parse`] may
+    /// write over the macro and [`raw_declaration`] read the name back from the source.
+    pub fn names(&self, text: &str, at: usize) -> bool {
+        self.name(text, at).is_some()
+    }
 }
 
 #[cfg(feature = "treesitter")]
 fn is_plain_name(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a word is a type of C or C++ and so names no function: `MODULE_INIT(void) {` is named
+/// after the macro and not after what it takes.
+#[cfg(feature = "treesitter")]
+fn is_type_word(word: &str) -> bool {
+    matches!(
+        word,
+        "void"
+            | "bool"
+            | "char"
+            | "short"
+            | "int"
+            | "long"
+            | "float"
+            | "double"
+            | "signed"
+            | "unsigned"
+            | "auto"
+    )
 }
 
 /// Whether a C++ function definition is a block that a macro heads inside a function, as in
