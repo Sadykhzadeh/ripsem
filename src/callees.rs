@@ -452,11 +452,18 @@ fn place_in(site: &CallSite, symbol: &Symbol) -> Place {
     }
 }
 
+/// The most source text a call tree holds parsed at once. Past it the files
+/// read before are let go and read again when they are needed, so a tree over
+/// a large repository costs time and not memory, as a climb does.
+const HELD_TEXT: usize = 64 << 20;
+
 /// The files a call tree has read, each parsed once however many of its
 /// declarations the tree opens.
 struct Sources<'a> {
     root: &'a Path,
     read: HashMap<String, Option<Source>>,
+    /// The bytes of the files it holds, against [`HELD_TEXT`].
+    held: usize,
 }
 
 impl<'a> Sources<'a> {
@@ -464,12 +471,19 @@ impl<'a> Sources<'a> {
         Sources {
             root,
             read: HashMap::new(),
+            held: 0,
         }
     }
 
     fn get(&mut self, rel: &str) -> Option<&Source> {
         if !self.read.contains_key(rel) {
             let source = Source::read(self.root, rel);
+            let bytes = source.as_ref().map_or(0, |source| source.text.len());
+            if self.held.saturating_add(bytes) > HELD_TEXT {
+                self.read.clear();
+                self.held = 0;
+            }
+            self.held += bytes;
             self.read.insert(rel.to_string(), source);
         }
         self.read.get(rel)?.as_ref()
