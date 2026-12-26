@@ -859,14 +859,23 @@ fn stale_files<'a>(
     paths: impl Iterator<Item = &'a str>,
 ) -> Vec<String> {
     let unique: std::collections::BTreeSet<&str> = paths.collect();
+    // One pass over the records rather than one search of them per path: a name
+    // such as `new` is declared in thousands of files, and searching every
+    // record once for each of them was most of the lookup.
+    let mut first: HashMap<&str, (u64, FileStat)> = HashMap::new();
+    for file in index.records.chunk_by(|a, b| a.path == b.path) {
+        if unique.contains(file[0].path.as_str()) {
+            first
+                .entry(file[0].path.as_str())
+                .or_insert((file[0].file_hash, file[0].stat));
+        }
+    }
     unique
         .into_iter()
         .filter(|path| {
-            index
-                .records
-                .iter()
-                .find(|r| r.path.as_str() == *path)
-                .is_some_and(|r| bytes_matching(root, path, r.file_hash, r.stat).is_none())
+            first
+                .get(path)
+                .is_some_and(|&(hash, stat)| bytes_matching(root, path, hash, stat).is_none())
         })
         .map(str::to_string)
         .collect()
