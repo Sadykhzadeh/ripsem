@@ -164,6 +164,13 @@ const FULL_BYTES: usize = 3000;
 /// above them covers.
 const SPARE_HITS: usize = 5;
 
+/// How many times deeper a page that came back short is ranked next round. A
+/// page that lost a few hits to a wider one fills on the second round; one
+/// whose whole first stretch was covered needs the index to be used up before
+/// it can be called the last page, and gets there in a few rounds rather than
+/// one scan per hit.
+const DEEPER: usize = 4;
+
 /// How deep into the ranking a text pattern looks, in places, and the factor
 /// of the end of the page it grows by when a page reaches further. Each place
 /// costs a read of its file, once per file, so this is a few hundred reads at
@@ -1445,6 +1452,27 @@ impl Searcher {
         let terms = crate::lexical::query_terms(query);
         let names = crate::lexical::query_names(query);
         let words = query_words(query);
+        Ok(self.page_of(limit, offset, text, &names, &words, |k| {
+            self.ranked(&qv, &terms, &names, k, scope)
+        }))
+    }
+
+    /// The page `offset` to `offset + limit` of a ranking, with the ranking
+    /// taken deeper whenever the page comes back short. `rank` gives the best
+    /// `k` places; [`Searcher::places`] then drops those a wider hit already
+    /// covers and those whose file has changed, so the best `k` places can
+    /// hold fewer than one page of them. Without ranking deeper, a short page
+    /// is indistinguishable from the end of the results, which is what the
+    /// caller is told it is.
+    fn page_of(
+        &self,
+        limit: usize,
+        offset: usize,
+        text: Option<&Regex>,
+        names: &[TermHash],
+        words: &[String],
+        rank: impl Fn(usize) -> Vec<crate::index::Hit>,
+    ) -> Page {
         let end = offset.saturating_add(limit);
         // Chunk text is not in memory when the ranking is cut, so a pattern
         // is tried on a deeper stretch of it than the page asks for.
@@ -1452,17 +1480,25 @@ impl Searcher {
             Some(_) => end.saturating_mul(TEXT_DEPTH_FACTOR).max(TEXT_DEPTH),
             None => end,
         };
-        let k = wanted.saturating_add(SPARE_HITS);
-
-        let mut hits = self.ranked(&qv, &terms, &names, k, scope);
-        let mut stale = Vec::new();
-        if let Some(text) = text {
-            (hits, stale) = self.matching(hits, text, end.saturating_add(SPARE_HITS));
+        // No ranking holds more places than the index holds records, so this
+        // is the depth at which the results are certainly used up.
+        let deepest = self.index.records.len().max(1);
+        let mut k = wanted.saturating_add(SPARE_HITS);
+        loop {
+            let ranked = rank(k);
+            // A ranking that gave fewer places than it was asked for has no
+            // more to give, however deep the next round went.
+            let used_up = ranked.len() < k;
+            let (hits, stale) = match text {
+                Some(text) => self.matching(ranked, text, end.saturating_add(SPARE_HITS)),
+                None => (ranked, Vec::new()),
+            };
+            let page = with_stale(self.places(hits, names, words, offset, end), stale);
+            if used_up || page.hits.len() >= limit || k >= deepest {
+                return page;
+            }
+            k = k.saturating_mul(DEEPER).min(deepest);
         }
-        Ok(with_stale(
-            self.places(hits, &names, &words, offset, end),
-            stale,
-        ))
     }
 
     /// The page of places nearest to the code at `target`. The chunks the
@@ -1555,23 +1591,14 @@ impl Searcher {
         }
         check_scope(&self.root, &self.index, scope, &[])?;
 
-        let end = offset.saturating_add(limit);
-        let wanted = match text {
-            Some(_) => end.saturating_mul(TEXT_DEPTH_FACTOR).max(TEXT_DEPTH),
-            None => end,
-        };
-        let k = wanted.saturating_add(SPARE_HITS);
-        let mut hits = self.index.similar(
-            &query,
-            k,
-            |r| same_file(&r.path, &target.path) && covered(r),
-            scope,
-        );
-        let mut stale = Vec::new();
-        if let Some(text) = text {
-            (hits, stale) = self.matching(hits, text, end.saturating_add(SPARE_HITS));
-        }
-        Ok(with_stale(self.places(hits, &[], &[], offset, end), stale))
+        Ok(self.page_of(limit, offset, text, &[], &[], |k| {
+            self.index.similar(
+                &query,
+                k,
+                |r| same_file(&r.path, &target.path) && covered(r),
+                scope,
+            )
+        }))
     }
 
     /// The indexed files `scope` admits that lie under one of `prefixes`, or
