@@ -101,10 +101,7 @@ mod tests {
         let guide = include_str!("../GUIDE.md");
         for info in catalog() {
             let row = format!("| {} | {} | ~{} MB |", info.id, info.dims, info.disk_mb);
-            assert!(
-                guide.contains(&row),
-                "guide model table has no row `{row}`"
-            );
+            assert!(guide.contains(&row), "guide model table has no row `{row}`");
         }
         let default = guide
             .lines()
