@@ -25,7 +25,7 @@ the minimum Rust version in `Cargo.toml`.
 ## Changes to ranking
 
 A change to chunking, tokenising or scoring has to show its effect on the
-retrieval benchmark (see Quality in the README):
+retrieval benchmark (see Quality in [GUIDE.md](GUIDE.md#quality)):
 
 ```
 cargo test --release \

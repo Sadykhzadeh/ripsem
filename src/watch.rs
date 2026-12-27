@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(unreadable, 0, "{after:?}");
     }
 
-    /// Removing the `.ripsem` directory opts the project out, as `README.md`
+    /// Removing the `.ripsem` directory opts the project out, as `GUIDE.md`
     /// says of a subdirectory. The watch must not write a new index into the
     /// directory it left, so it ends with a report instead.
     #[test]

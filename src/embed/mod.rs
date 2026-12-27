@@ -113,10 +113,10 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_states_the_chunk_count_that_asks_for_the_gpu() {
-        let readme = include_str!("../../README.md");
-        let readme: String = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    fn the_guide_states_the_chunk_count_that_asks_for_the_gpu() {
+        let guide = include_str!("../../GUIDE.md");
+        let guide: String = guide.split_whitespace().collect::<Vec<_>>().join(" ");
         let said = format!("embeds {GPU_FROM_CHUNKS} chunks or more");
-        assert!(readme.contains(&said), "README should say `{said}`");
+        assert!(guide.contains(&said), "guide should say `{said}`");
     }
 }

@@ -966,17 +966,17 @@ mod tests {
     }
 
     #[test]
-    fn the_example_config_in_the_readme_holds_the_defaults() {
-        let readme = include_str!("../README.md");
-        let start = readme
+    fn the_example_config_in_the_guide_holds_the_defaults() {
+        let guide = include_str!("../GUIDE.md");
+        let start = guide
             .find("```toml\nbackend = ")
-            .expect("README shows the config file")
+            .expect("guide shows the config file")
             + "```toml\n".len();
-        let block = &readme[start..];
+        let block = &guide[start..];
         let block = &block[..block.find("```").unwrap()];
         let mut example = serde_json::to_value(toml::from_str::<Config>(block).unwrap()).unwrap();
         let mut default = serde_json::to_value(Config::default()).unwrap();
-        // The default backend follows the fastembed feature, which the README example does not.
+        // The default backend follows the fastembed feature, which the guide example does not.
         for value in [&mut example, &mut default] {
             value.as_object_mut().unwrap().remove("backend");
         }

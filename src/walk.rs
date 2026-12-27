@@ -1483,13 +1483,13 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_states_the_minified_thresholds() {
-        let readme = include_str!("../README.md");
-        let readme: String = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    fn the_guide_states_the_minified_thresholds() {
+        let guide = include_str!("../GUIDE.md");
+        let guide: String = guide.split_whitespace().collect::<Vec<_>>().join(" ");
         let bytes = format!("at least {} KiB", MINIFIED_BYTES / 1024);
         let line = format!("lines averaging {} KiB", MINIFIED_LINE / 1024);
-        assert!(readme.contains(&bytes), "README should say `{bytes}`");
-        assert!(readme.contains(&line), "README should say `{line}`");
+        assert!(guide.contains(&bytes), "guide should say `{bytes}`");
+        assert!(guide.contains(&line), "guide should say `{line}`");
     }
 
     /// Next value of a small xorshift generator, so a failing seed replays.

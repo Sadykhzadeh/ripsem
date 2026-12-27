@@ -1482,13 +1482,13 @@ fn json_keys(
     }
 }
 
-/// The field names in the table under `heading` in the README, up to the next
+/// The field names in the table under `heading` in the guide, up to the next
 /// heading.
-fn documented_fields(readme: &str, heading: &str) -> std::collections::BTreeSet<String> {
-    let start = readme
+fn documented_fields(guide: &str, heading: &str) -> std::collections::BTreeSet<String> {
+    let start = guide
         .find(heading)
-        .unwrap_or_else(|| panic!("README has no `{heading}` section"));
-    let body = &readme[start + heading.len()..];
+        .unwrap_or_else(|| panic!("guide has no `{heading}` section"));
+    let body = &guide[start + heading.len()..];
     let body = body.find("\n#").map_or(body, |end| &body[..end]);
     body.lines()
         .filter(|line| line.starts_with('|'))
@@ -1499,7 +1499,7 @@ fn documented_fields(readme: &str, heading: &str) -> std::collections::BTreeSet<
 }
 
 #[test]
-fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
+fn the_json_tables_in_the_guide_name_every_key_the_commands_print() {
     let dir = TempDir::new();
     dir.write(
         "src/retry.rs",
@@ -1513,8 +1513,8 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
     ripsem(&dir.path, &["model", "backend", "hash"]);
     ripsem(&dir.path, &["index"]);
 
-    let readme =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
+    let guide =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("GUIDE.md")).unwrap();
     let mut cases: Vec<(&str, &[&str])> = vec![
         ("### `search`", &["search", "retry", "--json"]),
         (
@@ -1541,7 +1541,7 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
             .unwrap_or_else(|e| panic!("{args:?} is not JSON: {e}"));
         let mut printed = std::collections::BTreeSet::new();
         json_keys(&value, "", &mut printed);
-        let documented = documented_fields(&readme, heading);
+        let documented = documented_fields(&guide, heading);
         assert_eq!(
             documented, printed,
             "{heading}: the table and the output of {args:?} differ"
@@ -1559,7 +1559,7 @@ fn the_json_tables_in_the_readme_name_every_key_the_commands_print() {
     let added_by_verify: std::collections::BTreeSet<String> =
         keys(&verified).difference(&keys(&plain)).cloned().collect();
     assert_eq!(
-        documented_fields(&readme, "### `status --verify`"),
+        documented_fields(&guide, "### `status --verify`"),
         added_by_verify,
         "the keys that --verify adds to status --json"
     );
@@ -1608,14 +1608,14 @@ fn ripsem_names_in_sources(dir: &Path, out: &mut std::collections::BTreeSet<Stri
 }
 
 #[test]
-fn every_ripsem_variable_the_code_reads_is_in_the_readme_table() {
+fn every_ripsem_variable_the_code_reads_is_in_the_guide_table() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut read = std::collections::BTreeSet::new();
     ripsem_names_in_sources(&root.join("src"), &mut read);
     assert!(!read.is_empty());
 
-    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
-    let documented: std::collections::BTreeSet<String> = readme
+    let guide = std::fs::read_to_string(root.join("GUIDE.md")).unwrap();
+    let documented: std::collections::BTreeSet<String> = guide
         .lines()
         .filter(|line| line.starts_with("| `RIPSEM_"))
         .filter_map(|line| line.split('|').nth(1))
@@ -1623,7 +1623,7 @@ fn every_ripsem_variable_the_code_reads_is_in_the_readme_table() {
         .collect();
     assert_eq!(
         documented, read,
-        "README table and the variables read in src/"
+        "guide table and the variables read in src/"
     );
 }
 

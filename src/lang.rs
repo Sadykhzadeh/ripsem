@@ -693,18 +693,18 @@ mod tests {
         let readme = include_str!("../README.md");
         let grammars = LANGS.len();
         assert!(
-            readme.contains(&format!("in {grammars} languages, so a definition")),
+            readme.contains(&format!("in {grammars} languages")),
             "README should say the chunker covers {grammars} languages"
         );
     }
 
     #[test]
-    fn the_readme_lists_each_name_and_alias_once() {
-        let readme = include_str!("../README.md");
-        let start = readme
+    fn the_guide_lists_each_name_and_alias_once() {
+        let guide = include_str!("../GUIDE.md");
+        let start = guide
             .find("The names are ")
-            .expect("README lists the --lang names");
-        let body = &readme[start..];
+            .expect("guide lists the --lang names");
+        let body = &guide[start..];
         let body = &body[..body.find("Any other value").unwrap()];
         let mut listed: Vec<&str> = body.split('`').skip(1).step_by(2).collect();
         let mut named: Vec<&str> = LANGS
