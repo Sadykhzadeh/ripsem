@@ -5274,25 +5274,25 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_states_the_search_limit() {
-        let readme = include_str!("../README.md");
-        let readme: String = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    fn the_guide_states_the_search_limit() {
+        let guide = include_str!("../GUIDE.md");
+        let guide: String = guide.split_whitespace().collect::<Vec<_>>().join(" ");
         let said = format!("(default {DEFAULT_LIMIT}, at most {MAX_LIMIT})");
-        assert!(readme.contains(&said), "README should say `{said}`");
+        assert!(guide.contains(&said), "guide should say `{said}`");
     }
 
-    /// Every argument a tool's schema declares is named in the README paragraph
+    /// Every argument a tool's schema declares is named in the guide paragraph
     /// about that tool, and a depth range the schema states is the one stated
     /// there. `find_callees` takes the arguments of `find_callers`, as its
     /// paragraph says.
     #[test]
-    fn the_readme_names_every_argument_each_tool_declares() {
-        let readme = include_str!("../README.md");
+    fn the_guide_names_every_argument_each_tool_declares() {
+        let guide = include_str!("../GUIDE.md");
         let paragraph = |marker: &str| -> &str {
-            let start = readme
+            let start = guide
                 .find(marker)
-                .unwrap_or_else(|| panic!("README has no paragraph starting {marker}"));
-            let rest = &readme[start..];
+                .unwrap_or_else(|| panic!("guide has no paragraph starting {marker}"));
+            let rest = &guide[start..];
             &rest[..rest.find("\n\n").unwrap_or(rest.len())]
         };
         let paragraphs = [
@@ -5308,7 +5308,7 @@ mod tests {
         for tool in resp["result"]["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
             let Some((_, marker)) = paragraphs.iter().find(|(n, _)| *n == name) else {
-                assert_eq!(name, "index_status", "{name} has no README paragraph");
+                assert_eq!(name, "index_status", "{name} has no guide paragraph");
                 continue;
             };
             let mut text = paragraph(marker).to_string();
@@ -5319,13 +5319,13 @@ mod tests {
             for (argument, schema) in properties {
                 assert!(
                     text.contains(&format!("`{argument}`")),
-                    "the README paragraph on {name} does not name `{argument}`"
+                    "the guide paragraph on {name} does not name `{argument}`"
                 );
                 if argument == "depth" {
                     let top = schema["maximum"].as_u64().unwrap();
                     assert!(
                         text.contains(&format!("1 to {top}")),
-                        "the README paragraph on {name} does not give the depth range 1 to {top}"
+                        "the guide paragraph on {name} does not give the depth range 1 to {top}"
                     );
                 }
             }
