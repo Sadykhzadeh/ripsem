@@ -143,7 +143,7 @@ Both. They answer different questions.
 We asked it questions about four open-source projects (axum, scrapy, nest and caddy) and
 counted how often the right file was among the first ten results:
 
-| | Questions written by people | Questions from code comments |
+| | Questions written by hand | Questions from code comments |
 | --- | ---: | ---: |
 | **ripsem** | **86%** | **91%** |
 | ripsem, larger code model | 87% | 93% |
