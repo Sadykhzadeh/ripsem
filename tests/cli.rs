@@ -3952,6 +3952,65 @@ fn a_search_that_refreshes_the_index_names_the_unreadable_files_once_and_not_wit
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
+/// A file nothing can read holds declarations and calls that no answer can
+/// list, so `callers` on a name called only there read as dead code and
+/// `outline` of the file itself named every reason but the real one. Each
+/// command now says what it could not read, as `search` does, and says nothing
+/// with `-q`.
+#[cfg(all(unix, feature = "treesitter"))]
+#[test]
+fn the_lookups_name_the_files_they_could_not_read_and_say_nothing_with_q() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    dir.write("src/keep.rs", "fn helper() {}\nfn other() { helper(); }\n");
+    dir.write("src/locked.rs", "fn caller() { helper(); }\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let locked = dir.path.join("src/locked.rs");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_ok() {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    // The file has to be read again for the update to meet it.
+    dir.write(
+        "src/keep.rs",
+        "fn helper() {}\nfn other() { helper(); }\n// a line\n",
+    );
+
+    let warning = "skipped 1 unreadable file: src/locked.rs";
+    for args in [
+        &["callers", "helper"][..],
+        &["callers", "helper", "--depth", "2"][..],
+        &["callers", "other", "--depth", "2"][..],
+        &["callees", "other"][..],
+        &["symbol", "helper"][..],
+        &["outline", "src/keep.rs"][..],
+        &["similar", "src/keep.rs"][..],
+    ] {
+        let out = ripsem(&dir.path, args);
+        assert_eq!(
+            stderr(&out).matches(warning).count(),
+            1,
+            "{args:?} said {:?}",
+            stderr(&out)
+        );
+        let mut quiet = args.to_vec();
+        quiet.push("-q");
+        let out = ripsem(&dir.path, &quiet);
+        assert!(
+            !stderr(&out).contains("skipped"),
+            "{quiet:?} said {:?}",
+            stderr(&out)
+        );
+    }
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_search_that_rereads_a_changed_file_names_the_unreadable_files_once() {

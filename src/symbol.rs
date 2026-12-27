@@ -1125,6 +1125,7 @@ pub fn named(kind: &str, name: &str, enclosing: Option<&Symbol>) -> Symbol {
 /// The name the Scala 3 compiler gives a given with none, from its source up to the end of its
 /// type: `given Show[Int]` is `given_Show_Int`. The type parameters of the given, in
 /// `given [T](using Ord[T]): Show[List[T]]`, are left out, as the compiler leaves them out.
+#[cfg(feature = "treesitter")]
 fn anonymous_given_name(source: &str) -> Option<String> {
     let rest = source.strip_prefix("given")?;
     if !rest.starts_with(|c: char| c.is_whitespace() || c == '[' || c == '(') {

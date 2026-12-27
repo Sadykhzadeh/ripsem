@@ -1763,6 +1763,7 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
         Ok(pipeline::Definitions {
             mut found,
             other_case,
+            ..
         }) => {
             // A name such as `new` can have thousands of declarations, which
             // would fill the context of the agent that asked.

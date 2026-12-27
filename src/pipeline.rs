@@ -859,14 +859,23 @@ fn stale_files<'a>(
     paths: impl Iterator<Item = &'a str>,
 ) -> Vec<String> {
     let unique: std::collections::BTreeSet<&str> = paths.collect();
+    // One pass over the records rather than one search of them per path: a name
+    // such as `new` is declared in thousands of files, and searching every
+    // record once for each of them was most of the lookup.
+    let mut first: HashMap<&str, (u64, FileStat)> = HashMap::new();
+    for file in index.records.chunk_by(|a, b| a.path == b.path) {
+        if unique.contains(file[0].path.as_str()) {
+            first
+                .entry(file[0].path.as_str())
+                .or_insert((file[0].file_hash, file[0].stat));
+        }
+    }
     unique
         .into_iter()
         .filter(|path| {
-            index
-                .records
-                .iter()
-                .find(|r| r.path.as_str() == *path)
-                .is_some_and(|r| bytes_matching(root, path, r.file_hash, r.stat).is_none())
+            first
+                .get(path)
+                .is_some_and(|&(hash, stat)| bytes_matching(root, path, hash, stat).is_none())
         })
         .map(str::to_string)
         .collect()
@@ -1365,7 +1374,10 @@ impl Searcher {
     /// Whether the tree on disk is the one the index was built from: every file
     /// the walk lists is indexed, or left out, under the stat the index stored
     /// for it, and every indexed file is listed. A stat the index does not trust
-    /// counts as a change, since a refresh would read that file again.
+    /// is settled by reading that one file, since a file written in the second
+    /// the index was saved is stored with no stat at all, and taking that for a
+    /// change made every tool of the server redo, from the index on disk, the
+    /// update the watcher had just made.
     fn tree_matches(&self, config: &Config) -> bool {
         let Ok(listed) = walk::list(config) else {
             return false;
@@ -1383,7 +1395,8 @@ impl Searcher {
         listed.iter().all(|(path, stat)| {
             let rel = relative(&config.root, path);
             match held.remove(rel.as_str()) {
-                Some(stored) => stored.trusts(stat),
+                Some(stored) if stored.trusts(stat) => true,
+                Some(stored) => stored == FileStat::UNKNOWN && self.holds_current(&rel),
                 None => left_out.get(rel.as_str()).is_some_and(|s| s.trusts(stat)),
             }
         }) && held.is_empty()
@@ -1645,6 +1658,7 @@ impl Searcher {
             more: found.len() > end,
             capped,
             hits: found.into_iter().skip(offset).take(limit).collect(),
+            unreadable: Vec::new(),
         })
     }
 
@@ -1677,6 +1691,7 @@ impl Searcher {
                 Ok(Definitions {
                     found: all,
                     other_case,
+                    ..
                 }) => (
                     all.len(),
                     other_case,
@@ -1706,6 +1721,7 @@ impl Searcher {
             declared,
             other_case,
             otherwise_qualified,
+            unreadable: Vec::new(),
             stale,
         })
     }
@@ -1726,8 +1742,9 @@ impl Searcher {
         scope: Option<&Scope>,
         prefixes: &[String],
     ) -> Result<CalleePage> {
-        let Definitions { found, other_case } =
-            definitions_of(&self.root, &self.index, name, scope, prefixes)?;
+        let Definitions {
+            found, other_case, ..
+        } = definitions_of(&self.root, &self.index, name, scope, prefixes)?;
         let Some(declaration) = crate::callees::choose(&self.root, name, found)? else {
             return Ok(CalleePage {
                 other_case,
@@ -2265,6 +2282,9 @@ pub struct CallPage {
     /// its last part there are in the same files, qualified otherwise or not at
     /// all. Zero otherwise.
     pub otherwise_qualified: usize,
+    /// The files the update before the lookup could not read, so a call in one
+    /// of them is missing from the answer.
+    pub unreadable: Vec<Skipped>,
     /// Files that declare the name but changed since they were indexed, so
     /// `declared` was counted from text the files no longer hold.
     pub stale: Vec<String>,
@@ -2296,7 +2316,10 @@ pub fn callers_page(
         leave_to_exit(fresh.index);
     }
     leave_to_exit(current.searcher.index);
-    found
+    found.map(|mut page| {
+        page.unreadable = current.unreadable;
+        page
+    })
 }
 
 /// The calls a page of an upward call tree of `ripsem callers --depth` shows.
@@ -2306,6 +2329,9 @@ pub struct UpPage {
     pub more: bool,
     /// The tree was cut at its call limit, so calls past the last one are not listed.
     pub capped: bool,
+    /// The files the update before the lookup could not read, so a call in one
+    /// of them is missing from the answer.
+    pub unreadable: Vec<Skipped>,
 }
 
 /// The upward call tree of `query`, read the way [`callers_page`] reads the
@@ -2326,7 +2352,10 @@ pub fn callers_up_page(
         .searcher
         .callers_up_page(query, depth, limit, offset, scope, prefixes);
     leave_to_exit(current.searcher.index);
-    found
+    found.map(|mut page| {
+        page.unreadable = current.unreadable;
+        page
+    })
 }
 
 /// The calls a page of `ripsem callees` shows, and whether another page
@@ -2343,6 +2372,9 @@ pub struct CalleePage {
     pub more: bool,
     /// The tree was cut at its call limit, so calls past the last one are not listed.
     pub capped: bool,
+    /// The files the update before the lookup could not read, so a call in one
+    /// of them is missing from the answer.
+    pub unreadable: Vec<Skipped>,
     /// The file of the declaration when it changed since it was indexed, so
     /// its lines are not the ones the index holds.
     pub stale: Vec<String>,
@@ -2373,7 +2405,10 @@ pub fn callees_page(
         leave_to_exit(fresh.index);
     }
     leave_to_exit(current.searcher.index);
-    found
+    found.map(|mut page| {
+        page.unreadable = current.unreadable;
+        page
+    })
 }
 
 /// Code already in the index that `similar` looks for neighbours of: a file, or
@@ -2423,26 +2458,42 @@ pub fn similar_page(
             .and_then(|page| with_current_target(page, target)),
     };
     leave_to_exit(current.searcher.index);
-    found
+    found.map(|mut page| {
+        page.unreadable.extend(current.unreadable);
+        page.unreadable.sort_unstable();
+        page.unreadable.dedup();
+        page
+    })
 }
 
 /// The declarations the index holds for the file `path`, in the order they
 /// start. The file is read again first when it changed, and no model runs
 /// unless a changed file has to be embedded.
 pub fn outline(config: &Config, path: &str) -> Result<Vec<Declaration>> {
-    outline_in(config, path, false)
+    outline_in(config, path, false, &mut Vec::new())
 }
 
-/// [`outline`] for a process that exits soon after, such as `ripsem outline`.
-pub fn outline_once(config: &Config, path: &str) -> Result<Vec<Declaration>> {
-    outline_in(config, path, true)
+/// [`outline`] for a process that exits soon after, such as `ripsem outline`,
+/// with the files the update could not read: a declaration of one of them is
+/// missing from the answer, and `path` itself may be one.
+pub fn outline_once(config: &Config, path: &str) -> Result<(Vec<Declaration>, Vec<Skipped>)> {
+    let mut unreadable = Vec::new();
+    let found = outline_in(config, path, true, &mut unreadable)?;
+    Ok((found, unreadable))
 }
 
-fn outline_in(config: &Config, path: &str, exiting: bool) -> Result<Vec<Declaration>> {
+fn outline_in(
+    config: &Config,
+    path: &str,
+    exiting: bool,
+    unreadable: &mut Vec<Skipped>,
+) -> Result<Vec<Declaration>> {
     if !config.index_path().exists() {
         return Err(no_index_yet(config));
     }
-    let index = match refresh(config, &[path.to_string()]).index {
+    let refreshed = refresh(config, &[path.to_string()]);
+    unreadable.extend(refreshed.unreadable);
+    let index = match refreshed.index {
         Some(index) => index,
         None => Index::load(&config.index_path())?,
     };
@@ -2510,6 +2561,9 @@ pub struct Definitions {
     /// When there is none, the first declared names that differ from the one
     /// asked for in the case of their letters alone: `Session` for `session`.
     pub other_case: Vec<String>,
+    /// The files the update before the lookup could not read, so a name
+    /// declared or called only in one of them is missing from the answer.
+    pub unreadable: Vec<Skipped>,
 }
 
 /// The declarations the index holds under the name `name`, which is either
@@ -2596,7 +2650,10 @@ fn definitions_in(
     if exiting {
         leave_to_exit(index);
     }
-    found
+    found.map(|mut all| {
+        all.unreadable = refreshed.unreadable;
+        all
+    })
 }
 
 /// The declarations `index` holds under the name `name`, as [`definitions`]
@@ -2668,7 +2725,11 @@ fn definitions_of(
         true => names_in_other_case(index, name, scope, prefixes),
         false => Vec::new(),
     };
-    Ok(Definitions { found, other_case })
+    Ok(Definitions {
+        found,
+        other_case,
+        unreadable: Vec::new(),
+    })
 }
 
 /// A name with its Rust raw identifiers written as the names they are, so
@@ -3890,6 +3951,33 @@ mod tests {
 
         index_repo(&config, false).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), current);
+    }
+
+    /// A file written in the second the index was saved is stored with no stat
+    /// at all, since it may change again within that second unseen. Taking that
+    /// for a changed tree made every server tool redo the update the watcher had
+    /// just made; reading the one file settles it. A file whose text really did
+    /// change is still a changed tree.
+    #[test]
+    fn a_file_with_no_stat_whose_text_the_index_holds_is_no_change_of_the_tree() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "alpha bravo charlie delta echo foxtrot");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        index_repo(&config, false).unwrap();
+        let index = Index::load(&config.index_path()).unwrap();
+        assert!(
+            index.records.iter().all(|r| r.stat == FileStat::UNKNOWN),
+            "a file written just now is stored with no stat"
+        );
+        let embedder = Arc::new(LazyEmbedder::new(&config));
+        let held = searcher_over(&config, index, embedder, None).unwrap();
+        assert!(held.tree_matches(&config));
+
+        dir.write("a.rs", "omega bravo charlie delta echo foxtrot");
+        assert!(!held.tree_matches(&config));
     }
 
     /// The previous format kept no stat, so no file can be trusted on the

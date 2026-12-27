@@ -73,8 +73,14 @@ fn chunk_parts(
 /// The tree of `text`. A C or C++ file that does not parse is parsed again with its `#if`, `#else`,
 /// `#endif`, `#line` and `#pragma` lines blanked, as braces opened in one branch and closed after the
 /// `#endif`, or a `#line` inside an initializer, leave the grammar lost; the second tree is kept when it
-/// has no error. Both read the same offsets.
+/// has no error. Both read the same offsets. A file with thousands of
+/// constructs open at once is not parsed at all, as the grammar would
+/// cost time and memory in the square of its length; see
+/// [`crate::lang::too_deeply_nested`].
 pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
+    if crate::lang::too_deeply_nested(text, spec.name) {
+        return None;
+    }
     let mut parser = Parser::new();
     parser.set_language(&spec.language).ok()?;
     let negated = (spec.name == "bash")
@@ -1287,7 +1293,7 @@ fn is_closing(line: &str) -> bool {
 /// levels overflow the stack. Only generated text nests that deep (a chain of
 /// thousands of `+`, a JSON document nested as deep), and line windows serve
 /// it as well as anything.
-const MAX_DEPTH: usize = 512;
+pub(crate) const MAX_DEPTH: usize = 512;
 
 /// The nodes on the way down to one nested deeper than [`MAX_DEPTH`], by id,
 /// and whether it is the last one the walk may go into.
@@ -1960,10 +1966,8 @@ impl Emitter<'_> {
         if let Some((open, _)) = opening {
             declarations = self.opened(&open.unit);
         }
-        let mut node = Some(*start);
-        while let Some(current) = node.filter(|n| n.start_byte() <= end.start_byte()) {
+        for current in siblings_through(start, end.start_byte()) {
             self.declarations_within(current, enclosing, &mut declarations);
-            node = current.next_named_sibling();
         }
         let named = match opening {
             Some((open, false)) => Some(open.unit.symbol.clone()),
@@ -2020,17 +2024,12 @@ impl Emitter<'_> {
         end: &Node,
         enclosing: Option<&Symbol>,
     ) -> Option<Symbol> {
-        let mut node = Some(*start);
-        while let Some(current) = node {
-            if current.start_byte() > end.end_byte() {
-                return None;
-            }
-            if let Some(found) = self.declaration_within(&current, enclosing) {
-                return Some(found);
-            }
-            node = current.next_named_sibling();
-        }
-        None
+        self.declaration_within(start, enclosing).or_else(|| {
+            siblings_through(start, end.end_byte())
+                .iter()
+                .skip(1)
+                .find_map(|current| self.declaration_within(current, enclosing))
+        })
     }
 
     fn declaration_within(&self, node: &Node, enclosing: Option<&Symbol>) -> Option<Symbol> {
@@ -2118,24 +2117,61 @@ impl Emitter<'_> {
     }
 }
 
+/// `start` and the named siblings after it that begin at or before `last_byte`,
+/// read with one cursor. Asking a node for the one after it looks for the node
+/// from its parent down again, so stepping from sibling to sibling can cost the
+/// square of their number, and a file can hold twenty thousand comment lines
+/// side by side.
+fn siblings_through<'t>(start: &Node<'t>, last_byte: usize) -> Vec<Node<'t>> {
+    let mut out = vec![*start];
+    if start.start_byte() >= last_byte {
+        return out;
+    }
+    let Some(parent) = start.parent() else {
+        return out;
+    };
+    let mut cursor = parent.walk();
+    // Straight to `start`: a record in the middle of a long file does not pay
+    // for the nodes before it.
+    let mut found = cursor
+        .goto_first_child_for_byte(start.start_byte())
+        .is_some();
+    while found && cursor.node().start_byte() <= last_byte {
+        let node = cursor.node();
+        if node.is_named() && node.start_byte() > start.start_byte() {
+            out.push(node);
+        }
+        found = cursor.goto_next_sibling();
+    }
+    out
+}
+
+/// How many nodes above a declaration are read one by one before its comment is
+/// taken for a long run and gathered in one pass.
+const NEAR_COMMENTS: usize = 32;
+
 /// Gathers the doc comment in front of a node by walking backwards. A comment
 /// separated by a blank line (licence header, section divider) is not one.
 fn comment_above(node: &Node, text: &str) -> Option<String> {
     let mut lines: Vec<&str> = Vec::new();
-    let mut below = past_prefixes(node, text);
+    let first = past_prefixes(node, text);
+    let mut below = first;
+    let mut read = 0;
     while let Some(previous) = below.prev_named_sibling() {
+        if read == NEAR_COMMENTS {
+            return long_comment_above(&first, text);
+        }
+        read += 1;
         if previous.end_position().row + 1 < below.start_position().row {
             break;
         }
-        let kind = previous.kind();
-        if kind.contains("attribute") || kind.contains("decorator") || kind.contains("modifier") {
+        if is_prefix(previous.kind()) {
             below = previous;
             continue;
         }
-        let comment = &text[previous.start_byte()..previous.end_byte()];
-        if !kind.contains("comment") || is_file_pragma(comment, previous.start_position().row) {
+        let Some(comment) = doc_comment(&previous, text) else {
             break;
-        }
+        };
         lines.push(comment);
         below = previous;
     }
@@ -2143,6 +2179,51 @@ fn comment_above(node: &Node, text: &str) -> Option<String> {
         lines.reverse();
         lines.join("\n")
     })
+}
+
+/// [`comment_above`] for a run of any length. The nodes above are read forwards,
+/// once, as asking a node for the one before it can walk all of those before it,
+/// which over a run of thousands of comment lines costs the square of their
+/// number.
+fn long_comment_above(below: &Node, text: &str) -> Option<String> {
+    let parent = below.parent()?;
+    let mut lines: Vec<&str> = Vec::new();
+    let mut last_row = None;
+    let mut cursor = parent.walk();
+    for sibling in parent.named_children(&mut cursor) {
+        if sibling.id() == below.id() || sibling.start_byte() >= below.end_byte() {
+            break;
+        }
+        // A gap of a blank line or more starts the run again.
+        if last_row.is_some_and(|row: usize| row + 1 < sibling.start_position().row) {
+            lines.clear();
+        }
+        last_row = Some(sibling.end_position().row);
+        if is_prefix(sibling.kind()) {
+            continue;
+        }
+        match doc_comment(&sibling, text) {
+            Some(comment) => lines.push(comment),
+            None => lines.clear(),
+        }
+    }
+    // Only a run that reaches the node itself is its documentation.
+    if last_row.is_some_and(|row| row + 1 < below.start_position().row) {
+        lines.clear();
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Whether a node of this kind may stand between a declaration and its comment.
+fn is_prefix(kind: &str) -> bool {
+    kind.contains("attribute") || kind.contains("decorator") || kind.contains("modifier")
+}
+
+/// The text of a comment that can document what follows it.
+fn doc_comment<'t>(node: &Node, text: &'t str) -> Option<&'t str> {
+    let comment = &text[node.start_byte()..node.end_byte()];
+    (node.kind().contains("comment") && !is_file_pragma(comment, node.start_position().row))
+        .then_some(comment)
 }
 
 /// A line at the top of a file that tells a tool how to read it, and says
@@ -2688,6 +2769,61 @@ mod tests {
         assert!(!chunk_source("c.js", &shallow, 50).is_empty());
     }
 
+    /// A file that opens thousands of type arguments, elements, comments or
+    /// here-documents and closes none of them takes quadratic time and memory to
+    /// parse, enough that one 100 KB file leaves a repository with no index at
+    /// all. Such a file is not parsed; its lines are cut into windows, as a file
+    /// in a language with no grammar is.
+    #[test]
+    fn a_file_that_opens_thousands_of_constructs_is_not_parsed() {
+        let deep = crate::lang::MAX_NESTING + 2;
+        for (file, src) in [
+            (
+                "A.java",
+                format!("class A {{\n{}\n}}\n", "List<".repeat(deep)),
+            ),
+            ("a.ts", format!("let x: {}\n", "Array<".repeat(deep))),
+            ("a.html", format!("<html>\n{}\n", "<div>".repeat(deep))),
+            ("a.html", format!("<html>\n{}\n", "<!--".repeat(deep))),
+            ("a.sh", format!("#!/bin/sh\n{}", "cat <<A\n".repeat(deep))),
+        ] {
+            let spec = crate::lang::detect(Path::new(file)).unwrap();
+            assert!(parse(&src, &spec).is_none(), "{file}");
+            assert!(chunk(&src, &spec, 50, 4).is_none(), "{file}");
+        }
+        // The same constructs, within the limit, are read as ever.
+        for (file, src) in [
+            (
+                "A.java",
+                format!(
+                    "class A {{\n  {}Integer{} m;\n  void go() {{}}\n}}\n",
+                    "List<".repeat(100),
+                    ">".repeat(100)
+                ),
+            ),
+            (
+                "a.html",
+                format!("{}<p>hi</p>{}\n", "<div>".repeat(100), "</div>".repeat(100)),
+            ),
+            ("a.sh", format!("{}\n", "cat <<A\nhi\nA\n".repeat(100))),
+        ] {
+            let spec = crate::lang::detect(Path::new(file)).unwrap();
+            assert!(parse(&src, &spec).is_some(), "{file}");
+        }
+        let spec = crate::lang::detect(Path::new("A.java")).unwrap();
+        let src = format!(
+            "class A {{\n  {}Integer{} m;\n  void go() {{}}\n}}\n",
+            "List<".repeat(100),
+            ">".repeat(100)
+        );
+        let named: Vec<String> = chunk(&src, &spec, 50, 4)
+            .unwrap()
+            .iter()
+            .flat_map(|c| c.declarations.iter().map(|d| d.symbol.name.clone()))
+            .collect();
+        assert!(named.iter().any(|name| name == "A::go"), "{named:?}");
+    }
+
     #[test]
     fn an_expression_nested_too_deep_leaves_the_rest_of_the_file_declared() {
         let deep = vec!["q()"; 5_000];
@@ -3016,6 +3152,52 @@ mod tests {
     fn a_comment_separated_by_a_blank_line_belongs_to_nobody() {
         let src = "// Copyright somebody.\n\nfn thing() {}\n";
         assert!(!holds_prose(&chunk_rust(src, 1), "Copyright somebody."));
+    }
+
+    /// Only the run of comment lines that reaches the declaration is its
+    /// documentation, however many lines and declarations lie above it. Asking a
+    /// node for the one before it walks its parent's children from the start, so
+    /// the run used to be gathered in the square of its length: 20,000 lines took
+    /// 6.4 s.
+    #[test]
+    fn the_run_of_comments_that_reaches_a_declaration_is_its_documentation() {
+        let src = format!(
+            "// Above another thing.\nfn other() {{}}\n\n// Licence, far above.\n\n{}// Last line of the run.\nfn thing() {{}}\n",
+            "// Line of the run.\n".repeat(2_000)
+        );
+        let chunks = chunk_rust(&src, 1);
+        assert!(holds_prose(&chunks, "Above another thing."));
+        assert!(!holds_prose(&chunks, "Licence, far above."));
+        let run = chunks
+            .iter()
+            .find(|c| c.text.starts_with("Line of the run."))
+            .unwrap_or_else(|| {
+                panic!(
+                    "got {:?}",
+                    chunks.iter().map(|c| &c.text).collect::<Vec<_>>()
+                )
+            });
+        assert!(run.text.ends_with("Last line of the run."), "{}", run.text);
+        assert_eq!(run.text.matches("Line of the run.").count(), 2_000);
+    }
+
+    /// A run is gathered one of two ways by its length, and which one must not
+    /// show: the same file gives the same comment either way.
+    #[test]
+    fn a_comment_is_the_same_read_backwards_or_in_one_pass() {
+        let src = "#!/usr/bin/env run\n// Top.\nstruct A; // beside\n// one\n#[inline]\n// two\nfn b() {}\n\n// apart\n\nfn c() {}\n// d\n// d again\n\n// e\nfn e() {}\nfn f() {}\n";
+        let spec = crate::lang::detect(Path::new("a.rs")).unwrap();
+        let tree = parse(src, &spec).unwrap();
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+        let mut some = 0;
+        for node in root.named_children(&mut cursor) {
+            let below = past_prefixes(&node, src);
+            let near = comment_above(&node, src);
+            some += usize::from(near.is_some());
+            assert_eq!(near, long_comment_above(&below, src), "{node:?}");
+        }
+        assert!(some >= 3, "{some} comments");
     }
 
     #[test]
