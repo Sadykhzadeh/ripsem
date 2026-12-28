@@ -422,6 +422,19 @@ fn names_below_root(text: &str) -> bool {
         .any(|c| matches!(c, Component::Normal(_)))
 }
 
+/// Whether an ignore file keeps the walk from the file at `path`: a
+/// `.gitignore`, `.ignore`, `.ripsemignore` or git's own exclude files. The
+/// patterns of the config are not among them.
+pub fn ignored(config: &Config, path: &Path) -> bool {
+    let Ok(mut builder) = builder(config, false) else {
+        return false;
+    };
+    let target = path.to_path_buf();
+    builder.filter_entry(move |entry| target.starts_with(entry.path()));
+    let mut reached = builder.build();
+    path.is_file() && !reached.any(|entry| entry.is_ok_and(|entry| entry.path() == path))
+}
+
 /// Globs treat a backslash as an escape, but on Windows it is the separator
 /// and cannot be part of a name, so `vendor\third_party` means `vendor/third_party`.
 /// A leading `./` names the root as a leading `/` does, so it becomes one: a

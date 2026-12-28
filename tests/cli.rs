@@ -6590,3 +6590,40 @@ fn since_sees_the_files_changed_inside_a_submodule_or_a_nested_repository() {
     dir.write("tools/nested.rs", "fn nested_verify_password() {}\n");
     assert_eq!(changed("HEAD"), "tools/nested.rs\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_left_out_by_a_link_or_an_ignore_file_is_told_why() {
+    let dir = TempDir::new();
+    git(&dir.path, &["init", "-q"]);
+    dir.write(".gitignore", "generated.rs\n");
+    dir.write(".ripsemignore", "private/\n");
+    dir.write("src/auth.rs", "fn login() {}\n");
+    dir.write("generated.rs", "fn made() {}\n");
+    dir.write("private/key.rs", "fn key() {}\n");
+    std::os::unix::fs::symlink("src/auth.rs", dir.path.join("link.rs")).unwrap();
+    std::os::unix::fs::symlink("src", dir.path.join("linked")).unwrap();
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for command in ["outline", "similar"] {
+        for (path, why) in [
+            ("link.rs", "symbolic link"),
+            ("linked/auth.rs", "symbolic link"),
+            ("generated.rs", "an ignore file"),
+            ("private/key.rs", "an ignore file"),
+        ] {
+            let out = ripsem(&dir.path, &[command, path]);
+            assert_eq!(out.status.code(), Some(1), "{command} {path}");
+            let message = stderr(&out);
+            assert!(
+                message.contains(&format!("{path} is not in the index")) && message.contains(why),
+                "{command} {path}: {message}"
+            );
+            assert!(!message.contains("`ripsem index`"), "{message}");
+        }
+    }
+    let link = stderr(&ripsem(&dir.path, &["outline", "linked/auth.rs"]));
+    assert!(link.contains("ask for src/auth.rs"), "{link}");
+}

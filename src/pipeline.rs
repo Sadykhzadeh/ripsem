@@ -1553,7 +1553,7 @@ impl Searcher {
             .filter(|&i| same_file(&self.index.records[i].path, &target.path))
             .collect();
         let Some(&first) = own.first() else {
-            return Err(not_indexed(&target.path));
+            return Err(not_indexed(&self.root, &target.path));
         };
         let full = self.root.join(&target.path);
         if !may_be_indexed(&full, self.index.records[first].stat) {
@@ -2429,10 +2429,33 @@ fn innermost_span(index: &Index, own: &[usize], line: usize) -> Option<(usize, u
         .map(|d| (d.start_line, d.end_line))
 }
 
-/// The error for a path the index does not hold. A file can be left out for
-/// reasons its path does not show, so the message names them and the command
-/// that counts them.
-fn not_indexed(path: &str) -> anyhow::Error {
+/// The error for a path the index does not hold. A link or an ignore file is
+/// named as the reason, since indexing again changes neither. A file can also
+/// be left out for reasons its path does not show, so otherwise the message
+/// names them and the command that counts them.
+fn not_indexed(root: &Path, path: &str) -> anyhow::Error {
+    let file = root.join(path);
+    let linked = file
+        .ancestors()
+        .take_while(|at| *at != root)
+        .any(|at| at.is_symlink());
+    if linked {
+        let target = file.canonicalize().ok();
+        let ask = target
+            .as_deref()
+            .and_then(|target| target.strip_prefix(root).ok())
+            .map_or("the file it points to".to_string(), |target| {
+                relative(root, &root.join(target))
+            });
+        return anyhow::anyhow!(
+            "{path} is not in the index: it is a symbolic link or lies under one, and links are not followed; ask for {ask}"
+        );
+    }
+    if Config::load(root).is_ok_and(|config| walk::ignored(&config, &file)) {
+        return anyhow::anyhow!(
+            "{path} is not in the index: an ignore file leaves it out (.gitignore, .ignore, .ripsemignore or git's exclude files)"
+        );
+    }
     anyhow::anyhow!(
         "{path} is not in the index; check the path, or run `ripsem index` if the file is new. A file can also be left out when it is binary, minified, blank, over max_file_kb or matched by an exclude pattern; `ripsem index --dry-run` counts the files left out for each reason"
     )
@@ -2500,9 +2523,9 @@ fn outline_in(
     let found = match crate::markdown::is_markdown(Path::new(path)) {
         true => match index.records.iter().any(|r| same_file(&r.path, path)) {
             true => markdown_headings(config, path),
-            false => Err(not_indexed(path)),
+            false => Err(not_indexed(&config.root, path)),
         },
-        false => declarations_of(&index, path),
+        false => declarations_of(&config.root, &index, path),
     };
     if exiting {
         leave_to_exit(index);
@@ -2518,14 +2541,14 @@ fn markdown_headings(config: &Config, path: &str) -> Result<Vec<Declaration>> {
 }
 
 /// The declarations `index` holds for the file `path`, in the order they start.
-fn declarations_of(index: &Index, path: &str) -> Result<Vec<Declaration>> {
+fn declarations_of(root: &Path, index: &Index, path: &str) -> Result<Vec<Declaration>> {
     let records: Vec<&Record> = index
         .records
         .iter()
         .filter(|record| same_file(&record.path, path))
         .collect();
     if records.is_empty() {
-        return Err(not_indexed(path));
+        return Err(not_indexed(root, path));
     }
     let mut found: Vec<Declaration> = records
         .iter()
@@ -2783,7 +2806,7 @@ fn names_in_other_case(
 /// it, and [`outline`] has to read it again.
 pub fn held_outline(held: &Searcher, path: &str) -> Option<Result<Vec<Declaration>>> {
     (held.holds_current(path) && !crate::markdown::is_markdown(Path::new(path)))
-        .then(|| declarations_of(&held.index, path))
+        .then(|| declarations_of(&held.root, &held.index, path))
 }
 
 /// [`definitions`] answered from `held`, while the tree on disk is the one the
