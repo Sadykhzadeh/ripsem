@@ -6500,3 +6500,91 @@ fn find_similar_refuses_a_target_in_the_words_of_the_command() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn since_sees_the_files_changed_inside_a_submodule_or_a_nested_repository() {
+    let commit = |dir: &Path| {
+        git(dir, &["add", "-A"]);
+        git(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "c",
+            ],
+        );
+    };
+    let library = TempDir::new();
+    git(&library.path, &["init", "-q"]);
+    library.write("kept.rs", "fn kept_verify_password() {}\n");
+    library.write("edited.rs", "fn edited_verify_password() {}\n");
+    commit(&library.path);
+
+    let dir = TempDir::new();
+    git(&dir.path, &["init", "-q"]);
+    dir.write("top.rs", "fn top_verify_password() {}\n");
+    commit(&dir.path);
+    let from = library.path.display().to_string();
+    git(
+        &dir.path,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &from,
+            "vendor/lib",
+        ],
+    );
+    commit(&dir.path);
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    commit(&dir.path);
+
+    dir.write(
+        "vendor/lib/edited.rs",
+        "fn edited_verify_password() { 1; }\n",
+    );
+    dir.write("vendor/lib/new.rs", "fn new_verify_password() {}\n");
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let changed = |rev: &str| {
+        let out = ripsem(
+            &dir.path,
+            &[
+                "search",
+                "verify password",
+                "--since",
+                rev,
+                "-l",
+                "--sort",
+                "path",
+            ],
+        );
+        assert!(out.status.success(), "{}", stderr(&out));
+        stdout(&out)
+    };
+    let edits = "vendor/lib/edited.rs\nvendor/lib/new.rs\n";
+    assert_eq!(changed("HEAD"), edits);
+
+    // A commit inside the submodule is still a change from the outer revision,
+    // and a revision from before the submodule takes in all of its files.
+    commit(&dir.path.join("vendor/lib"));
+    assert_eq!(changed("HEAD"), edits);
+    commit(&dir.path);
+    let all = changed("HEAD~3");
+    assert!(all.contains("vendor/lib/kept.rs\n"), "{all}");
+
+    std::fs::create_dir_all(dir.path.join("tools")).unwrap();
+    git(&dir.path.join("tools"), &["init", "-q"]);
+    dir.write("tools/nested.rs", "fn nested_verify_password() {}\n");
+    assert_eq!(changed("HEAD"), "tools/nested.rs\n");
+}

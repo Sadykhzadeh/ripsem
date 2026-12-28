@@ -39,12 +39,82 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
         &["diff", "--name-only", "-z", "--relative", rev, "--"],
     )?;
     let untracked = git(&dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    Ok(tracked
+    let mut changed: HashSet<String> = tracked
         .split('\0')
-        .chain(untracked.split('\0'))
         .filter(|path| !path.is_empty())
         .map(str::to_string)
-        .collect())
+        .collect();
+    // A repository cloned inside is listed as one untracked directory, and a
+    // submodule is one entry of the diff, so their files are asked for there.
+    for path in untracked.split('\0').filter(|path| !path.is_empty()) {
+        match path.strip_suffix('/') {
+            Some(nested) => add_under(&mut changed, nested, all_files(&root.join(nested))?),
+            None => {
+                changed.insert(path.to_string());
+            }
+        }
+    }
+    for entry in git(&dir, &["ls-files", "--stage", "-z"])?.split('\0') {
+        let Some((_, path)) = entry
+            .split_once('\t')
+            .filter(|(mode, _)| mode.starts_with("160000 "))
+        else {
+            continue;
+        };
+        let below = root.join(path);
+        if !below.join(".git").exists() {
+            continue;
+        }
+        // The commit the submodule was at in `rev`. All of its files count
+        // when it was not there then, or no longer holds that commit.
+        let then = git(
+            &dir,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}:./{path}", named.trim()),
+            ],
+        )
+        .and_then(|commit| changed_since(&below, commit.trim()));
+        let files = match then {
+            Ok(files) => files,
+            Err(_) => all_files(&below)?,
+        };
+        add_under(&mut changed, path, files);
+    }
+    Ok(changed)
+}
+
+fn add_under(changed: &mut HashSet<String>, dir: &str, files: HashSet<String>) {
+    changed.extend(files.into_iter().map(|file| format!("{dir}/{file}")));
+}
+
+/// Every file of the repository at `root`, those of the repositories inside it
+/// included.
+fn all_files(root: &Path) -> Result<HashSet<String>> {
+    let listed = git(
+        &crate::cli::show_path(root),
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    let mut files = HashSet::new();
+    for path in listed.split('\0').filter(|path| !path.is_empty()) {
+        let path = path.trim_end_matches('/');
+        let below = root.join(path);
+        match below.join(".git").exists() {
+            true => add_under(&mut files, path, all_files(&below)?),
+            false => {
+                files.insert(path.to_string());
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Whether a revision of this shape names a commit that a shallow clone may
