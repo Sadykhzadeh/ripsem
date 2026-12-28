@@ -2447,7 +2447,7 @@ fn cmd_model(root: &Path, action: ModelCmd) -> Result<()> {
             if model::find(&id).is_none() {
                 anyhow::bail!("unknown model '{id}'; see `ripsem model list`");
             }
-            let mut config = Config::load(root)?;
+            let mut config = Config::load_with_any_model(root)?;
             if config.model == id && config.config_path().exists() && index_is_current(&config) {
                 out!("model is already {id}; the index needs no rebuild");
                 return Ok(());

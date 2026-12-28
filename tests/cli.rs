@@ -6742,3 +6742,34 @@ fn piped_output_keeps_a_long_line_of_code_as_it_is_written() {
     let out = ripsem(&dir.path, &["search", "report sql"]);
     assert!(stdout(&out).contains(&line), "{}", stdout(&out));
 }
+
+#[test]
+fn model_set_puts_right_a_config_that_names_an_unknown_model() {
+    let dir = TempDir::new();
+    let config = "# ours\nmodel = \"gone\"\nchunk_lines = 30\n";
+    dir.write(".ripsem/config.toml", config);
+    let known = "bge-small-en-v1.5";
+
+    let status = ripsem(&dir.path, &["status"]);
+    assert_eq!(status.status.code(), Some(1));
+    assert!(
+        stderr(&status).contains("`ripsem model set`"),
+        "{}",
+        stderr(&status)
+    );
+
+    let set = ripsem(&dir.path, &["model", "set", known]);
+    assert!(set.status.success(), "{}", stderr(&set));
+    let text = std::fs::read_to_string(dir.path.join(".ripsem/config.toml")).unwrap();
+    assert_eq!(text, config.replace("gone", known));
+    assert!(ripsem(&dir.path, &["status"]).status.success());
+
+    dir.write(".ripsem/config.toml", "model = \"gone\"\nchunk_lines = 0\n");
+    let refused = ripsem(&dir.path, &["model", "set", known]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        stderr(&refused).contains("chunk_lines must be 1 or more"),
+        "{}",
+        stderr(&refused)
+    );
+}
