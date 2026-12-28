@@ -105,9 +105,13 @@ fn is_repository(path: &Path) -> bool {
 /// Every file of the repository at `root`, those of the repositories inside it
 /// included.
 fn all_files(root: &Path) -> Result<HashSet<String>> {
+    // Its configuration came with its files, so the monitor it may name, a
+    // command git would run to list them, is turned off.
     let listed = git(
         &crate::cli::show_path(root),
         &[
+            "-c",
+            "core.fsmonitor=false",
             "ls-files",
             "--cached",
             "--others",
@@ -161,9 +165,12 @@ fn git(dir: &str, args: &[&str]) -> Result<String> {
         .output()
         .context("could not run git")?;
     if !output.status.success() {
+        let command = match args {
+            ["-c", _, command, ..] => command,
+            _ => &args[0],
+        };
         bail!(
-            "git {} failed: {}",
-            args[0],
+            "git {command} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -365,5 +372,27 @@ mod tests {
                 "nested/moved"
             ]
         );
+    }
+
+    #[test]
+    fn since_runs_no_monitor_that_a_nested_repository_configures() {
+        if !have_git() {
+            return;
+        }
+        let dir = crate::testutil::TempDir::new();
+        assert!(run(dir.path(), &["init", "-q"]));
+        dir.write("a.rs", "fn a() {}\n");
+        assert!(run(dir.path(), &["add", "-A"]));
+        assert!(run(dir.path(), &["commit", "-q", "-m", "one"]));
+        dir.write("nested/c.rs", "fn c() {}\n");
+        let nested = dir.path().join("nested");
+        assert!(run(&nested, &["init", "-q"]));
+        assert!(run(&nested, &["add", "-A"]));
+        let marker = dir.path().join(".git/ran");
+        let monitor = format!("echo >'{}'; false", marker.display());
+        assert!(run(&nested, &["config", "core.fsmonitor", &monitor]));
+        let found = sorted(changed_since(dir.path(), "HEAD").unwrap());
+        assert_eq!(found, ["nested/c.rs"]);
+        assert!(!marker.exists());
     }
 }
