@@ -1644,6 +1644,23 @@ fn bound_constant(
     (name.kind() == "constant").then(|| identifier_span(&left).map(|span| ("const", span)))?
 }
 
+/// Whether a JavaScript or TypeScript block is, or is inside, the body of a function.
+#[cfg(feature = "treesitter")]
+fn in_function(block: tree_sitter::Node) -> bool {
+    std::iter::successors(Some(block), tree_sitter::Node::parent).any(|at| {
+        matches!(
+            at.kind(),
+            "function_declaration"
+                | "function_expression"
+                | "generator_function_declaration"
+                | "generator_function"
+                | "arrow_function"
+                | "method_definition"
+                | "class_static_block"
+        )
+    })
+}
+
 /// The name has to be a plain identifier: a destructuring pattern, a string or
 /// a computed key does not name one function. A variable inside a function
 /// body holds a closure, which belongs to the function around it as a Rust
@@ -1656,11 +1673,13 @@ fn bound_function_name(node: &tree_sitter::Node, text: &str) -> Option<(usize, u
     let held = held_function(value, text)?;
     let statement = node.parent()?;
     // A Python class body is a `block` too, and a lambda bound there is a method.
-    if statement.parent().is_some_and(|block| {
-        matches!(block.kind(), "statement_block" | "block")
-            && !block
-                .parent()
-                .is_some_and(|owner| owner.kind() == "class_definition")
+    // A JavaScript block with no function around it, a namespace or a top-level `if`, is not one.
+    if statement.parent().is_some_and(|block| match block.kind() {
+        "statement_block" => in_function(block),
+        "block" => !block
+            .parent()
+            .is_some_and(|owner| owner.kind() == "class_definition"),
+        _ => false,
     }) {
         return None;
     }

@@ -2620,6 +2620,21 @@ mod tests {
     }
 
     #[test]
+    fn a_function_bound_in_a_namespace_or_a_top_level_block_is_declared() {
+        let ts = "export namespace Text {\n  export const parse = (s: string) => s;\n  const trim = () => {};\n}\nif (server) {\n  const register = () => {};\n}\nfunction f() {\n  if (a) {\n    const inner = () => {};\n  }\n}\n";
+        assert_eq!(
+            declared_lines("a.ts", ts),
+            [
+                ("fn Text::parse".to_string(), 2, 2),
+                ("fn Text::trim".to_string(), 3, 3),
+                ("fn f".to_string(), 8, 12),
+                ("fn register".to_string(), 6, 6),
+                ("mod Text".to_string(), 1, 4),
+            ]
+        );
+    }
+
+    #[test]
     fn an_ambient_module_named_by_a_string_does_not_qualify_what_it_holds() {
         let ts = "declare module \"express\" {\n  interface Request {}\n}\n";
         assert_eq!(
