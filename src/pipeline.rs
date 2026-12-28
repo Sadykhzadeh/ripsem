@@ -904,6 +904,17 @@ fn in_scope(path: &str, scope: Option<&Scope>, prefixes: &[String]) -> bool {
         && (prefixes.is_empty() || prefixes.iter().any(|p| path_in_scope(path, p)))
 }
 
+/// [`in_scope`] for the file of each record of `index`, by record, or `None`
+/// when nothing limits the lookup. Tested once per file, since a file holds
+/// many records and a glob costs as much as reading one.
+fn in_scope_each(index: &Index, scope: Option<&Scope>, prefixes: &[String]) -> Option<Vec<bool>> {
+    (scope.is_some() || !prefixes.is_empty()).then(|| {
+        crate::scope::admits_each(index.records.iter().map(|r| r.path.as_str()), |path| {
+            in_scope(path, scope, prefixes)
+        })
+    })
+}
+
 /// Refuses a scope that would otherwise answer "no matches", which reads as the
 /// code not existing: one no indexed file passes, or one with a mistyped
 /// directory beside a right one. `prefixes` are directories held apart from the
@@ -1244,6 +1255,53 @@ impl LazyEmbedder {
     }
 }
 
+/// A file read while answering a query: its text as the index read it, and
+/// where each line of it starts and ends. One file holds as many chunks as it
+/// has declarations, and every hit shows a few lines of its own, so counting
+/// the lines from the top of the file once per hit cost a long file far more
+/// than reading it.
+struct FileText {
+    text: String,
+    /// The bounds of each line, without the line break, as `str::lines` cuts
+    /// them: a `\r\n` ends a line as a `\n` does, and a last line without a
+    /// break is a line.
+    lines: Vec<(usize, usize)>,
+}
+
+impl FileText {
+    fn new(bytes: &[u8]) -> FileText {
+        let text = walk::decode_text(bytes).into_owned();
+        let mut lines = Vec::new();
+        let mut at = 0;
+        for piece in text.split_inclusive('\n') {
+            let line = piece
+                .strip_suffix('\n')
+                .map_or(piece, |rest| rest.strip_suffix('\r').unwrap_or(rest));
+            lines.push((at, at + line.len()));
+            at += piece.len();
+        }
+        FileText { text, lines }
+    }
+
+    /// How many lines the file holds.
+    fn count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Line `n`, counted from 1.
+    fn line(&self, n: usize) -> Option<&str> {
+        let &(from, to) = self.lines.get(n.checked_sub(1)?)?;
+        Some(&self.text[from..to])
+    }
+
+    /// Lines `start` to `end`, counted from 1, as far as the file reaches.
+    fn between(&self, start: usize, end: usize) -> impl Iterator<Item = &str> {
+        let from = start.saturating_sub(1).min(self.lines.len());
+        let to = end.clamp(from, self.lines.len());
+        self.lines[from..to].iter().map(|&(a, b)| &self.text[a..b])
+    }
+}
+
 pub struct Searcher {
     index: Index,
     root: std::path::PathBuf,
@@ -1251,13 +1309,17 @@ pub struct Searcher {
     embedder: Arc<LazyEmbedder>,
     index_path: std::path::PathBuf,
     index_mtime: Option<std::time::SystemTime>,
+    // When the index file had that time, this searcher read it. `index_mtime`
+    // moves on to a rebuild that could not be used, so it is not read again,
+    // while this stays with the index that is held.
+    read_mtime: Option<std::time::SystemTime>,
     // The model the index was opened with. A reload under a different model
     // or backend is refused even when the dimensions match.
     model: String,
-    // The bytes of each file the query being answered reads, so the check that
-    // a hit's file is current and the snippets of that hit read it once. Empty
-    // between queries.
-    reads: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<Vec<u8>>>>>,
+    // The text of each file the query being answered reads, so the check that
+    // a hit's file is current and the snippets of that hit read, decode and
+    // cut it into lines once. Empty between queries.
+    reads: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<FileText>>>>,
     // Decoded on the first query that needs the graph, so a query the words
     // answer alone does not pay for it.
     #[cfg(feature = "hnsw")]
@@ -1306,6 +1368,7 @@ fn searcher_over(
         embedder,
         index_path,
         index_mtime,
+        read_mtime: index_mtime,
         model,
         reads: Default::default(),
         #[cfg(feature = "hnsw")]
@@ -1341,7 +1404,15 @@ impl Searcher {
             self.ann_map = OnceLock::new();
         }
         self.index = index;
+        self.read_mtime = mtime;
         Ok(true)
+    }
+
+    /// Whether the index file on disk is the one this searcher read, so that
+    /// what it holds is what the file holds.
+    fn holds_the_index_file(&self) -> bool {
+        let on_disk = file_mtime(&self.index_path);
+        on_disk.is_some() && on_disk == self.read_mtime
     }
 
     /// The embedding model this searcher was opened with.
@@ -1573,7 +1644,11 @@ impl Searcher {
                 unreadable: Vec::new(),
             });
         }
-        let total = walk::decode_text(&bytes).lines().count();
+        // The file is the index's own text of it, so the hits it holds read it
+        // from here instead of from disk again.
+        let total = self
+            .keep_read(&self.index.records[first].path, &bytes)
+            .count();
         if let Some((_, end)) = target.lines
             && end > total
         {
@@ -1628,20 +1703,19 @@ impl Searcher {
     #[cfg(feature = "treesitter")]
     fn files_to_read(&self, scope: Option<&Scope>, prefixes: &[String]) -> Result<Vec<&str>> {
         check_scope(&self.root, &self.index, scope, prefixes)?;
-        let files: std::collections::BTreeSet<&str> = self
-            .index
-            .records
-            .iter()
-            .map(|r| r.path.as_str())
+        let files: std::collections::BTreeSet<&str> =
+            self.index.records.iter().map(|r| r.path.as_str()).collect();
+        Ok(files
+            .into_iter()
             .filter(|path| in_scope(path, scope, prefixes))
-            .collect();
-        Ok(files.into_iter().collect())
+            .collect())
     }
 
     /// The page of an upward call tree of `query`: `depth` levels of calls, read
     /// from the files as [`Searcher::callers_page`] reads them, the window
     /// `offset` to `offset + limit` of them.
     #[cfg(feature = "treesitter")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn callers_up_page(
         &self,
         query: &crate::callers::Query,
@@ -1650,15 +1724,21 @@ impl Searcher {
         offset: usize,
         scope: Option<&Scope>,
         prefixes: &[String],
+        note: bool,
     ) -> Result<UpPage> {
         let names = self.files_to_read(scope, prefixes)?;
         let (found, capped) = crate::callers::find_up(&self.root, &names, query, depth);
         let end = offset.saturating_add(limit);
+        let no_calls = match found.is_empty() && offset == 0 {
+            true => Some(self.no_calls(query, &names, scope, prefixes, note)?),
+            false => None,
+        };
         Ok(UpPage {
             more: found.len() > end,
             capped,
             hits: found.into_iter().skip(offset).take(limit).collect(),
             unreadable: Vec::new(),
+            no_calls,
         })
     }
 
@@ -1686,8 +1766,33 @@ impl Searcher {
         // reading the files it would take to find further calls answers nothing
         // that is asked here.
         let found = crate::callers::find_upto(&self.root, &names, query, end);
-        let (declared, other_case, stale) = match found.is_empty() && offset == 0 {
-            true => match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
+        let mut page = match found.is_empty() && offset == 0 {
+            true => self.no_calls(query, &names, scope, prefixes, note)?,
+            false => CallPage::default(),
+        };
+        page.more = found.len() > end;
+        page.hits = found.into_iter().skip(offset).take(limit).collect();
+        Ok(page)
+    }
+
+    /// What a page with no call on it carries: how many declarations of the
+    /// name the index holds, the names that differ from it only in the case of
+    /// their letters, and which of those files changed since they were
+    /// indexed. `note` asks for the two counts an answer in words needs, each
+    /// of which reads the files again: the calls of the name without its
+    /// qualifier, and the calls outside the paths the lookup was held to.
+    /// `names` are the files the lookup read.
+    #[cfg(feature = "treesitter")]
+    fn no_calls(
+        &self,
+        query: &crate::callers::Query,
+        names: &[&str],
+        scope: Option<&Scope>,
+        prefixes: &[String],
+        note: bool,
+    ) -> Result<CallPage> {
+        let (declared, other_case, stale) =
+            match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
                 Ok(Definitions {
                     found: all,
                     other_case,
@@ -1698,14 +1803,10 @@ impl Searcher {
                     stale_files(&self.root, &self.index, all.iter().map(|(p, _)| p.as_str())),
                 ),
                 Err(_) => (0, Vec::new(), Vec::new()),
-            },
-            false => (0, Vec::new(), Vec::new()),
-        };
+            };
         // `callers run.sh` asks for a script, of which a command `sh` is no call. Counting them
         // reads and parses every file a second time, so it waits for an answer that says so.
         let bare = match note
-            && found.is_empty()
-            && offset == 0
             && !query.qualifier.is_empty()
             && crate::lang::detect(Path::new(&query.raw)).is_none()
         {
@@ -1713,13 +1814,13 @@ impl Searcher {
             false => None,
         };
         let otherwise_qualified = bare.map_or(0, |bare| {
-            crate::callers::find(&self.root, &names, &bare).len()
+            crate::callers::find(&self.root, names, &bare).len()
         });
         let paths = match scope {
             Some(scope) if prefixes.is_empty() => scope.prefixes(),
             _ => prefixes,
         };
-        let elsewhere = match note && found.is_empty() && offset == 0 && !paths.is_empty() {
+        let elsewhere = match note && !paths.is_empty() {
             true => {
                 // Calls under the paths that another filter left out are not elsewhere.
                 let mut outside = self.files_to_read(None, &[])?;
@@ -1732,14 +1833,12 @@ impl Searcher {
             false => None,
         };
         Ok(CallPage {
-            more: found.len() > end,
-            hits: found.into_iter().skip(offset).take(limit).collect(),
             declared,
             other_case,
             otherwise_qualified,
             elsewhere,
-            unreadable: Vec::new(),
             stale,
+            ..CallPage::default()
         })
     }
 
@@ -1879,7 +1978,7 @@ impl Searcher {
                 next = Some(h.score);
                 break;
             }
-            let current = self.indexed_bytes(record).is_some();
+            let current = self.indexed_text(record).is_some();
             if !current {
                 add_stale(&mut stale, record.path.as_str());
                 continue;
@@ -1965,9 +2064,8 @@ impl Searcher {
         {
             return None;
         }
-        let bytes = self.indexed_bytes(record)?;
-        let text = walk::decode_text(&bytes);
-        let line = text.lines().nth(record.start_line.checked_sub(1)?)?;
+        let file = self.indexed_text(record)?;
+        let line = file.line(record.start_line)?;
         if line.len() <= chunk::MAX_CHUNK_BYTES {
             return None;
         }
@@ -2030,16 +2128,26 @@ impl Searcher {
 
     /// The file a record was cut from, as it was indexed; `None` when it was
     /// changed since or cannot be read.
-    fn indexed_bytes(&self, record: &Record) -> Option<std::rc::Rc<Vec<u8>>> {
+    fn indexed_text(&self, record: &Record) -> Option<std::rc::Rc<FileText>> {
         if let Some(found) = self.reads.borrow().get(record.path.as_str()) {
             return found.clone();
         }
         let found = bytes_matching(&self.root, &record.path, record.file_hash, record.stat)
-            .map(std::rc::Rc::new);
+            .map(|bytes| std::rc::Rc::new(FileText::new(&bytes)));
         self.reads
             .borrow_mut()
             .insert(record.path.to_string(), found.clone());
         found
+    }
+
+    /// Keeps `bytes` as the text of `path` for the rest of this query, for a
+    /// caller that has already read the file and checked it against the index.
+    fn keep_read(&self, path: &str, bytes: &[u8]) -> std::rc::Rc<FileText> {
+        let text = std::rc::Rc::new(FileText::new(bytes));
+        self.reads
+            .borrow_mut()
+            .insert(path.to_string(), Some(text.clone()));
+        text
     }
 
     /// The hits, in their order, whose chunk the pattern matches, up to
@@ -2060,15 +2168,11 @@ impl Searcher {
                 break;
             }
             let record = &self.index.records[h.record_idx];
-            let bytes = self.indexed_bytes(record);
-            let found = match &bytes {
-                Some(bytes) => {
-                    let file = walk::decode_text(bytes);
-                    let lines: Vec<&str> = file
-                        .lines()
-                        .skip(record.start_line.saturating_sub(1))
-                        .take((record.end_line + 1).saturating_sub(record.start_line))
-                        .collect();
+            let file = self.indexed_text(record);
+            let found = match &file {
+                Some(file) => {
+                    let lines: Vec<&str> =
+                        file.between(record.start_line, record.end_line).collect();
                     text.is_match(&lines.join("\n"))
                 }
                 None => {
@@ -2089,9 +2193,8 @@ impl Searcher {
         if start == 0 || end < start {
             return None;
         }
-        let bytes = self.indexed_bytes(record)?;
-        let text = walk::decode_text(&bytes);
-        let wanted: Vec<&str> = text.lines().skip(start - 1).take(end + 1 - start).collect();
+        let file = self.indexed_text(record)?;
+        let wanted: Vec<&str> = file.between(start, end).collect();
         // A line that long was indexed in pieces, and its start is not the
         // part a hit is about.
         if wanted.iter().any(|l| l.len() > chunk::MAX_CHUNK_BYTES) {
@@ -2154,7 +2257,6 @@ fn open_current(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Current>
     })
 }
 
-#[cfg(feature = "treesitter")]
 impl Current {
     /// A searcher that has read the files in `stale` again, for asking once
     /// more. `None` when there are none or the index cannot be updated.
@@ -2285,6 +2387,7 @@ pub fn search_answer(
 /// The call sites a page of `ripsem callers` shows, and whether another page
 /// follows it.
 #[cfg(feature = "treesitter")]
+#[derive(Default)]
 pub struct CallPage {
     pub hits: Vec<crate::callers::Found>,
     pub more: bool,
@@ -2353,11 +2456,16 @@ pub struct UpPage {
     /// The files the update before the lookup could not read, so a call in one
     /// of them is missing from the answer.
     pub unreadable: Vec<Skipped>,
+    /// What a lookup with no call found, when the tree has none and its first
+    /// page was asked for: the tree read every file that holds the name, so
+    /// the answer is told in the same words without reading them again.
+    pub no_calls: Option<CallPage>,
 }
 
 /// The upward call tree of `query`, read the way [`callers_page`] reads the
 /// index. See [`Searcher::callers_up_page`] for the arguments.
 #[cfg(feature = "treesitter")]
+#[allow(clippy::too_many_arguments)]
 pub fn callers_up_page(
     config: &Config,
     query: &crate::callers::Query,
@@ -2366,14 +2474,26 @@ pub fn callers_up_page(
     offset: usize,
     scope: Option<&Scope>,
     prefixes: &[String],
+    note: bool,
 ) -> Result<UpPage> {
     build_first_index(config)?;
     let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
-    let found = current
-        .searcher
-        .callers_up_page(query, depth, limit, offset, scope, prefixes);
+    let ask = |searcher: &Searcher| {
+        searcher.callers_up_page(query, depth, limit, offset, scope, prefixes, note)
+    };
+    let mut found = ask(&current.searcher);
+    let stale = found.as_ref().map_or(&[][..], |page| {
+        page.no_calls.as_ref().map_or(&[][..], |none| &none.stale)
+    });
+    if let Some(fresh) = current.reread(config, stale)? {
+        found = ask(&fresh);
+        leave_to_exit(fresh.index);
+    }
     leave_to_exit(current.searcher.index);
     found.map(|mut page| {
+        if let Some(none) = &mut page.no_calls {
+            none.unreadable = current.unreadable.clone();
+        }
         page.unreadable = current.unreadable;
         page
     })
@@ -2495,6 +2615,20 @@ pub fn similar_page(
     text: Option<&Regex>,
 ) -> Result<Page> {
     let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    similar_from(config, current, target, limit, offset, scope, text)
+}
+
+/// [`similar_page`] from an index already opened and brought up to date.
+#[allow(clippy::too_many_arguments)]
+fn similar_from(
+    config: &Config,
+    current: Current,
+    target: &Target,
+    limit: usize,
+    offset: usize,
+    scope: Option<&Scope>,
+    text: Option<&Regex>,
+) -> Result<Page> {
     let held = &current.searcher;
     let found = match current.updated {
         true => similar_answer(config, held, target, limit, offset, scope, text),
@@ -2509,6 +2643,54 @@ pub fn similar_page(
         page.unreadable.dedup();
         page
     })
+}
+
+/// [`similar_page`] for the place a declaration's name points at, which reads
+/// the index once for the name and the page both, as `ripsem similar NAME`
+/// asks for them together. `None` when the index declares nothing of that
+/// name, which the caller answers as it answers a path the index does not
+/// hold. The declarations are those [`definitions`] finds, files that changed
+/// since they were indexed read again and all.
+pub fn similar_to_name(
+    config: &Config,
+    name: &str,
+    limit: usize,
+    offset: usize,
+    scope: Option<&Scope>,
+    text: Option<&Regex>,
+) -> Result<Option<Page>> {
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let ask = |searcher: &Searcher| definitions_of(&config.root, &searcher.index, name, None, &[]);
+    let mut found = ask(&current.searcher);
+    let stale = match (&found, current.updated) {
+        (Ok(all), true) => stale_files(
+            &config.root,
+            &current.searcher.index,
+            all.found.iter().map(|(path, _)| path.as_str()),
+        ),
+        _ => Vec::new(),
+    };
+    let current = match current.reread(config, &stale)? {
+        Some(searcher) => {
+            found = ask(&searcher);
+            leave_to_exit(current.searcher.index);
+            Current {
+                searcher,
+                unreadable: current.unreadable,
+                updated: current.updated,
+            }
+        }
+        None => current,
+    };
+    match found.and_then(|all| symbol_target(name, &all)) {
+        Ok(Some(target)) => {
+            similar_from(config, current, &target, limit, offset, scope, text).map(Some)
+        }
+        other => {
+            leave_to_exit(current.searcher.index);
+            other.map(|_| None)
+        }
+    }
 }
 
 /// The declarations the index holds for the file `path`, in the order they
@@ -2544,7 +2726,7 @@ fn outline_in(
     };
     let found = match crate::markdown::is_markdown(Path::new(path)) {
         true => match index.records.iter().any(|r| same_file(&r.path, path)) {
-            true => markdown_headings(config, path),
+            true => markdown_headings(&config.root, path),
             false => Err(not_indexed(&config.root, path)),
         },
         false => declarations_of(&config.root, &index, path),
@@ -2557,8 +2739,8 @@ fn outline_in(
 
 /// The headings of a Markdown file, read from the file on disk: the index keeps
 /// its sections as chunks, not as declarations, so ranking is left as it was.
-fn markdown_headings(config: &Config, path: &str) -> Result<Vec<Declaration>> {
-    let bytes = std::fs::read(config.root.join(path))?;
+fn markdown_headings(root: &Path, path: &str) -> Result<Vec<Declaration>> {
+    let bytes = std::fs::read(root.join(path))?;
     Ok(crate::markdown::headings(&walk::decode_text(&bytes)))
 }
 
@@ -2736,11 +2918,13 @@ fn definitions_of(
             }),
         }
     };
+    let admitted = in_scope_each(index, scope, prefixes);
     let mut found: Vec<(String, Declaration)> = index
         .records
         .iter()
-        .filter(|record| in_scope(&record.path, scope, prefixes))
-        .flat_map(|record| {
+        .enumerate()
+        .filter(|(i, _)| admitted.as_ref().is_none_or(|in_scope| in_scope[*i]))
+        .flat_map(|(_, record)| {
             record
                 .declarations
                 .iter()
@@ -2827,8 +3011,24 @@ fn names_in_other_case(
 /// index holds for it. `None` when the file changed or the index does not hold
 /// it, and [`outline`] has to read it again.
 pub fn held_outline(held: &Searcher, path: &str) -> Option<Result<Vec<Declaration>>> {
-    (held.holds_current(path) && !crate::markdown::is_markdown(Path::new(path)))
-        .then(|| declarations_of(&held.root, &held.index, path))
+    if !held.holds_current(path) {
+        return None;
+    }
+    Some(match crate::markdown::is_markdown(Path::new(path)) {
+        // A Markdown file's headings are read from the file, since the index
+        // keeps its sections as chunks and not as declarations; the index is
+        // what says that the file is one it holds.
+        true => markdown_headings(&held.root, path),
+        false => declarations_of(&held.root, &held.index, path),
+    })
+}
+
+/// The index `held` has, when the index file on disk is the one it read:
+/// what the searcher holds is then what the file holds, and decoding the file
+/// again costs as much as a search. `None` when the file has changed since,
+/// which a reader of what is on disk has to read for itself.
+pub fn held_index(held: &Searcher) -> Option<&Index> {
+    held.holds_the_index_file().then_some(&held.index)
 }
 
 /// [`definitions`] answered from `held`, while the tree on disk is the one the
@@ -3259,6 +3459,7 @@ mod tests {
             embedder: Arc::new(LazyEmbedder::new(&config)),
             index_path: config.index_path(),
             index_mtime: None,
+            read_mtime: None,
             model: config.model.clone(),
             #[cfg(feature = "hnsw")]
             ann_map: OnceLock::new(),
@@ -3311,6 +3512,7 @@ mod tests {
             embedder: Arc::new(LazyEmbedder::new(&config)),
             index_path: config.index_path(),
             index_mtime: None,
+            read_mtime: None,
             model: config.model.clone(),
             #[cfg(feature = "hnsw")]
             ann_map: OnceLock::new(),
@@ -3377,6 +3579,7 @@ mod tests {
             embedder: Arc::new(LazyEmbedder::new(&config)),
             index_path: config.index_path(),
             index_mtime: None,
+            read_mtime: None,
             model: config.model.clone(),
             #[cfg(feature = "hnsw")]
             ann_map: OnceLock::new(),
@@ -3400,6 +3603,79 @@ mod tests {
         assert_eq!(searcher.near(&record, &hit, &query_words("draws")), None);
         assert_eq!(searcher.near(&record, &hit, &query_words("nowhere")), None);
         assert_eq!(searcher.near(&record, &hit, &[]), None);
+    }
+
+    /// A file is cut into lines once for the whole query, so a hit must still
+    /// see its own lines and not those of the hit before it, and a `\r\n` ends
+    /// a line without being shown.
+    #[test]
+    fn hits_in_one_file_each_show_the_lines_they_name() {
+        let dir = crate::testutil::TempDir::new();
+        let text = "fn one() {\r\n    alpha();\r\n}\r\nfn two() {\r\n    beta();\r\n}";
+        dir.write("pair.rs", text);
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        let record = Record {
+            path: "pair.rs".into(),
+            start_line: 1,
+            end_line: 6,
+            snippet: text.into(),
+            file_hash: fingerprint::content_hash(text.as_bytes()),
+            stat: FileStat::UNKNOWN,
+            text_hash: 0,
+            vector: crate::quant::quantize(&[]),
+            terms: Default::default(),
+            symbol: None,
+            declarations: Default::default(),
+        };
+        let searcher = Searcher {
+            index: Index::new(0, Backend::Hash, config.model.clone()),
+            root: config.root.clone(),
+            embedder: Arc::new(LazyEmbedder::new(&config)),
+            index_path: config.index_path(),
+            index_mtime: None,
+            read_mtime: None,
+            model: config.model.clone(),
+            #[cfg(feature = "hnsw")]
+            ann_map: OnceLock::new(),
+            reads: Default::default(),
+        };
+        let shown = |from, to| searcher.lines(&record, from, to, usize::MAX).unwrap();
+        assert_eq!(shown(1, 3), "fn one() {\n    alpha();\n}");
+        assert_eq!(shown(4, 6), "fn two() {\n    beta();\n}");
+        assert_eq!(shown(6, 6), "}");
+        assert_eq!(shown(1, 1), "fn one() {");
+    }
+
+    /// Line numbers come from the index, which counted the lines as
+    /// `str::lines` does, so the text of a line must be cut the same way.
+    #[test]
+    fn a_file_holds_the_lines_str_lines_gives() {
+        for text in [
+            "",
+            "a",
+            "a\n",
+            "a\r\nb",
+            "a\r\nb\r\n",
+            "\r\n",
+            "a\n\nb\n",
+            "a\r\n\r\nb",
+            "a\rb",
+        ] {
+            let file = FileText::new(text.as_bytes());
+            let decoded = walk::decode_text(text.as_bytes());
+            let want: Vec<&str> = decoded.lines().collect();
+            assert_eq!(file.count(), want.len(), "{text:?}");
+            assert_eq!(
+                file.between(1, want.len()).collect::<Vec<&str>>(),
+                want,
+                "{text:?}"
+            );
+            assert_eq!(file.line(1), want.first().copied(), "{text:?}");
+            assert_eq!(file.line(want.len() + 1), None, "{text:?}");
+        }
     }
 
     #[test]
@@ -3758,6 +4034,35 @@ mod tests {
                 .found
                 .is_empty()
         );
+    }
+
+    /// `similar NAME` looks the name up in the index it then reads the page
+    /// from. A file rewritten to the same size at the same time is a change
+    /// the walk cannot see, so the name is looked up again in the files that
+    /// no longer hash to what the index holds, as `symbol` does.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn similar_to_a_name_looks_again_in_a_file_rewritten_without_a_trace() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() { verify password }\n");
+        dir.write("b.rs", "fn beta() { verify password }\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        for file in ["a.rs", "b.rs"] {
+            crate::testutil::stamp_mtime(&dir.path().join(file));
+        }
+        index_repo(&config, false).unwrap();
+
+        // The same length and the same time, so the walk sees no change.
+        dir.write("a.rs", "fn gamma() { verify password }\n");
+        crate::testutil::stamp_mtime(&dir.path().join("a.rs"));
+        let page = |name: &str| similar_to_name(&config, name, 5, 0, None, None);
+        assert!(page("alpha").unwrap().is_none(), "alpha is gone");
+        let found = page("gamma").unwrap().expect("gamma is declared");
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].path, "b.rs");
     }
 
     #[cfg(feature = "hnsw")]

@@ -835,8 +835,14 @@ fn status_json(
 }
 
 /// The document `status --json` prints, for the MCP `index_status` tool.
-pub(crate) fn status_report(config: &Config) -> Value {
-    let (facts, error) = index_facts(config, false, false);
+/// `held` is an index the caller already holds, which must be the one the
+/// index file holds, so a server that has it does not decode the file again
+/// to say what is in it.
+pub(crate) fn status_report(config: &Config, held: Option<&Index>) -> Value {
+    let (facts, error) = match held {
+        Some(index) => (Some(facts_of(config, index, false)), None),
+        None => index_facts(config, false, false),
+    };
     status_value(
         &config.model,
         config.backend,
@@ -915,28 +921,7 @@ fn index_facts(
     } else {
         match Index::load(&path) {
             Ok(index) => {
-                let meta = std::fs::metadata(&path).ok();
-                let size = meta.as_ref().map_or(0, |m| m.len());
-                let written = meta
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                let drift = pipeline::drift(config, &index).ok();
-                let facts = IndexFacts {
-                    path: show_path(&path),
-                    size_bytes: size,
-                    chunks: index.records.len(),
-                    files: index.file_hashes().len(),
-                    named: index.records.iter().filter(|r| r.symbol.is_some()).count(),
-                    ann: index.ann.is_some(),
-                    index_backend: index.backend,
-                    index_model: index.model.clone(),
-                    stale: !index.built_for(config.backend, &config.model),
-                    rechunk: index.chunking != crate::chunk::Chunking::of(config),
-                    written,
-                    drift,
-                    changed: verify.then(|| pipeline::changed_on_disk(config, &index)),
-                };
+                let facts = facts_of(config, &index, verify);
                 if exiting {
                     pipeline::leave_to_exit(index);
                 }
@@ -944,6 +929,31 @@ fn index_facts(
             }
             Err(e) => (None, Some(format!("{e:#}"))),
         }
+    }
+}
+
+/// [`index_facts`] for an index already read, with the size and the time taken
+/// from the file it was read from.
+fn facts_of(config: &Config, index: &Index, verify: bool) -> IndexFacts {
+    let path = config.index_path();
+    let meta = std::fs::metadata(&path).ok();
+    IndexFacts {
+        path: show_path(&path),
+        size_bytes: meta.as_ref().map_or(0, |m| m.len()),
+        chunks: index.records.len(),
+        files: index.file_hashes().len(),
+        named: index.records.iter().filter(|r| r.symbol.is_some()).count(),
+        ann: index.ann.is_some(),
+        index_backend: index.backend,
+        index_model: index.model.clone(),
+        stale: !index.built_for(config.backend, &config.model),
+        rechunk: index.chunking != crate::chunk::Chunking::of(config),
+        written: meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()),
+        drift: pipeline::drift(config, index).ok(),
+        changed: verify.then(|| pipeline::changed_on_disk(config, index)),
     }
 }
 
@@ -1642,16 +1652,22 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
         .transpose()?;
     let scope = scope_for(&config, opts)?;
     pipeline::build_first_index(&config)?;
+    // A name is looked up in the index the page is read from, so the two
+    // together read it once.
     let named = match lines {
-        None if is_symbol_name(raw, &config.root) => {
-            let name = declared_name(raw)?;
-            let found = pipeline::definitions_once(&config, name, None)?;
-            pipeline::symbol_target(name, &found)?
-        }
+        None if is_symbol_name(raw, &config.root) => pipeline::similar_to_name(
+            &config,
+            declared_name(raw)?,
+            opts.limit,
+            opts.offset,
+            scope.as_ref(),
+            text.as_ref(),
+        )
+        .map_err(|e| similar_line_hint(given, e))?,
         _ => None,
     };
-    let target = match named {
-        Some(target) => target,
+    let page = match named {
+        Some(page) => page,
         None => {
             anyhow::ensure!(
                 !config.root.join(from_here(raw, &config.root)).is_dir(),
@@ -1659,18 +1675,18 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
             );
             let path = mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?
                 .ok_or_else(|| anyhow::anyhow!("'{target}' names no file"))?;
-            pipeline::Target { path, lines }
+            let target = pipeline::Target { path, lines };
+            pipeline::similar_page(
+                &config,
+                &target,
+                opts.limit,
+                opts.offset,
+                scope.as_ref(),
+                text.as_ref(),
+            )
+            .map_err(|e| similar_line_hint(given, e))?
         }
     };
-    let page = pipeline::similar_page(
-        &config,
-        &target,
-        opts.limit,
-        opts.offset,
-        scope.as_ref(),
-        text.as_ref(),
-    )
-    .map_err(|e| similar_line_hint(given, e))?;
     warn_unreadable(&page.unreadable, opts.quiet);
     show(page, opts, shown(opts), &[])?;
     warn_about_backend(&config);
@@ -1966,42 +1982,49 @@ fn cmd_callers(
         true => prefixes.into_iter().flatten().collect(),
         false => Vec::new(),
     };
-    if depth > 1 {
-        let up = pipeline::callers_up_page(
-            &config,
-            &query,
-            depth,
-            opts.limit,
-            opts.offset,
-            scope.as_ref(),
-            &prefixes,
-        )?;
-        // A tree with no call is told the way a lookup with no call is, below.
-        if !up.hits.is_empty() || opts.offset > 0 {
-            warn_unreadable(&up.unreadable, opts.quiet);
-            let note = up.capped && !up.more && !opts.quiet;
-            show_places(up.hits, up.more, opts, shown(opts), &[])?;
-            if note {
-                eprintln!("note: {}", crate::callers::UP_CAP_NOTE);
-            }
-            return Ok(());
-        }
-    }
     let plain = !(opts.quiet
         || opts.json
         || opts.jsonl
         || opts.vimgrep
         || opts.files_with_matches
         || opts.count_by_file);
-    let page = pipeline::callers_page(
-        &config,
-        &query,
-        opts.limit,
-        opts.offset,
-        scope.as_ref(),
-        &prefixes,
-        plain,
-    )?;
+    let page = match depth > 1 {
+        true => {
+            let up = pipeline::callers_up_page(
+                &config,
+                &query,
+                depth,
+                opts.limit,
+                opts.offset,
+                scope.as_ref(),
+                &prefixes,
+                plain,
+            )?;
+            // A tree with no call is told the way a lookup with no call is,
+            // from what the tree itself found, below.
+            match up.no_calls {
+                Some(page) => page,
+                None => {
+                    warn_unreadable(&up.unreadable, opts.quiet);
+                    let note = up.capped && !up.more && !opts.quiet;
+                    show_places(up.hits, up.more, opts, shown(opts), &[])?;
+                    if note {
+                        eprintln!("note: {}", crate::callers::UP_CAP_NOTE);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        false => pipeline::callers_page(
+            &config,
+            &query,
+            opts.limit,
+            opts.offset,
+            scope.as_ref(),
+            &prefixes,
+            plain,
+        )?,
+    };
     warn_unreadable(&page.unreadable, opts.quiet);
     if plain && page.hits.is_empty() && opts.offset == 0 {
         match scope.as_ref().and_then(Scope::without_grammar) {

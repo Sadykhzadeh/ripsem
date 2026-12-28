@@ -5029,6 +5029,45 @@ fn callers_takes_paths_and_reports_nothing_with_the_search_exit_codes() {
     }
 }
 
+/// A `--depth` tree with no call in it is answered by the tree itself, in the
+/// words a lookup with no call uses, for every way of asking: the lookup is
+/// not made a second time to say the same thing.
+#[test]
+#[cfg(feature = "treesitter")]
+fn callers_with_depth_and_no_call_answers_as_the_lookup_does() {
+    let dir = repository_with_calls();
+    let ran = |args: &[&str]| {
+        let out = ripsem(&dir.path, args);
+        (out.status.code(), stdout(&out), stderr(&out))
+    };
+    for extra in [
+        &[][..],
+        &["--offset", "1"],
+        &["--json"],
+        &["-q"],
+        &["--in", "web"],
+    ] {
+        let mut deep = vec!["callers", "save", "--depth", "2"];
+        deep.extend_from_slice(extra);
+        let mut flat = vec!["callers", "save"];
+        flat.extend_from_slice(extra);
+        assert_eq!(ran(&deep), ran(&flat), "{extra:?}");
+    }
+
+    let asked = |depth: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"find_callers","arguments":{{"name":"save"{depth}}}}}}}"#
+        )
+    };
+    let replies = mcp_once_indexed(&dir.path, &[&asked(r#","depth":3"#), &asked("")]);
+    assert_eq!(tool_text(&replies[0]), tool_text(&replies[1]));
+    assert!(
+        tool_text(&replies[0]).starts_with("No calls of save found, but save is declared 1 time"),
+        "{}",
+        tool_text(&replies[0])
+    );
+}
+
 #[test]
 #[cfg(feature = "treesitter")]
 fn callers_no_call_note_counts_declarations_outside_the_filter() {
