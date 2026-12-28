@@ -6724,3 +6724,21 @@ fn a_path_typed_in_another_case_is_not_blamed_on_an_ignore_file() {
         assert!(!message.contains("an ignore file"), "{path}: {message}");
     }
 }
+
+#[test]
+fn piped_output_keeps_a_long_line_of_code_as_it_is_written() {
+    let dir = TempDir::new();
+    let line = format!(
+        "let report_sql = \"SELECT  id,  name FROM reports WHERE {}\";",
+        "owner = 1  AND  ".repeat(8)
+    );
+    dir.write("src/report.rs", &format!("fn report() {{\n    {line}\n}}\n"));
+    assert!(
+        ripsem(&dir.path, &["model", "backend", "hash"])
+            .status
+            .success()
+    );
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let out = ripsem(&dir.path, &["search", "report sql"]);
+    assert!(stdout(&out).contains(&line), "{}", stdout(&out));
+}

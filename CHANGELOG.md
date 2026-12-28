@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `search`, `similar`, `callers` and `callees` print a long line of code to another program as the file has it. A line over 96 characters was broken in two and runs of spaces in it were closed up, which only a terminal needs.
 - `callers` and `find_callers` held to a path with no call in it, when there are calls elsewhere, name the path and count them, where they said the name had no calls, only that it was declared.
 - `outline`, `similar` and their MCP tools say when a file is not in the index because it is a symbolic link, lies under one, or is left out by `.gitignore`, `.ignore` or `.ripsemignore`. They advised running `ripsem index`, which changes none of these.
 - `--since` (and the MCP `since`) takes in the changed files of a submodule and the files of a repository cloned inside the project. Git reports either as one directory, so a search of what a branch changed left out every edit in a submodule, and said `no indexed file matches` when those were the only ones. A `core.fsmonitor` command that a cloned repository configures for itself is not run to list its files.

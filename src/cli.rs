@@ -1252,7 +1252,7 @@ fn snippet_around<'a>(
     lines[start..end].to_vec()
 }
 
-/// Width a snippet line is broken at in the human output. A doc record is one
+/// Width a snippet line is broken at in a terminal. A doc record is one
 /// run of prose, which a terminal would otherwise split in the middle of a word.
 const WRAP: usize = 96;
 
@@ -2267,9 +2267,10 @@ fn show_places<P: Place>(
         return Ok(());
     }
     let next = more.then_some(opts.offset + hits.len());
+    let terminal = std::io::stdout().is_terminal();
     let color = use_color(
         opts.color,
-        std::io::stdout().is_terminal(),
+        terminal,
         std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
     );
     print_hits(
@@ -2283,6 +2284,7 @@ fn show_places<P: Place>(
         opts.vimgrep,
         opts.offset,
         next,
+        terminal,
         color,
     )
 }
@@ -2325,6 +2327,7 @@ fn print_hits<P: Place>(
     vimgrep: bool,
     offset: usize,
     next: Option<usize>,
+    terminal: bool,
     color: bool,
 ) -> Result<()> {
     if vimgrep {
@@ -2399,7 +2402,14 @@ fn print_hits<P: Place>(
             Shown::Around { before, after } => snippet_around(h.snippet(), before, after, words),
         };
         for l in lines {
-            for piece in wrap(&printable(l)) {
+            let l = printable(l);
+            // Breaking a line also closes up the spaces in it, and what reads
+            // a pipe asked for the code as it is.
+            let pieces = match terminal {
+                true => wrap(&l),
+                false => vec![l.into_owned()],
+            };
+            for piece in pieces {
                 out!("    {}", highlight(&piece, words, color));
             }
         }
