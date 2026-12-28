@@ -1700,13 +1700,12 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
             Place::Name(crate::cli::declared_name(file)?.to_string())
         }
         _ => {
-            let path =
-                scope_prefix(file, root)?.ok_or_else(|| anyhow!("'{file}' names no file"))?;
-            if root.join(&path).is_dir() {
+            // No prefix is left of a path that names the root itself.
+            let Some(path) = scope_prefix(file, root)?.filter(|p| !root.join(p).is_dir()) else {
                 bail!(
                     "{file} is a directory; `similar` takes a file, or a line range in one such as src/auth.rs:40-72"
                 );
-            }
+            };
             Place::File(pipeline::Target { path, lines })
         }
     };
@@ -1954,14 +1953,16 @@ fn parse_outline(args: &Value, root: &Path) -> Result<String> {
         Some(Value::String(p)) => p.as_str(),
         Some(other) => bail!("'path' must be a string, not {other}"),
     };
+    if raw.trim().is_empty() {
+        bail!("the file name is empty; say which file to outline");
+    }
     let (file, lines) = crate::cli::parse_target(raw)?;
     if lines.is_some() {
         bail!("{raw} names lines, but `outline` takes a file; send {file} instead");
     }
-    let path = scope_prefix(raw, root)?.ok_or_else(|| anyhow!("'{raw}' names no file"))?;
-    if root.join(&path).is_dir() {
+    let Some(path) = scope_prefix(raw, root)?.filter(|p| !root.join(p).is_dir()) else {
         bail!("{raw} is a directory; `outline` takes a file");
-    }
+    };
     Ok(path)
 }
 
@@ -2928,6 +2929,19 @@ mod tests {
         assert_eq!(resp["result"]["isError"], true, "{resp}");
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("src is a directory"), "{text}");
+
+        // The root is a directory too, and both tools say so as the command
+        // line does.
+        for tool in ["find_similar", "outline"] {
+            for root in [".", "./"] {
+                let resp = call_tool(&config, tool, json!({ "path": root }));
+                let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(text.contains(&format!("{root} is a directory")), "{text}");
+            }
+        }
+        let resp = call_tool(&config, "outline", json!({ "path": " " }));
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("the file name is empty"), "{text}");
     }
 
     /// The name an agent sent is echoed back in the answer, so a control
