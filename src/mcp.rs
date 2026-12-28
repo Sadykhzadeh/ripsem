@@ -970,7 +970,10 @@ fn find_callers(
             .and_then(|s| s.callers_page(&query, limit, offset, scope.as_ref(), &prefixes, true)),
     };
     match found {
-        Ok(page) => ok(id, callers_result(page, offset, &query)),
+        Ok(page) => {
+            let unread = scope.as_ref().and_then(Scope::without_grammar);
+            ok(id, callers_result(page, offset, &query, unread))
+        }
         Err(e) => tool_error(id, &e),
     }
 }
@@ -1066,12 +1069,24 @@ fn where_it_looked(filtered: bool) -> &'static str {
 /// What one page of call sites answers: a line per call, where the next page
 /// starts, and the calls as data.
 #[cfg(feature = "treesitter")]
-fn callers_result(page: pipeline::CallPage, offset: usize, query: &crate::callers::Query) -> Value {
+fn callers_result(
+    page: pipeline::CallPage,
+    offset: usize,
+    query: &crate::callers::Query,
+    unread: Option<String>,
+) -> Value {
     let next_offset = page.more.then_some(offset + page.hits.len());
+    let none = || match &unread {
+        Some(why) => format!(
+            "No calls of {} found: {why}.",
+            crate::cli::printable(&query.raw)
+        ),
+        None => no_calls_text(query, &page),
+    };
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_calls_text(query, &page) }],
+            "content": [{ "type": "text", "text": none() }],
             "isError": false
         }),
         false => {
@@ -1308,7 +1323,13 @@ fn find_callees(
                 id,
                 &anyhow!("{path} changed since it was indexed; ask again shortly"),
             ),
-            None => ok(id, callees_result(page, offset, &name, filtered, only)),
+            None => {
+                let unread = scope.as_ref().and_then(Scope::without_grammar);
+                ok(
+                    id,
+                    callees_result(page, offset, &name, filtered, only, unread),
+                )
+            }
         },
         Err(e) => tool_error(id, &e),
     }
@@ -1446,12 +1467,20 @@ fn callees_result(
     query: &crate::callers::Query,
     filtered: bool,
     only: crate::callees::Only,
+    unread: Option<String>,
 ) -> Value {
+    let none = || match &unread {
+        Some(why) => format!(
+            "No declaration named {}: {why}.",
+            crate::cli::printable(&query.raw)
+        ),
+        None => no_callees_text(query, &page, filtered, only),
+    };
     let next_offset = page.more.then_some(offset + page.hits.len());
     let mut result = match page.hits.is_empty() {
         true if offset > 0 => no_further_matches(offset),
         true => json!({
-            "content": [{ "type": "text", "text": no_callees_text(query, &page, filtered, only) }],
+            "content": [{ "type": "text", "text": none() }],
             "isError": false
         }),
         false => {
@@ -1726,7 +1755,7 @@ fn outline(
     match found {
         Ok(declarations) => {
             let text = if declarations.is_empty() {
-                format!("no declarations in {}", crate::cli::printable(&path))
+                crate::cli::no_declarations_message(&config.root, &path)
             } else {
                 declarations
                     .iter()
@@ -1780,7 +1809,13 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
             // would fill the context of the agent that asked.
             let left_out = found.len().saturating_sub(MAX_LIMIT);
             found.truncate(MAX_LIMIT);
-            let mut text = if found.is_empty() {
+            let unread = call.scope.as_ref().and_then(Scope::without_grammar);
+            let mut text = if let (true, Some(why)) = (found.is_empty(), unread) {
+                format!(
+                    "no declaration named {}: {why}",
+                    crate::cli::printable(&name)
+                )
+            } else if found.is_empty() {
                 format!(
                     "no declaration named {} {}{}",
                     crate::cli::printable(&name),
@@ -5063,6 +5098,30 @@ mod tests {
         let first = call_tool(&config, "find_callees", json!({ "name": "many" }));
         let text = first["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!text.contains("Note:"), "{text}");
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_language_without_a_grammar_is_named_as_why_nothing_is_found() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.lua", "function helper()\nend\n");
+        dir.write("b.rs", "fn b() {}\n");
+        let config = Config {
+            backend: crate::config::Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+
+        for tool in ["symbol", "find_callers", "find_callees"] {
+            let resp = call_tool(&config, tool, json!({ "name": "helper", "lang": "lua" }));
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("in lua files, only their text"), "{text}");
+        }
+        let resp = call_tool(&config, "outline", json!({ "path": "a.lua" }));
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("only its text"), "{text}");
     }
 
     /// A file the index holds with no declaration in it is an answer with no

@@ -236,6 +236,20 @@ impl Scope {
         self.globs.as_ref().is_none_or(|globs| globs.admits(path))
     }
 
+    /// Why a lookup of a declaration or a call finds none when each language
+    /// asked for is one ripsem has no grammar for, as the spelling of the name
+    /// is not at fault then.
+    pub fn without_grammar(&self) -> Option<String> {
+        let (exts, given) = self.langs.as_ref()?;
+        let read = |ext: &String| crate::lang::has_grammar(Path::new(&format!("x.{ext}")), "");
+        (!exts.iter().any(read)).then(|| {
+            format!(
+                "ripsem reads no declarations or calls in {} files, only their text",
+                given.join(" or ")
+            )
+        })
+    }
+
     /// The directories a file must lie under one of.
     pub fn prefixes(&self) -> &[String] {
         &self.prefixes
@@ -339,6 +353,17 @@ mod tests {
     #[test]
     fn no_limit_is_no_scope() {
         assert!(Scope::new(None, &[], &[]).unwrap().is_none());
+    }
+
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_scope_of_languages_without_a_grammar_says_so() {
+        let why = |langs: &[&str]| scope(None, langs, &[]).without_grammar();
+        let said = why(&["vue,.lua"]).unwrap();
+        assert!(said.contains("in vue or .lua files"), "{said}");
+        assert_eq!(why(&["vue", "rust"]), None);
+        assert_eq!(why(&["!vue"]), None);
+        assert_eq!(scope(None, &[], &["*.vue"]).without_grammar(), None);
     }
 
     #[test]

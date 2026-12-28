@@ -178,6 +178,18 @@ pub fn admits(path: &Path, exts: &[String], loose: bool) -> bool {
     })
 }
 
+/// Whether ripsem has a grammar for the file at `path`, whose text is `text`,
+/// so that no declaration in it means there is none.
+pub fn has_grammar(path: &Path, text: &str) -> bool {
+    #[cfg(feature = "treesitter")]
+    return detect_text(path, text).is_some();
+    #[cfg(not(feature = "treesitter"))]
+    {
+        let _ = (path, text);
+        false
+    }
+}
+
 /// Files that name their language by their whole name, as Ruby's build files and
 /// an Arch Linux package recipe do.
 const NAMED_FILES: &[(&str, &str)] = &[

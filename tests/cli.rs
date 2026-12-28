@@ -6732,7 +6732,10 @@ fn piped_output_keeps_a_long_line_of_code_as_it_is_written() {
         "let report_sql = \"SELECT  id,  name FROM reports WHERE {}\";",
         "owner = 1  AND  ".repeat(8)
     );
-    dir.write("src/report.rs", &format!("fn report() {{\n    {line}\n}}\n"));
+    dir.write(
+        "src/report.rs",
+        &format!("fn report() {{\n    {line}\n}}\n"),
+    );
     assert!(
         ripsem(&dir.path, &["model", "backend", "hash"])
             .status
@@ -6828,4 +6831,38 @@ fn install_names_the_directory_it_cannot_create() {
     let said = stderr(&out);
     assert!(said.contains("creating "), "{said}");
     assert!(said.contains(".cursor"), "{said}");
+}
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn a_file_or_a_language_without_a_grammar_is_said_to_have_none() {
+    let dir = TempDir::new();
+    dir.write("a.lua", "function helper()\n  return 1\nend\n");
+    dir.write("empty.rs", "// nothing declared\n");
+    dir.write("run", "#!/bin/bash\necho started\n");
+    assert!(
+        ripsem(&dir.path, &["model", "backend", "hash"])
+            .status
+            .success()
+    );
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let said = |args: &[&str]| {
+        let out = ripsem(&dir.path, args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        format!("{}{}", stdout(&out), stderr(&out))
+    };
+
+    let lua = said(&["outline", "a.lua"]);
+    assert!(lua.contains("only its text"), "{lua}");
+    for path in ["empty.rs", "run"] {
+        let none = said(&["outline", path]);
+        assert_eq!(none.trim_end(), format!("no declarations in {path}"));
+    }
+    for command in ["symbol", "callers", "callees"] {
+        let none = said(&[command, "helper", "--lang", "lua"]);
+        assert!(none.contains("in lua files, only their text"), "{none}");
+        assert!(!none.contains("check the spelling"), "{none}");
+        let read = said(&[command, "helper", "--lang", "rust"]);
+        assert!(!read.contains("only their text"), "{read}");
+    }
 }

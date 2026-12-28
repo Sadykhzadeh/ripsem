@@ -1710,7 +1710,7 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool
         return Ok(());
     }
     if declarations.is_empty() {
-        out!("no declarations in {}", printable(&path));
+        out!("{}", no_declarations_message(&config.root, &path));
     }
     for d in &declarations {
         out!(
@@ -1721,6 +1721,21 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool
         );
     }
     Ok(())
+}
+
+/// What `outline` says of an indexed file with no declaration: that there is
+/// none, or that ripsem has no grammar to find one with.
+pub(crate) fn no_declarations_message(root: &Path, path: &str) -> String {
+    let shown = printable(path);
+    let bytes = std::fs::read(root.join(path)).unwrap_or_default();
+    let read = crate::markdown::is_markdown(Path::new(path))
+        || crate::lang::has_grammar(Path::new(path), &walk::decode_text(&bytes));
+    match read {
+        true => format!("no declarations in {shown}"),
+        false => format!(
+            "no declarations in {shown}: ripsem reads none in a file of this kind, only its text"
+        ),
+    }
 }
 
 fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
@@ -1760,11 +1775,14 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
             true => "in the files the filters keep",
             false => "in the index",
         };
-        eprintln!(
-            "no declaration named {} {kept}{}",
-            printable(name),
-            other_case_note(&other_case)
-        );
+        match scope.as_ref().and_then(Scope::without_grammar) {
+            Some(why) => eprintln!("no declaration named {}: {why}", printable(name)),
+            None => eprintln!(
+                "no declaration named {} {kept}{}",
+                printable(name),
+                other_case_note(&other_case)
+            ),
+        }
     }
     if opts.vimgrep {
         print_vimgrep(&config, found.iter().map(|(path, d)| (path.as_str(), d)));
@@ -1986,7 +2004,10 @@ fn cmd_callers(
     )?;
     warn_unreadable(&page.unreadable, opts.quiet);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!("{}", no_calls_message(&query, &page));
+        match scope.as_ref().and_then(Scope::without_grammar) {
+            Some(why) => out!("no calls of {} found: {why}", printable(&query.raw)),
+            None => out!("{}", no_calls_message(&query, &page)),
+        }
         return Ok(());
     }
     show_places(page.hits, page.more, opts, shown(opts), &[])
@@ -2076,7 +2097,10 @@ fn cmd_callees(
         || opts.files_with_matches
         || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!("{}", no_callees_message(&query, &page, only, filtered));
+        match scope.as_ref().and_then(Scope::without_grammar) {
+            Some(why) => out!("no declaration named {}: {why}", printable(&query.raw)),
+            None => out!("{}", no_callees_message(&query, &page, only, filtered)),
+        }
         return Ok(());
     }
     let note = page.capped && !page.more && !opts.quiet;
