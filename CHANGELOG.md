@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A search, a `symbol` lookup or a `callers` run held to `--glob`, `--lang`, `--in` or `--since` tests each file once instead of each of its chunks. The filter is matched against a path and every directory above it, which an index of 39,109 chunks in 1,207 files asked 78,000 times for one search; with four globs such a search took 111 ms and now takes 86.
 - `outline` of a file in a language ripsem has no grammar for, such as Lua, says that it reads no declarations there, and so do `symbol`, `callers`, `callees` and the MCP tools under `--lang vue`. They said that the file has none, or to check the spelling.
 - `ripsem install` names the directory it cannot create, where it printed a bare `Permission denied`.
 - `--since` in a repository git refuses to read gives git's reason, such as an owner it does not trust and the `safe.directory` command that allows it. It said the directory is not in a git repository.

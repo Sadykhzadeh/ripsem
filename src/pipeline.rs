@@ -904,6 +904,17 @@ fn in_scope(path: &str, scope: Option<&Scope>, prefixes: &[String]) -> bool {
         && (prefixes.is_empty() || prefixes.iter().any(|p| path_in_scope(path, p)))
 }
 
+/// [`in_scope`] for the file of each record of `index`, by record, or `None`
+/// when nothing limits the lookup. Tested once per file, since a file holds
+/// many records and a glob costs as much as reading one.
+fn in_scope_each(index: &Index, scope: Option<&Scope>, prefixes: &[String]) -> Option<Vec<bool>> {
+    (scope.is_some() || !prefixes.is_empty()).then(|| {
+        crate::scope::admits_each(index.records.iter().map(|r| r.path.as_str()), |path| {
+            in_scope(path, scope, prefixes)
+        })
+    })
+}
+
 /// Refuses a scope that would otherwise answer "no matches", which reads as the
 /// code not existing: one no indexed file passes, or one with a mistyped
 /// directory beside a right one. `prefixes` are directories held apart from the
@@ -1628,14 +1639,12 @@ impl Searcher {
     #[cfg(feature = "treesitter")]
     fn files_to_read(&self, scope: Option<&Scope>, prefixes: &[String]) -> Result<Vec<&str>> {
         check_scope(&self.root, &self.index, scope, prefixes)?;
-        let files: std::collections::BTreeSet<&str> = self
-            .index
-            .records
-            .iter()
-            .map(|r| r.path.as_str())
+        let files: std::collections::BTreeSet<&str> =
+            self.index.records.iter().map(|r| r.path.as_str()).collect();
+        Ok(files
+            .into_iter()
             .filter(|path| in_scope(path, scope, prefixes))
-            .collect();
-        Ok(files.into_iter().collect())
+            .collect())
     }
 
     /// The page of an upward call tree of `query`: `depth` levels of calls, read
@@ -2736,11 +2745,13 @@ fn definitions_of(
             }),
         }
     };
+    let admitted = in_scope_each(index, scope, prefixes);
     let mut found: Vec<(String, Declaration)> = index
         .records
         .iter()
-        .filter(|record| in_scope(&record.path, scope, prefixes))
-        .flat_map(|record| {
+        .enumerate()
+        .filter(|(i, _)| admitted.as_ref().is_none_or(|in_scope| in_scope[*i]))
+        .flat_map(|(_, record)| {
             record
                 .declarations
                 .iter()

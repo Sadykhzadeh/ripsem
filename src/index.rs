@@ -400,12 +400,24 @@ impl Index {
         self.fuse(&dense, &lexical, query, names, k)
     }
 
+    /// Whether the file of each record is in `scope`, by record, or `None`
+    /// when nothing limits the search. Tested once per file: a scope costs
+    /// about as much as reading a record, and a file holds many of them.
+    fn admitted(&self, scope: Option<&Scope>) -> Option<Vec<bool>> {
+        let scope = scope?;
+        Some(crate::scope::admits_each(
+            self.records.iter().map(|r| r.path.as_str()),
+            |path| scope.admits(path),
+        ))
+    }
+
     pub fn dense_ranking(&self, query: &[f32], depth: usize, scope: Option<&Scope>) -> Vec<Hit> {
+        let admitted = self.admitted(scope);
         let mut ranked: Vec<Hit> = self
             .records
             .par_iter()
             .enumerate()
-            .filter(|(_, r)| scope.is_none_or(|s| s.admits(&r.path)))
+            .filter(|(i, _)| admitted.as_ref().is_none_or(|in_scope| in_scope[*i]))
             .map(|(i, r)| Hit {
                 score: quant::dot(&r.vector, query),
                 record_idx: i,
@@ -425,11 +437,12 @@ impl Index {
         skip: impl Fn(&Record) -> bool + Sync,
         scope: Option<&Scope>,
     ) -> Vec<Hit> {
+        let admitted = self.admitted(scope);
         let mut ranked: Vec<Hit> = self
             .records
             .par_iter()
             .enumerate()
-            .filter(|(_, r)| !skip(r) && scope.is_none_or(|s| s.admits(&r.path)))
+            .filter(|(i, r)| !skip(r) && admitted.as_ref().is_none_or(|in_scope| in_scope[*i]))
             .map(|(i, r)| Hit {
                 score: quant::dot(&r.vector, query),
                 record_idx: i,
@@ -480,11 +493,13 @@ impl Index {
         if terms.is_empty() || self.records.is_empty() {
             return LexicalRanking::empty();
         }
+        let admitted = self.admitted(scope);
         let presence: Vec<u64> = self
             .records
             .par_iter()
-            .map(|r| match scope {
-                Some(s) if !s.admits(&r.path) => 0,
+            .enumerate()
+            .map(|(i, r)| match &admitted {
+                Some(in_scope) if !in_scope[i] => 0,
                 _ => r.terms.presence(terms),
             })
             .collect();
@@ -942,6 +957,43 @@ mod tests {
         assert!(paths.contains(&"src/a.rs"));
         assert!(paths.contains(&"src/embed/b.rs"));
         assert!(!paths.contains(&"docs/c.md"));
+    }
+
+    /// A scope is tested once per file, so a file whose chunks do not lie
+    /// together in the index must be judged by its path all the same.
+    #[test]
+    fn a_glob_judges_every_chunk_of_a_file_wherever_it_lies() {
+        let mut index = Index::new(3, Backend::Hash, "test".into());
+        for line in 1..=3 {
+            for path in ["src/keep.rs", "src/drop.rs"] {
+                let mut record = text_record(path, "verify password", vec![1.0, 0.0, 0.0]);
+                (record.start_line, record.end_line) = (line, line);
+                index.records.push(record);
+            }
+        }
+        let scope = Scope::new(None, &[], &["src/keep.rs".to_string()])
+            .unwrap()
+            .unwrap();
+        let only_kept = |hits: &[Hit]| {
+            let found = paths(&index, hits);
+            found.len() == 3 && found.iter().all(|p| p == "src/keep.rs")
+        };
+        assert!(only_kept(&index.dense_ranking(
+            &[1.0, 0.0, 0.0],
+            10,
+            Some(&scope)
+        )));
+        assert!(only_kept(
+            index
+                .lexical_ranking(&terms("verify password"), 10, Some(&scope))
+                .hits()
+        ));
+        assert!(only_kept(&index.similar(
+            &[1.0, 0.0, 0.0],
+            10,
+            |_| false,
+            Some(&scope)
+        )));
     }
 
     #[test]

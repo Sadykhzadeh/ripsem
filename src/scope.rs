@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
@@ -122,6 +122,22 @@ pub fn text_pattern(raw: &str) -> Result<Regex> {
             };
             anyhow!("invalid regex '{raw}': {}", why.replace('\n', " "))
         })
+}
+
+/// Whether each path of `paths` is admitted, in their order, with `admits`
+/// asked once per distinct path. Matching a glob tries the path and every
+/// directory above it, which costs far more than looking a path up, and the
+/// index holds a path per chunk rather than one per file. The answers are kept
+/// by path and not by the path before, since nothing says that the chunks of
+/// one file lie together.
+pub fn admits_each<'a>(
+    paths: impl Iterator<Item = &'a str>,
+    admits: impl Fn(&str) -> bool,
+) -> Vec<bool> {
+    let mut seen: HashMap<&str, bool> = HashMap::new();
+    paths
+        .map(|path| *seen.entry(path).or_insert_with(|| admits(path)))
+        .collect()
 }
 
 impl Scope {
@@ -580,6 +596,21 @@ mod tests {
             .to_string();
         assert!(message.contains("too large"), "{message}");
         assert!(!message.contains('\n'), "{message}");
+    }
+
+    /// The index holds a path per chunk, and a file is cut into many; the
+    /// chunks of one file usually lie together, but the answers are kept by
+    /// path, so a file whose chunks are spread out is still tested once.
+    #[test]
+    fn a_scope_is_asked_once_per_file_however_the_paths_are_ordered() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let paths = ["a.rs", "b.rs", "a.rs", "c.md", "b.rs", "a.rs"];
+        let answers = admits_each(paths.into_iter(), |path| {
+            asked.borrow_mut().push(path.to_string());
+            path.ends_with(".rs")
+        });
+        assert_eq!(answers, [true, true, true, false, true, true]);
+        assert_eq!(asked.into_inner(), ["a.rs", "b.rs", "c.md"]);
     }
 
     /// The engine runs in time linear in the text, so a pattern that makes a
