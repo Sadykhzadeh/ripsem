@@ -17,9 +17,25 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
         .arg("-C")
         .arg(&dir)
         .args(["rev-parse", "--is-inside-work-tree"])
+        // The message is told apart below by its English wording.
+        .env("LC_ALL", "C")
         .output()
         .context("could not run git, which --since needs; is it installed and on PATH?")?;
-    anyhow::ensure!(probe.status.success(), "{dir} is not in a git repository");
+    if !probe.status.success() {
+        let said = String::from_utf8_lossy(&probe.stderr);
+        let said = said.trim();
+        // "(or any of the parent directories)" is said when there is no
+        // repository; one that git refuses or cannot read has another reason,
+        // such as an owner it does not trust, and often the command to run.
+        anyhow::ensure!(
+            !said.is_empty() && !said.contains("not a git repository (or any"),
+            "{dir} is not in a git repository"
+        );
+        bail!(
+            "git refuses the repository at {dir}: {}",
+            said.strip_prefix("fatal: ").unwrap_or(said)
+        );
+    }
     // Named first as git reads it, then peeled: `:/text` takes the rest of the
     // string as its pattern, so `^{commit}` cannot be appended to it.
     let named = git(&dir, &["rev-parse", "--verify", "--quiet", rev])

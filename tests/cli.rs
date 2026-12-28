@@ -6773,3 +6773,36 @@ fn model_set_puts_right_a_config_that_names_an_unknown_model() {
         stderr(&refused)
     );
 }
+
+#[test]
+fn since_gives_the_reason_git_has_for_refusing_a_repository() {
+    let dir = TempDir::new();
+    dir.write("src/a.rs", "fn verify() {}\n");
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir.path)
+        .status();
+    if !git.is_ok_and(|status| status.success()) {
+        return;
+    }
+    let out = ripsem_command()
+        .args(["search", "verify", "--since", "HEAD"])
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .current_dir(&dir.path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said = stderr(&out);
+    assert!(said.contains("dubious ownership"), "{said}");
+    assert!(said.contains("safe.directory"), "{said}");
+    assert!(!said.contains("not in a git repository"), "{said}");
+
+    std::fs::remove_dir_all(dir.path.join(".git")).unwrap();
+    dir.write(".git", "gitdir: gone\n");
+    let broken = ripsem(&dir.path, &["search", "verify", "--since", "HEAD"]);
+    assert!(
+        stderr(&broken).contains("not a git repository: "),
+        "{}",
+        stderr(&broken)
+    );
+}
