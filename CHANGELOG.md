@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A page of hits decodes each file it shows lines of once, where every hit decoded its whole file and counted the lines from the top of it again. A `--regex` pattern and `similar` read the files the same way. Over one 907 KB file holding 15,000 declarations, `search -k 3000` took 1.9 s and now takes 0.13.
 - A search, a `symbol` lookup or a `callers` run held to `--glob`, `--lang`, `--in` or `--since` tests each file once instead of each of its chunks. The filter is matched against a path and every directory above it, which an index of 39,109 chunks in 1,207 files asked 78,000 times for one search; with four globs such a search took 111 ms and now takes 86.
 - `outline` of a file in a language ripsem has no grammar for, such as Lua, says that it reads no declarations there, and so do `symbol`, `callers`, `callees` and the MCP tools under `--lang vue`. They said that the file has none, or to check the spelling.
 - `ripsem install` names the directory it cannot create, where it printed a bare `Permission denied`.

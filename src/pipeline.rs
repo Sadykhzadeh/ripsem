@@ -1255,6 +1255,53 @@ impl LazyEmbedder {
     }
 }
 
+/// A file read while answering a query: its text as the index read it, and
+/// where each line of it starts and ends. One file holds as many chunks as it
+/// has declarations, and every hit shows a few lines of its own, so counting
+/// the lines from the top of the file once per hit cost a long file far more
+/// than reading it.
+struct FileText {
+    text: String,
+    /// The bounds of each line, without the line break, as `str::lines` cuts
+    /// them: a `\r\n` ends a line as a `\n` does, and a last line without a
+    /// break is a line.
+    lines: Vec<(usize, usize)>,
+}
+
+impl FileText {
+    fn new(bytes: &[u8]) -> FileText {
+        let text = walk::decode_text(bytes).into_owned();
+        let mut lines = Vec::new();
+        let mut at = 0;
+        for piece in text.split_inclusive('\n') {
+            let line = piece
+                .strip_suffix('\n')
+                .map_or(piece, |rest| rest.strip_suffix('\r').unwrap_or(rest));
+            lines.push((at, at + line.len()));
+            at += piece.len();
+        }
+        FileText { text, lines }
+    }
+
+    /// How many lines the file holds.
+    fn count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Line `n`, counted from 1.
+    fn line(&self, n: usize) -> Option<&str> {
+        let &(from, to) = self.lines.get(n.checked_sub(1)?)?;
+        Some(&self.text[from..to])
+    }
+
+    /// Lines `start` to `end`, counted from 1, as far as the file reaches.
+    fn between(&self, start: usize, end: usize) -> impl Iterator<Item = &str> {
+        let from = start.saturating_sub(1).min(self.lines.len());
+        let to = end.clamp(from, self.lines.len());
+        self.lines[from..to].iter().map(|&(a, b)| &self.text[a..b])
+    }
+}
+
 pub struct Searcher {
     index: Index,
     root: std::path::PathBuf,
@@ -1265,10 +1312,10 @@ pub struct Searcher {
     // The model the index was opened with. A reload under a different model
     // or backend is refused even when the dimensions match.
     model: String,
-    // The bytes of each file the query being answered reads, so the check that
-    // a hit's file is current and the snippets of that hit read it once. Empty
-    // between queries.
-    reads: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<Vec<u8>>>>>,
+    // The text of each file the query being answered reads, so the check that
+    // a hit's file is current and the snippets of that hit read, decode and
+    // cut it into lines once. Empty between queries.
+    reads: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<FileText>>>>,
     // Decoded on the first query that needs the graph, so a query the words
     // answer alone does not pay for it.
     #[cfg(feature = "hnsw")]
@@ -1584,7 +1631,11 @@ impl Searcher {
                 unreadable: Vec::new(),
             });
         }
-        let total = walk::decode_text(&bytes).lines().count();
+        // The file is the index's own text of it, so the hits it holds read it
+        // from here instead of from disk again.
+        let total = self
+            .keep_read(&self.index.records[first].path, &bytes)
+            .count();
         if let Some((_, end)) = target.lines
             && end > total
         {
@@ -1888,7 +1939,7 @@ impl Searcher {
                 next = Some(h.score);
                 break;
             }
-            let current = self.indexed_bytes(record).is_some();
+            let current = self.indexed_text(record).is_some();
             if !current {
                 add_stale(&mut stale, record.path.as_str());
                 continue;
@@ -1974,9 +2025,8 @@ impl Searcher {
         {
             return None;
         }
-        let bytes = self.indexed_bytes(record)?;
-        let text = walk::decode_text(&bytes);
-        let line = text.lines().nth(record.start_line.checked_sub(1)?)?;
+        let file = self.indexed_text(record)?;
+        let line = file.line(record.start_line)?;
         if line.len() <= chunk::MAX_CHUNK_BYTES {
             return None;
         }
@@ -2039,16 +2089,26 @@ impl Searcher {
 
     /// The file a record was cut from, as it was indexed; `None` when it was
     /// changed since or cannot be read.
-    fn indexed_bytes(&self, record: &Record) -> Option<std::rc::Rc<Vec<u8>>> {
+    fn indexed_text(&self, record: &Record) -> Option<std::rc::Rc<FileText>> {
         if let Some(found) = self.reads.borrow().get(record.path.as_str()) {
             return found.clone();
         }
         let found = bytes_matching(&self.root, &record.path, record.file_hash, record.stat)
-            .map(std::rc::Rc::new);
+            .map(|bytes| std::rc::Rc::new(FileText::new(&bytes)));
         self.reads
             .borrow_mut()
             .insert(record.path.to_string(), found.clone());
         found
+    }
+
+    /// Keeps `bytes` as the text of `path` for the rest of this query, for a
+    /// caller that has already read the file and checked it against the index.
+    fn keep_read(&self, path: &str, bytes: &[u8]) -> std::rc::Rc<FileText> {
+        let text = std::rc::Rc::new(FileText::new(bytes));
+        self.reads
+            .borrow_mut()
+            .insert(path.to_string(), Some(text.clone()));
+        text
     }
 
     /// The hits, in their order, whose chunk the pattern matches, up to
@@ -2069,15 +2129,11 @@ impl Searcher {
                 break;
             }
             let record = &self.index.records[h.record_idx];
-            let bytes = self.indexed_bytes(record);
-            let found = match &bytes {
-                Some(bytes) => {
-                    let file = walk::decode_text(bytes);
-                    let lines: Vec<&str> = file
-                        .lines()
-                        .skip(record.start_line.saturating_sub(1))
-                        .take((record.end_line + 1).saturating_sub(record.start_line))
-                        .collect();
+            let file = self.indexed_text(record);
+            let found = match &file {
+                Some(file) => {
+                    let lines: Vec<&str> =
+                        file.between(record.start_line, record.end_line).collect();
                     text.is_match(&lines.join("\n"))
                 }
                 None => {
@@ -2098,9 +2154,8 @@ impl Searcher {
         if start == 0 || end < start {
             return None;
         }
-        let bytes = self.indexed_bytes(record)?;
-        let text = walk::decode_text(&bytes);
-        let wanted: Vec<&str> = text.lines().skip(start - 1).take(end + 1 - start).collect();
+        let file = self.indexed_text(record)?;
+        let wanted: Vec<&str> = file.between(start, end).collect();
         // A line that long was indexed in pieces, and its start is not the
         // part a hit is about.
         if wanted.iter().any(|l| l.len() > chunk::MAX_CHUNK_BYTES) {
@@ -3411,6 +3466,78 @@ mod tests {
         assert_eq!(searcher.near(&record, &hit, &query_words("draws")), None);
         assert_eq!(searcher.near(&record, &hit, &query_words("nowhere")), None);
         assert_eq!(searcher.near(&record, &hit, &[]), None);
+    }
+
+    /// A file is cut into lines once for the whole query, so a hit must still
+    /// see its own lines and not those of the hit before it, and a `\r\n` ends
+    /// a line without being shown.
+    #[test]
+    fn hits_in_one_file_each_show_the_lines_they_name() {
+        let dir = crate::testutil::TempDir::new();
+        let text = "fn one() {\r\n    alpha();\r\n}\r\nfn two() {\r\n    beta();\r\n}";
+        dir.write("pair.rs", text);
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        let record = Record {
+            path: "pair.rs".into(),
+            start_line: 1,
+            end_line: 6,
+            snippet: text.into(),
+            file_hash: fingerprint::content_hash(text.as_bytes()),
+            stat: FileStat::UNKNOWN,
+            text_hash: 0,
+            vector: crate::quant::quantize(&[]),
+            terms: Default::default(),
+            symbol: None,
+            declarations: Default::default(),
+        };
+        let searcher = Searcher {
+            index: Index::new(0, Backend::Hash, config.model.clone()),
+            root: config.root.clone(),
+            embedder: Arc::new(LazyEmbedder::new(&config)),
+            index_path: config.index_path(),
+            index_mtime: None,
+            model: config.model.clone(),
+            #[cfg(feature = "hnsw")]
+            ann_map: OnceLock::new(),
+            reads: Default::default(),
+        };
+        let shown = |from, to| searcher.lines(&record, from, to, usize::MAX).unwrap();
+        assert_eq!(shown(1, 3), "fn one() {\n    alpha();\n}");
+        assert_eq!(shown(4, 6), "fn two() {\n    beta();\n}");
+        assert_eq!(shown(6, 6), "}");
+        assert_eq!(shown(1, 1), "fn one() {");
+    }
+
+    /// Line numbers come from the index, which counted the lines as
+    /// `str::lines` does, so the text of a line must be cut the same way.
+    #[test]
+    fn a_file_holds_the_lines_str_lines_gives() {
+        for text in [
+            "",
+            "a",
+            "a\n",
+            "a\r\nb",
+            "a\r\nb\r\n",
+            "\r\n",
+            "a\n\nb\n",
+            "a\r\n\r\nb",
+            "a\rb",
+        ] {
+            let file = FileText::new(text.as_bytes());
+            let decoded = walk::decode_text(text.as_bytes());
+            let want: Vec<&str> = decoded.lines().collect();
+            assert_eq!(file.count(), want.len(), "{text:?}");
+            assert_eq!(
+                file.between(1, want.len()).collect::<Vec<&str>>(),
+                want,
+                "{text:?}"
+            );
+            assert_eq!(file.line(1), want.first().copied(), "{text:?}");
+            assert_eq!(file.line(want.len() + 1), None, "{text:?}");
+        }
     }
 
     #[test]
