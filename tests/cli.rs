@@ -6436,3 +6436,36 @@ fn completions_leave_out_the_options_hidden_on_callers_and_callees() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_nul_path_list_that_cannot_be_written_is_an_error() {
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn login(user: &str) { verify password }\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for args in [
+        ["search", "login", "-l", "-0"],
+        ["symbol", "login", "-l", "-0"],
+    ] {
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = ripsem_command()
+            .args(args)
+            .current_dir(&dir.path)
+            .stdout(full)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("failed printing to stdout"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+}
