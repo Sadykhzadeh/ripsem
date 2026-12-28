@@ -1721,8 +1721,10 @@ impl Searcher {
         };
         let elsewhere = match note && found.is_empty() && offset == 0 && !paths.is_empty() {
             true => {
-                let all = self.files_to_read(None, &[])?;
-                match crate::callers::find(&self.root, &all, query).len() {
+                // Calls under the paths that another filter left out are not elsewhere.
+                let mut outside = self.files_to_read(None, &[])?;
+                outside.retain(|file| !paths.iter().any(|p| path_in_scope(file, p)));
+                match crate::callers::find(&self.root, &outside, query).len() {
                     0 => None,
                     n => Some((crate::scope::quoted(paths), n)),
                 }
@@ -2298,7 +2300,7 @@ pub struct CallPage {
     /// all. Zero otherwise.
     pub otherwise_qualified: usize,
     /// When the first page has no call and was held to paths: those paths, as
-    /// a message names them, and how many calls of the name there are anywhere.
+    /// a message names them, and how many calls of the name there are outside them.
     /// `None` when there is none, or nothing held it.
     pub elsewhere: Option<(String, usize)>,
     /// The files the update before the lookup could not read, so a call in one
