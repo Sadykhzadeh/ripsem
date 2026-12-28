@@ -6656,3 +6656,18 @@ fn callers_under_a_path_with_no_call_says_where_it_looked() {
         "No calls of save found under 'src', but it is called 1 time elsewhere; ask without a path to list them."
     );
 }
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_held_by_a_language_too_does_not_count_the_calls_under_the_path_as_elsewhere() {
+    let dir = TempDir::new();
+    dir.write("src/store.py", "def load():\n    pass\n");
+    dir.write("src/job.rs", "fn job() {\n    save();\n}\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["callers", "save", "src", "--lang", "python"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("elsewhere"), "{}", stdout(&out));
+}
