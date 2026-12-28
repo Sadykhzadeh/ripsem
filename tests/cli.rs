@@ -6807,7 +6807,7 @@ fn since_gives_the_reason_git_has_for_refusing_a_repository() {
     dir.write(".git", "gitdir: gone\n");
     let broken = ripsem(&dir.path, &["search", "verify", "--since", "HEAD"]);
     assert!(
-        stderr(&broken).contains("not a git repository: "),
+        stderr(&broken).contains("git refuses the repository at "),
         "{}",
         stderr(&broken)
     );
