@@ -6697,3 +6697,30 @@ fn a_link_that_leads_nowhere_indexed_is_not_offered_as_the_file_to_ask_for() {
         assert!(message.contains(why), "{command} {path}: {message}");
     }
 }
+
+/// On Windows and macOS the other spelling opens the file, which the walk that
+/// looks for the reason does not reach by that name.
+#[test]
+fn a_path_typed_in_another_case_is_not_blamed_on_an_ignore_file() {
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn login() {}\n");
+    dir.write("src/secret.rs", "fn key() {}\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    let config = dir.path.join(".ripsem/config.toml");
+    let existing = std::fs::read_to_string(&config).unwrap();
+    assert!(existing.contains("exclude = []"), "{existing}");
+    std::fs::write(
+        &config,
+        existing.replace("exclude = []", "exclude = [\"secret.rs\"]"),
+    )
+    .unwrap();
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for path in ["src/Secret.rs", "SRC/secret.rs"] {
+        let out = ripsem(&dir.path, &["similar", path]);
+        assert!(!out.status.success(), "{path}");
+        let message = stderr(&out);
+        assert!(!message.contains("an ignore file"), "{path}: {message}");
+    }
+}

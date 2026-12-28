@@ -432,7 +432,24 @@ pub fn ignored(config: &Config, path: &Path) -> bool {
     let target = path.to_path_buf();
     builder.filter_entry(move |entry| target.starts_with(entry.path()));
     let mut reached = builder.build();
-    path.is_file() && !reached.any(|entry| entry.is_ok_and(|entry| entry.path() == path))
+    path.is_file()
+        && spelled_as_on_disk(&config.root, path)
+        && !reached.any(|entry| entry.is_ok_and(|entry| entry.path() == path))
+}
+
+/// Whether each name of `path` below `root` is written as its directory lists
+/// it. The walk knows a file by that spelling only, while Windows and macOS
+/// open it in any letter case.
+fn spelled_as_on_disk(root: &Path, path: &Path) -> bool {
+    path.ancestors().take_while(|at| *at != root).all(|at| {
+        at.parent()
+            .and_then(|parent| std::fs::read_dir(parent).ok())
+            .is_some_and(|mut entries| {
+                entries.any(|entry| {
+                    entry.is_ok_and(|entry| Some(entry.file_name().as_os_str()) == at.file_name())
+                })
+            })
+    })
 }
 
 /// Globs treat a backslash as an escape, but on Windows it is the separator
