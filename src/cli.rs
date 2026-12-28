@@ -835,8 +835,14 @@ fn status_json(
 }
 
 /// The document `status --json` prints, for the MCP `index_status` tool.
-pub(crate) fn status_report(config: &Config) -> Value {
-    let (facts, error) = index_facts(config, false, false);
+/// `held` is an index the caller already holds, which must be the one the
+/// index file holds, so a server that has it does not decode the file again
+/// to say what is in it.
+pub(crate) fn status_report(config: &Config, held: Option<&Index>) -> Value {
+    let (facts, error) = match held {
+        Some(index) => (Some(facts_of(config, index, false)), None),
+        None => index_facts(config, false, false),
+    };
     status_value(
         &config.model,
         config.backend,
@@ -915,28 +921,7 @@ fn index_facts(
     } else {
         match Index::load(&path) {
             Ok(index) => {
-                let meta = std::fs::metadata(&path).ok();
-                let size = meta.as_ref().map_or(0, |m| m.len());
-                let written = meta
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                let drift = pipeline::drift(config, &index).ok();
-                let facts = IndexFacts {
-                    path: show_path(&path),
-                    size_bytes: size,
-                    chunks: index.records.len(),
-                    files: index.file_hashes().len(),
-                    named: index.records.iter().filter(|r| r.symbol.is_some()).count(),
-                    ann: index.ann.is_some(),
-                    index_backend: index.backend,
-                    index_model: index.model.clone(),
-                    stale: !index.built_for(config.backend, &config.model),
-                    rechunk: index.chunking != crate::chunk::Chunking::of(config),
-                    written,
-                    drift,
-                    changed: verify.then(|| pipeline::changed_on_disk(config, &index)),
-                };
+                let facts = facts_of(config, &index, verify);
                 if exiting {
                     pipeline::leave_to_exit(index);
                 }
@@ -944,6 +929,31 @@ fn index_facts(
             }
             Err(e) => (None, Some(format!("{e:#}"))),
         }
+    }
+}
+
+/// [`index_facts`] for an index already read, with the size and the time taken
+/// from the file it was read from.
+fn facts_of(config: &Config, index: &Index, verify: bool) -> IndexFacts {
+    let path = config.index_path();
+    let meta = std::fs::metadata(&path).ok();
+    IndexFacts {
+        path: show_path(&path),
+        size_bytes: meta.as_ref().map_or(0, |m| m.len()),
+        chunks: index.records.len(),
+        files: index.file_hashes().len(),
+        named: index.records.iter().filter(|r| r.symbol.is_some()).count(),
+        ann: index.ann.is_some(),
+        index_backend: index.backend,
+        index_model: index.model.clone(),
+        stale: !index.built_for(config.backend, &config.model),
+        rechunk: index.chunking != crate::chunk::Chunking::of(config),
+        written: meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()),
+        drift: pipeline::drift(config, index).ok(),
+        changed: verify.then(|| pipeline::changed_on_disk(config, index)),
     }
 }
 

@@ -681,7 +681,7 @@ fn handle_call(
         }
         "outline" => return outline(config, session, id, &call_arguments(request)),
         "symbol" => return symbol(config, session, id, &call_arguments(request)),
-        "index_status" => return index_status(config, id, &call_arguments(request)),
+        "index_status" => return index_status(config, session, id, &call_arguments(request)),
         "find_callees" => {
             return find_callees(config, session, id, &call_arguments(request));
         }
@@ -775,8 +775,17 @@ fn search_result(
 /// is one declaration, an error listing the places when there are several, and
 /// a target that is not in the index when there is none, which `similar`
 /// answers with its usual message.
-fn named_target(config: &Config, name: &str) -> Result<pipeline::Target> {
-    let found = pipeline::definitions(config, name, None)?;
+fn named_target(
+    config: &Config,
+    session: Option<&pipeline::Searcher>,
+    name: &str,
+) -> Result<pipeline::Target> {
+    let held =
+        session.and_then(|searcher| pipeline::held_definitions(config, searcher, name, None));
+    let found = match held {
+        Some(found) => found?,
+        None => pipeline::definitions(config, name, None)?,
+    };
     Ok(
         pipeline::symbol_target(name, &found)?.unwrap_or(pipeline::Target {
             path: name.to_string(),
@@ -797,7 +806,7 @@ fn find_similar(
     };
     let target = match similar.place {
         Place::File(target) => Ok(target),
-        Place::Name(name) => named_target(config, &name),
+        Place::Name(name) => named_target(config, session, &name),
     };
     let target = match target {
         Ok(target) => target,
@@ -1940,7 +1949,12 @@ fn parse_outline(args: &Value, root: &Path) -> Result<String> {
 /// right now. It answers an agent that was told there is no index, or that
 /// finds nothing it expects: whether the index exists, how much it holds and
 /// how many files have changed since.
-fn index_status(config: &Config, id: Value, args: &Value) -> Value {
+fn index_status(
+    config: &Config,
+    session: Option<&pipeline::Searcher>,
+    id: Value,
+    args: &Value,
+) -> Value {
     let text_result = |text: String, is_error: bool| {
         ok(
             id.clone(),
@@ -1954,7 +1968,7 @@ fn index_status(config: &Config, id: Value, args: &Value) -> Value {
         let message = format!("unknown argument '{name}'; this tool takes none");
         return text_result(message, true);
     }
-    let mut report = crate::cli::status_report(config);
+    let mut report = crate::cli::status_report(config, session.and_then(pipeline::held_index));
     report["updating"] = json!(crate::watch::indexing());
     // Why there is no index, when this server tried to build one and could
     // not. `ripsem status` reads a file and has no such reason to give.
@@ -4081,6 +4095,120 @@ mod tests {
                 .contains("auth.rs:1-1  fn authenticate"),
             "{symbol}"
         );
+    }
+
+    /// `find_similar` by a declaration's name and the outline of a Markdown
+    /// file are answered by the held index as `outline` of a source file is:
+    /// the index file is taken away, and both still answer.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn find_similar_by_name_and_a_markdown_outline_answer_from_the_held_index() {
+        use crate::config::Backend;
+        use crate::testutil::TempDir;
+
+        let dir = TempDir::new();
+        dir.write("auth.rs", "fn authenticate(user) { verify password }");
+        dir.write(
+            "notes.md",
+            "# Notes\n\nverify the password\n\n## Tokens\n\nkeep them\n",
+        );
+        dir.write("blank.md", "\n\n");
+        for file in ["auth.rs", "notes.md", "blank.md"] {
+            crate::testutil::stamp_mtime(&dir.path().join(file));
+        }
+        let config = Config {
+            backend: Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+        let searcher = pipeline::open(&config).unwrap();
+        let call = |name: &str, arguments: Value| {
+            handle(
+                &config,
+                Some(&searcher),
+                &req(
+                    "tools/call",
+                    json!({ "name": name, "arguments": arguments }),
+                ),
+            )
+            .unwrap()
+        };
+        // A Markdown file the index holds nothing of is still an error.
+        let missing = call("outline", json!({ "path": "blank.md" }));
+        assert_eq!(missing["result"]["isError"], true, "{missing}");
+        // Nothing to read the index from: an answer now is the held one.
+        std::fs::remove_file(config.index_path()).unwrap();
+
+        let similar = call("find_similar", json!({ "path": "authenticate" }));
+        assert_eq!(similar["result"]["isError"], false, "{similar}");
+        let outline = call("outline", json!({ "path": "notes.md" }));
+        assert_eq!(outline["result"]["isError"], false, "{outline}");
+        assert!(
+            outline["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("heading Tokens"),
+            "{outline}"
+        );
+    }
+
+    /// `index_status` reports the held index without decoding the index file
+    /// again, and still reports a file another process wrote.
+    #[test]
+    fn index_status_answers_from_the_held_index_until_the_file_changes() {
+        use crate::config::Backend;
+        use crate::testutil::TempDir;
+
+        let dir = TempDir::new();
+        dir.write("auth.rs", "fn authenticate(user) { verify password }");
+        let config = Config {
+            backend: Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        pipeline::index_repo(&config, false).unwrap();
+        let searcher = pipeline::open(&config).unwrap();
+        let status = || -> Value {
+            let resp = handle(
+                &config,
+                Some(&searcher),
+                &req(
+                    "tools/call",
+                    json!({ "name": "index_status", "arguments": {} }),
+                ),
+            )
+            .unwrap();
+            assert_eq!(resp["result"]["isError"], false, "{resp}");
+            resp["result"]["structuredContent"]["index"].clone()
+        };
+        let held = status();
+        assert_eq!(held["present"], true, "{held}");
+        let chunks = held["chunks"].as_u64().unwrap();
+        assert!(chunks > 0, "{held}");
+
+        // The file the searcher read, with bytes no index can be decoded from:
+        // an answer that still names its chunks did not decode the file.
+        let written = std::fs::metadata(config.index_path())
+            .and_then(|m| m.modified())
+            .unwrap();
+        std::fs::write(config.index_path(), b"not an index").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(config.index_path())
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        assert_eq!(status()["chunks"], json!(chunks));
+
+        // An index another process wrote is read, as its time has moved on.
+        dir.write("more.rs", "fn second(user) { verify password }");
+        pipeline::index_repo(&config, false).unwrap();
+        let fresh = status();
+        assert_eq!(fresh["files"], json!(2), "{fresh}");
+        assert!(fresh["chunks"].as_u64().unwrap() > chunks, "{fresh}");
     }
 
     #[test]

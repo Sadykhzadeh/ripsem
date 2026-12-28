@@ -1309,6 +1309,10 @@ pub struct Searcher {
     embedder: Arc<LazyEmbedder>,
     index_path: std::path::PathBuf,
     index_mtime: Option<std::time::SystemTime>,
+    // When the index file had that time, this searcher read it. `index_mtime`
+    // moves on to a rebuild that could not be used, so it is not read again,
+    // while this stays with the index that is held.
+    read_mtime: Option<std::time::SystemTime>,
     // The model the index was opened with. A reload under a different model
     // or backend is refused even when the dimensions match.
     model: String,
@@ -1364,6 +1368,7 @@ fn searcher_over(
         embedder,
         index_path,
         index_mtime,
+        read_mtime: index_mtime,
         model,
         reads: Default::default(),
         #[cfg(feature = "hnsw")]
@@ -1399,7 +1404,15 @@ impl Searcher {
             self.ann_map = OnceLock::new();
         }
         self.index = index;
+        self.read_mtime = mtime;
         Ok(true)
+    }
+
+    /// Whether the index file on disk is the one this searcher read, so that
+    /// what it holds is what the file holds.
+    fn holds_the_index_file(&self) -> bool {
+        let on_disk = file_mtime(&self.index_path);
+        on_disk.is_some() && on_disk == self.read_mtime
     }
 
     /// The embedding model this searcher was opened with.
@@ -2608,7 +2621,7 @@ fn outline_in(
     };
     let found = match crate::markdown::is_markdown(Path::new(path)) {
         true => match index.records.iter().any(|r| same_file(&r.path, path)) {
-            true => markdown_headings(config, path),
+            true => markdown_headings(&config.root, path),
             false => Err(not_indexed(&config.root, path)),
         },
         false => declarations_of(&config.root, &index, path),
@@ -2621,8 +2634,8 @@ fn outline_in(
 
 /// The headings of a Markdown file, read from the file on disk: the index keeps
 /// its sections as chunks, not as declarations, so ranking is left as it was.
-fn markdown_headings(config: &Config, path: &str) -> Result<Vec<Declaration>> {
-    let bytes = std::fs::read(config.root.join(path))?;
+fn markdown_headings(root: &Path, path: &str) -> Result<Vec<Declaration>> {
+    let bytes = std::fs::read(root.join(path))?;
     Ok(crate::markdown::headings(&walk::decode_text(&bytes)))
 }
 
@@ -2893,8 +2906,24 @@ fn names_in_other_case(
 /// index holds for it. `None` when the file changed or the index does not hold
 /// it, and [`outline`] has to read it again.
 pub fn held_outline(held: &Searcher, path: &str) -> Option<Result<Vec<Declaration>>> {
-    (held.holds_current(path) && !crate::markdown::is_markdown(Path::new(path)))
-        .then(|| declarations_of(&held.root, &held.index, path))
+    if !held.holds_current(path) {
+        return None;
+    }
+    Some(match crate::markdown::is_markdown(Path::new(path)) {
+        // A Markdown file's headings are read from the file, since the index
+        // keeps its sections as chunks and not as declarations; the index is
+        // what says that the file is one it holds.
+        true => markdown_headings(&held.root, path),
+        false => declarations_of(&held.root, &held.index, path),
+    })
+}
+
+/// The index `held` has, when the index file on disk is the one it read:
+/// what the searcher holds is then what the file holds, and decoding the file
+/// again costs as much as a search. `None` when the file has changed since,
+/// which a reader of what is on disk has to read for itself.
+pub fn held_index(held: &Searcher) -> Option<&Index> {
+    held.holds_the_index_file().then_some(&held.index)
 }
 
 /// [`definitions`] answered from `held`, while the tree on disk is the one the
@@ -3325,6 +3354,7 @@ mod tests {
             embedder: Arc::new(LazyEmbedder::new(&config)),
             index_path: config.index_path(),
             index_mtime: None,
+            read_mtime: None,
             model: config.model.clone(),
             #[cfg(feature = "hnsw")]
             ann_map: OnceLock::new(),
@@ -3377,6 +3407,7 @@ mod tests {
             embedder: Arc::new(LazyEmbedder::new(&config)),
             index_path: config.index_path(),
             index_mtime: None,
+            read_mtime: None,
             model: config.model.clone(),
             #[cfg(feature = "hnsw")]
             ann_map: OnceLock::new(),
@@ -3443,6 +3474,7 @@ mod tests {
             embedder: Arc::new(LazyEmbedder::new(&config)),
             index_path: config.index_path(),
             index_mtime: None,
+            read_mtime: None,
             model: config.model.clone(),
             #[cfg(feature = "hnsw")]
             ann_map: OnceLock::new(),
@@ -3499,6 +3531,7 @@ mod tests {
             embedder: Arc::new(LazyEmbedder::new(&config)),
             index_path: config.index_path(),
             index_mtime: None,
+            read_mtime: None,
             model: config.model.clone(),
             #[cfg(feature = "hnsw")]
             ann_map: OnceLock::new(),
