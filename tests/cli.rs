@@ -6791,6 +6791,9 @@ fn since_gives_the_reason_git_has_for_refusing_a_repository() {
     let out = ripsem_command()
         .args(["search", "verify", "--since", "HEAD"])
         .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        // A machine whose git trusts every directory would not refuse this one.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.path.join("no-git-config"))
         .current_dir(&dir.path)
         .output()
         .unwrap();
