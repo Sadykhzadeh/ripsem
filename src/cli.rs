@@ -35,6 +35,15 @@ fn write_line(line: std::fmt::Arguments) {
     }
 }
 
+/// Writes bytes that do not end a line. They are flushed here, since a failure
+/// of the flush at exit is not reported.
+fn write_bytes(bytes: &[u8]) {
+    let mut stdout = std::io::stdout().lock();
+    if let Err(e) = stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        stdout_failed(&e);
+    }
+}
+
 fn stdout_failed(e: &std::io::Error) -> ! {
     if e.kind() != std::io::ErrorKind::BrokenPipe {
         eprintln!("Error: failed printing to stdout: {e}");
@@ -1772,9 +1781,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
                 .iter()
                 .flat_map(|path| path.bytes().chain(std::iter::once(0)))
                 .collect();
-            if let Err(e) = std::io::stdout().write_all(&bytes) {
-                stdout_failed(&e);
-            }
+            write_bytes(&bytes);
         } else {
             for path in paths {
                 out!("{}", printable(path));
@@ -2338,9 +2345,7 @@ fn print_hits<P: Place>(
                 .iter()
                 .flat_map(|path| path.bytes().chain(std::iter::once(0)))
                 .collect();
-            if let Err(e) = std::io::stdout().write_all(&bytes) {
-                stdout_failed(&e);
-            }
+            write_bytes(&bytes);
         } else if paths.is_empty() {
             eprintln!("{}", no_hits_message(offset));
         } else {

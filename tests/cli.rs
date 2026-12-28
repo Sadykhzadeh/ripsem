@@ -6436,3 +6436,38 @@ fn completions_leave_out_the_options_hidden_on_callers_and_callees() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_nul_path_list_that_cannot_be_written_is_an_error() {
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn login(user: &str) { verify password }\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    // Without grammars `symbol` finds no declaration, so it has nothing to write.
+    let mut lists = vec![["search", "login", "-l", "-0"]];
+    if cfg!(feature = "treesitter") {
+        lists.push(["symbol", "login", "-l", "-0"]);
+    }
+    for args in lists {
+        let full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = ripsem_command()
+            .args(args)
+            .current_dir(&dir.path)
+            .stdout(full)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("failed printing to stdout"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+}
