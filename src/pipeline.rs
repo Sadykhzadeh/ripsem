@@ -2231,7 +2231,6 @@ fn open_current(config: &Config, embedder: Arc<LazyEmbedder>) -> Result<Current>
     })
 }
 
-#[cfg(feature = "treesitter")]
 impl Current {
     /// A searcher that has read the files in `stale` again, for asking once
     /// more. `None` when there are none or the index cannot be updated.
@@ -2572,6 +2571,20 @@ pub fn similar_page(
     text: Option<&Regex>,
 ) -> Result<Page> {
     let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    similar_from(config, current, target, limit, offset, scope, text)
+}
+
+/// [`similar_page`] from an index already opened and brought up to date.
+#[allow(clippy::too_many_arguments)]
+fn similar_from(
+    config: &Config,
+    current: Current,
+    target: &Target,
+    limit: usize,
+    offset: usize,
+    scope: Option<&Scope>,
+    text: Option<&Regex>,
+) -> Result<Page> {
     let held = &current.searcher;
     let found = match current.updated {
         true => similar_answer(config, held, target, limit, offset, scope, text),
@@ -2586,6 +2599,54 @@ pub fn similar_page(
         page.unreadable.dedup();
         page
     })
+}
+
+/// [`similar_page`] for the place a declaration's name points at, which reads
+/// the index once for the name and the page both, as `ripsem similar NAME`
+/// asks for them together. `None` when the index declares nothing of that
+/// name, which the caller answers as it answers a path the index does not
+/// hold. The declarations are those [`definitions`] finds, files that changed
+/// since they were indexed read again and all.
+pub fn similar_to_name(
+    config: &Config,
+    name: &str,
+    limit: usize,
+    offset: usize,
+    scope: Option<&Scope>,
+    text: Option<&Regex>,
+) -> Result<Option<Page>> {
+    let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
+    let ask = |searcher: &Searcher| definitions_of(&config.root, &searcher.index, name, None, &[]);
+    let mut found = ask(&current.searcher);
+    let stale = match (&found, current.updated) {
+        (Ok(all), true) => stale_files(
+            &config.root,
+            &current.searcher.index,
+            all.found.iter().map(|(path, _)| path.as_str()),
+        ),
+        _ => Vec::new(),
+    };
+    let current = match current.reread(config, &stale)? {
+        Some(searcher) => {
+            found = ask(&searcher);
+            leave_to_exit(current.searcher.index);
+            Current {
+                searcher,
+                unreadable: current.unreadable,
+                updated: current.updated,
+            }
+        }
+        None => current,
+    };
+    match found.and_then(|all| symbol_target(name, &all)) {
+        Ok(Some(target)) => {
+            similar_from(config, current, &target, limit, offset, scope, text).map(Some)
+        }
+        other => {
+            leave_to_exit(current.searcher.index);
+            other.map(|_| None)
+        }
+    }
 }
 
 /// The declarations the index holds for the file `path`, in the order they
@@ -3929,6 +3990,35 @@ mod tests {
                 .found
                 .is_empty()
         );
+    }
+
+    /// `similar NAME` looks the name up in the index it then reads the page
+    /// from. A file rewritten to the same size at the same time is a change
+    /// the walk cannot see, so the name is looked up again in the files that
+    /// no longer hash to what the index holds, as `symbol` does.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn similar_to_a_name_looks_again_in_a_file_rewritten_without_a_trace() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn alpha() { verify password }\n");
+        dir.write("b.rs", "fn beta() { verify password }\n");
+        let config = Config {
+            root: dir.path().to_path_buf(),
+            ..hash_config()
+        };
+        for file in ["a.rs", "b.rs"] {
+            crate::testutil::stamp_mtime(&dir.path().join(file));
+        }
+        index_repo(&config, false).unwrap();
+
+        // The same length and the same time, so the walk sees no change.
+        dir.write("a.rs", "fn gamma() { verify password }\n");
+        crate::testutil::stamp_mtime(&dir.path().join("a.rs"));
+        let page = |name: &str| similar_to_name(&config, name, 5, 0, None, None);
+        assert!(page("alpha").unwrap().is_none(), "alpha is gone");
+        let found = page("gamma").unwrap().expect("gamma is declared");
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].path, "b.rs");
     }
 
     #[cfg(feature = "hnsw")]

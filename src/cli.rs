@@ -1652,16 +1652,22 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
         .transpose()?;
     let scope = scope_for(&config, opts)?;
     pipeline::build_first_index(&config)?;
+    // A name is looked up in the index the page is read from, so the two
+    // together read it once.
     let named = match lines {
-        None if is_symbol_name(raw, &config.root) => {
-            let name = declared_name(raw)?;
-            let found = pipeline::definitions_once(&config, name, None)?;
-            pipeline::symbol_target(name, &found)?
-        }
+        None if is_symbol_name(raw, &config.root) => pipeline::similar_to_name(
+            &config,
+            declared_name(raw)?,
+            opts.limit,
+            opts.offset,
+            scope.as_ref(),
+            text.as_ref(),
+        )
+        .map_err(|e| similar_line_hint(given, e))?,
         _ => None,
     };
-    let target = match named {
-        Some(target) => target,
+    let page = match named {
+        Some(page) => page,
         None => {
             anyhow::ensure!(
                 !config.root.join(from_here(raw, &config.root)).is_dir(),
@@ -1669,18 +1675,18 @@ fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
             );
             let path = mcp::scope_prefix(&from_here(raw, &config.root), &config.root)?
                 .ok_or_else(|| anyhow::anyhow!("'{target}' names no file"))?;
-            pipeline::Target { path, lines }
+            let target = pipeline::Target { path, lines };
+            pipeline::similar_page(
+                &config,
+                &target,
+                opts.limit,
+                opts.offset,
+                scope.as_ref(),
+                text.as_ref(),
+            )
+            .map_err(|e| similar_line_hint(given, e))?
         }
     };
-    let page = pipeline::similar_page(
-        &config,
-        &target,
-        opts.limit,
-        opts.offset,
-        scope.as_ref(),
-        text.as_ref(),
-    )
-    .map_err(|e| similar_line_hint(given, e))?;
     warn_unreadable(&page.unreadable, opts.quiet);
     show(page, opts, shown(opts), &[])?;
     warn_about_backend(&config);
