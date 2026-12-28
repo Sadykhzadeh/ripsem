@@ -48,8 +48,10 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
     // submodule is one entry of the diff, so their files are asked for there.
     for path in untracked.split('\0').filter(|path| !path.is_empty()) {
         match path.strip_suffix('/') {
-            Some(nested) => add_under(&mut changed, nested, all_files(&root.join(nested))?),
-            None => {
+            Some(nested) if is_repository(&root.join(nested)) => {
+                add_under(&mut changed, nested, all_files(&root.join(nested))?)
+            }
+            _ => {
                 changed.insert(path.to_string());
             }
         }
@@ -62,7 +64,7 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
             continue;
         };
         let below = root.join(path);
-        if !below.join(".git").exists() {
+        if !is_repository(&below) {
             continue;
         }
         // The commit the submodule was at in `rev`. All of its files count
@@ -90,6 +92,16 @@ fn add_under(changed: &mut HashSet<String>, dir: &str, files: HashSet<String>) {
     changed.extend(files.into_iter().map(|file| format!("{dir}/{file}")));
 }
 
+/// Whether `path` is the top of a repository that git can read. A link to one is
+/// not followed, since it can lead back to where it lies, and for a `.git` that
+/// holds no repository git answers for the one around it.
+fn is_repository(path: &Path) -> bool {
+    !path.is_symlink()
+        && path.join(".git").exists()
+        && git(&crate::cli::show_path(path), &["rev-parse", "--show-cdup"])
+            .is_ok_and(|up| up.trim().is_empty())
+}
+
 /// Every file of the repository at `root`, those of the repositories inside it
 /// included.
 fn all_files(root: &Path) -> Result<HashSet<String>> {
@@ -107,7 +119,7 @@ fn all_files(root: &Path) -> Result<HashSet<String>> {
     for path in listed.split('\0').filter(|path| !path.is_empty()) {
         let path = path.trim_end_matches('/');
         let below = root.join(path);
-        match below.join(".git").exists() {
+        match is_repository(&below) {
             true => add_under(&mut files, path, all_files(&below)?),
             false => {
                 files.insert(path.to_string());
@@ -313,5 +325,45 @@ mod tests {
             .to_string();
         assert!(err.contains("shallow clone"), "{err}");
         assert!(changed_since(clone.path(), "HEAD").unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn since_does_not_descend_through_a_link_or_a_broken_repository_in_a_nested_one() {
+        if !have_git() {
+            return;
+        }
+        let dir = crate::testutil::TempDir::new();
+        dir.write("a.rs", "fn a() {}\n");
+        assert!(run(dir.path(), &["init", "-q"]));
+        assert!(run(dir.path(), &["add", "-A"]));
+        assert!(run(dir.path(), &["commit", "-q", "-m", "one"]));
+        let nested = dir.path().join("nested");
+        dir.write("nested/c.rs", "fn c() {}\n");
+        assert!(run(&nested, &["init", "-q"]));
+        std::os::unix::fs::symlink(".", nested.join("loop")).unwrap();
+        for sub in ["emptied", "moved"] {
+            dir.write(&format!("nested/{sub}/b.rs"), "fn b() {}\n");
+            let at = nested.join(sub);
+            assert!(run(&at, &["init", "-q"]));
+            assert!(run(&at, &["add", "-A"]));
+            assert!(run(&at, &["commit", "-q", "-m", "one"]));
+            assert!(run(&nested, &["add", sub]));
+            std::fs::remove_dir_all(at.join(".git")).unwrap();
+        }
+        // What is left of a submodule whose repository was removed: git answers
+        // for the one around it, or for none.
+        std::fs::create_dir(nested.join("emptied/.git")).unwrap();
+        std::fs::write(nested.join("moved/.git"), "gitdir: /nonexistent\n").unwrap();
+        let found = sorted(changed_since(dir.path(), "HEAD").unwrap());
+        assert_eq!(
+            found,
+            [
+                "nested/c.rs",
+                "nested/emptied",
+                "nested/loop",
+                "nested/moved"
+            ]
+        );
     }
 }
