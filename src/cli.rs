@@ -1626,11 +1626,12 @@ pub(crate) fn declared_name(raw: &str) -> Result<&str> {
     Ok(name)
 }
 
+/// What `similar` and `find_similar` say to a target with nothing in it.
+pub(crate) const EMPTY_TARGET: &str =
+    "the target is empty; say which file to compare, such as src/auth.rs:40-72";
+
 fn cmd_similar(root: &Path, target: &str, opts: &SearchOpts) -> Result<()> {
-    anyhow::ensure!(
-        !target.trim().is_empty(),
-        "the target is empty; say which file to compare, such as src/auth.rs:40-72"
-    );
+    anyhow::ensure!(!target.trim().is_empty(), "{EMPTY_TARGET}");
     let config = load_config(root)?;
     let given = target;
     let (raw, lines) = parse_target(target)?;
@@ -1902,7 +1903,7 @@ pub(crate) fn definition_row(path: &str, d: &crate::symbol::Declaration) -> Valu
 /// When the part after the last colon is not a line number and the path is not
 /// in the index, says what a line range looks like: a colon in a path is
 /// otherwise taken for a path that is simply missing.
-fn similar_line_hint(raw: &str, err: anyhow::Error) -> anyhow::Error {
+pub(crate) fn similar_line_hint(raw: &str, err: anyhow::Error) -> anyhow::Error {
     let asks_for_lines = raw
         .rsplit_once(':')
         .is_some_and(|(_, spec)| !spec.is_empty() && !is_line_spec(spec));

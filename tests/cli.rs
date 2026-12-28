@@ -6469,3 +6469,34 @@ fn a_nul_path_list_that_cannot_be_written_is_an_error() {
         );
     }
 }
+
+#[test]
+fn find_similar_refuses_a_target_in_the_words_of_the_command() {
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn login(user: &str) { verify password }\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for target in ["", "  ", "src/auth.rs:abc"] {
+        let cli = ripsem(&dir.path, &["similar", target]);
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "find_similar", "arguments": { "path": target } }
+        })
+        .to_string();
+        let replies = mcp_over_stdio(&dir.path, &[&call]);
+        let result = &replies[0]["result"];
+        assert_eq!(result["isError"], true, "{target:?}: {result}");
+        assert_eq!(
+            format!("Error: {}", result["content"][0]["text"].as_str().unwrap()),
+            stderr(&cli)
+                .lines()
+                .find(|line| line.starts_with("Error: "))
+                .unwrap(),
+            "{target:?}"
+        );
+    }
+}
