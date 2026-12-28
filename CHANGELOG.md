@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `callers` and `find_callers` held to a path with no call in it, when there are calls elsewhere, name the path and count them, where they said the name had no calls, only that it was declared.
 - `outline`, `similar` and their MCP tools say when a file is not in the index because it is a symbolic link, lies under one, or is left out by `.gitignore`, `.ignore` or `.ripsemignore`. They advised running `ripsem index`, which changes none of these.
 - `--since` (and the MCP `since`) takes in the changed files of a submodule and the files of a repository cloned inside the project. Git reports either as one directory, so a search of what a branch changed left out every edit in a submodule, and said `no indexed file matches` when those were the only ones.
 - The MCP `find_similar` tool words two refusals as `ripsem similar` does, which the guide says it does: an empty `path` said `'' names no file`, and a place such as `src/auth.rs:abc` was reported as a file the index does not hold without saying what a line range looks like.

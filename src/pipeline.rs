@@ -1715,12 +1715,27 @@ impl Searcher {
         let otherwise_qualified = bare.map_or(0, |bare| {
             crate::callers::find(&self.root, &names, &bare).len()
         });
+        let paths = match scope {
+            Some(scope) if prefixes.is_empty() => scope.prefixes(),
+            _ => prefixes,
+        };
+        let elsewhere = match note && found.is_empty() && offset == 0 && !paths.is_empty() {
+            true => {
+                let all = self.files_to_read(None, &[])?;
+                match crate::callers::find(&self.root, &all, query).len() {
+                    0 => None,
+                    n => Some((crate::scope::quoted(paths), n)),
+                }
+            }
+            false => None,
+        };
         Ok(CallPage {
             more: found.len() > end,
             hits: found.into_iter().skip(offset).take(limit).collect(),
             declared,
             other_case,
             otherwise_qualified,
+            elsewhere,
             unreadable: Vec::new(),
             stale,
         })
@@ -2282,6 +2297,10 @@ pub struct CallPage {
     /// its last part there are in the same files, qualified otherwise or not at
     /// all. Zero otherwise.
     pub otherwise_qualified: usize,
+    /// When the first page has no call and was held to paths: those paths, as
+    /// a message names them, and how many calls of the name there are anywhere.
+    /// `None` when there is none, or nothing held it.
+    pub elsewhere: Option<(String, usize)>,
     /// The files the update before the lookup could not read, so a call in one
     /// of them is missing from the answer.
     pub unreadable: Vec<Skipped>,

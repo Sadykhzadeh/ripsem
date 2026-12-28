@@ -286,7 +286,7 @@ pub(crate) fn nothing_under(prefixes: &[String]) -> String {
 }
 
 /// Paths as a message names them: `'src'`, or `'src' or 'lib'`.
-fn quoted(paths: &[String]) -> String {
+pub(crate) fn quoted(paths: &[String]) -> String {
     let quoted: Vec<String> = paths.iter().map(|p| format!("'{p}'")).collect();
     quoted.join(" or ")
 }

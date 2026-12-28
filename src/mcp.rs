@@ -1029,6 +1029,13 @@ fn no_calls_text(query: &crate::callers::Query, page: &pipeline::CallPage) -> St
         crate::cli::printable(&query.raw),
         crate::cli::printable(&query.callee),
     );
+    if let Some((paths, n)) = &page.elsewhere {
+        return format!(
+            "No calls of {name} found under {}, but it is called {} elsewhere; ask without a path to list them.",
+            crate::cli::printable(paths),
+            crate::cli::plural(*n, "time")
+        );
+    }
     if page.otherwise_qualified > 0 {
         return format!(
             "No calls of {name} found, but {callee} is called {} with another qualifier or none; ask for {callee} to list them.",

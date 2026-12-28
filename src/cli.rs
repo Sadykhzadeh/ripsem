@@ -1998,6 +1998,13 @@ fn cmd_callers(
 #[cfg(feature = "treesitter")]
 pub(crate) fn no_calls_message(query: &crate::callers::Query, page: &pipeline::CallPage) -> String {
     let (name, callee) = (printable(&query.raw), printable(&query.callee));
+    if let Some((paths, n)) = &page.elsewhere {
+        return format!(
+            "no calls of {name} found under {}, but it is called {} elsewhere; `ripsem callers {name}` lists them",
+            printable(paths),
+            plural(*n, "time")
+        );
+    }
     if page.otherwise_qualified > 0 {
         return format!(
             "no calls of {name} found, but {callee} is called {} with another qualifier or none; `ripsem callers {callee}` lists them",

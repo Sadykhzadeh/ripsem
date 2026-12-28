@@ -6627,3 +6627,32 @@ fn a_file_left_out_by_a_link_or_an_ignore_file_is_told_why() {
     let link = stderr(&ripsem(&dir.path, &["outline", "linked/auth.rs"]));
     assert!(link.contains("ask for src/auth.rs"), "{link}");
 }
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_under_a_path_with_no_call_says_where_it_looked() {
+    let dir = TempDir::new();
+    dir.write("src/store.rs", "pub fn save() {}\n");
+    dir.write("lib/job.rs", "fn job() {\n    save();\n}\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for args in [
+        &["callers", "save", "src"][..],
+        &["callers", "save", "--in", "src"],
+        &["callers", "save", "src", "--depth", "2"],
+    ] {
+        assert_eq!(
+            stdout(&ripsem(&dir.path, args)),
+            "no calls of save found under 'src', but it is called 1 time elsewhere; `ripsem callers save` lists them\n",
+            "{args:?}"
+        );
+    }
+    let asked = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"save","path":"src"}}}"#;
+    let replies = mcp_once_indexed(&dir.path, &[asked]);
+    assert_eq!(
+        tool_text(&replies[0]),
+        "No calls of save found under 'src', but it is called 1 time elsewhere; ask without a path to list them."
+    );
+}
