@@ -2461,15 +2461,16 @@ fn not_indexed(root: &Path, path: &str) -> anyhow::Error {
         .take_while(|at| *at != root)
         .any(|at| at.is_symlink());
     if linked {
-        let target = file.canonicalize().ok();
-        let ask = target
-            .as_deref()
-            .and_then(|target| target.strip_prefix(root).ok())
-            .map_or("the file it points to".to_string(), |target| {
-                relative(root, &root.join(target))
-            });
+        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let advice = match file.canonicalize() {
+            Ok(target) => match target.strip_prefix(&real_root) {
+                Ok(_) => format!("ask for {}", relative(&real_root, &target)),
+                Err(_) => "it points outside the project, which is not indexed".to_string(),
+            },
+            Err(_) => "what it points to is not there".to_string(),
+        };
         return anyhow::anyhow!(
-            "{path} is not in the index: it is a symbolic link or lies under one, and links are not followed; ask for {ask}"
+            "{path} is not in the index: it is a symbolic link or lies under one, and links are not followed; {advice}"
         );
     }
     if Config::load(root).is_ok_and(|config| walk::ignored(&config, &file)) {

@@ -6671,3 +6671,29 @@ fn callers_held_by_a_language_too_does_not_count_the_calls_under_the_path_as_els
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!stdout(&out).contains("elsewhere"), "{}", stdout(&out));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_indexed_is_not_offered_as_the_file_to_ask_for() {
+    let outside = TempDir::new();
+    outside.write("far.rs", "fn far() {}\n");
+    let dir = TempDir::new();
+    dir.write("src/auth.rs", "fn login() {}\n");
+    std::os::unix::fs::symlink(outside.path.join("far.rs"), dir.path.join("out.rs")).unwrap();
+    std::os::unix::fs::symlink("gone.rs", dir.path.join("broken.rs")).unwrap();
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    // `similar` takes a name that is no file for a declaration, so only
+    // `outline` is asked about the link to nothing.
+    for (command, path, why) in [
+        ("outline", "out.rs", "outside the project"),
+        ("similar", "out.rs", "outside the project"),
+        ("outline", "broken.rs", "not there"),
+    ] {
+        let message = stderr(&ripsem(&dir.path, &[command, path]));
+        assert!(!message.contains("ask for"), "{command} {path}: {message}");
+        assert!(message.contains(why), "{command} {path}: {message}");
+    }
+}
