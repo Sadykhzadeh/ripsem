@@ -803,6 +803,7 @@ fn find_similar(
         Ok(target) => target,
         Err(e) => return tool_error(id, &e),
     };
+    let given = args.get("path").and_then(Value::as_str).unwrap_or_default();
     let Similar {
         place: _,
         filters:
@@ -842,7 +843,7 @@ fn find_similar(
     };
     match found {
         Ok(page) => ok(id, search_result(page, min_score, offset, text.is_some())),
-        Err(e) => tool_error(id, &e),
+        Err(e) => tool_error(id, &crate::cli::similar_line_hint(given, e)),
     }
 }
 
@@ -1589,6 +1590,9 @@ fn parse_similar(args: &Value, root: &Path) -> Result<Similar> {
         Some(Value::String(p)) => p.as_str(),
         Some(other) => bail!("'path' must be a string, not {other}"),
     };
+    if raw.trim().is_empty() {
+        bail!("{}", crate::cli::EMPTY_TARGET);
+    }
     let (file, suffix) = crate::cli::parse_target(raw)?;
     let line = |name: &str| -> Result<Option<usize>> {
         match given(name) {
