@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--since` (and the MCP `since`) takes in the changed files of a submodule and the files of a repository cloned inside the project. Git reports either as one directory, so a search of what a branch changed left out every edit in a submodule, and said `no indexed file matches` when those were the only ones.
 - The MCP `find_similar` tool words two refusals as `ripsem similar` does, which the guide says it does: an empty `path` said `'' names no file`, and a place such as `src/auth.rs:abc` was reported as a file the index does not hold without saying what a line range looks like.
 - `-l -0` that cannot write its paths, such as to a full disk, is an error. `search`, `symbol`, `similar`, `callers` and `callees` exited 0 with the list lost, since no line break flushed it before the program ended.
 - The README is a short introduction to what ripsem is for. Everything it said in detail is in the new `GUIDE.md`, which the crate carries too.
