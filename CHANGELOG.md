@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ripsem install` names the directory it cannot create, where it printed a bare `Permission denied`.
 - `--since` in a repository git refuses to read gives git's reason, such as an owner it does not trust and the `safe.directory` command that allows it. It said the directory is not in a git repository.
 - `ripsem model set` puts right a `config.toml` that names a model the catalogue does not hold, and the error about such a file says so. It refused with that same error, so the file had to be edited by hand.
 - `search`, `similar`, `callers` and `callees` print a long line of code to another program as the file has it. A line over 96 characters was broken in two and runs of spaces in it were closed up, which only a terminal needs.

@@ -6806,3 +6806,26 @@ fn since_gives_the_reason_git_has_for_refusing_a_repository() {
         stderr(&broken)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn install_names_the_directory_it_cannot_create() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    let mode = |mode| {
+        std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o555);
+    if std::fs::create_dir(dir.path.join("probe")).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let out = ripsem(&dir.path, &["install", "cursor"]);
+    mode(0o755);
+    assert_eq!(out.status.code(), Some(1));
+    let said = stderr(&out);
+    assert!(said.contains("creating "), "{said}");
+    assert!(said.contains(".cursor"), "{said}");
+}

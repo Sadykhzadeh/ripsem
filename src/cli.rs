@@ -2678,7 +2678,8 @@ fn put(path: &Path, text: &str, dry: bool) -> Result<()> {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", show_path(parent)))?;
     }
     replace_file(path, text)
 }

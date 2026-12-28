@@ -283,7 +283,8 @@ impl Index {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", show_path(parent)))?;
         }
         let body = self.encode_body()?;
         let tmp = temp_sibling(path);
