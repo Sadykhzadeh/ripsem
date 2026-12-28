@@ -1982,42 +1982,49 @@ fn cmd_callers(
         true => prefixes.into_iter().flatten().collect(),
         false => Vec::new(),
     };
-    if depth > 1 {
-        let up = pipeline::callers_up_page(
-            &config,
-            &query,
-            depth,
-            opts.limit,
-            opts.offset,
-            scope.as_ref(),
-            &prefixes,
-        )?;
-        // A tree with no call is told the way a lookup with no call is, below.
-        if !up.hits.is_empty() || opts.offset > 0 {
-            warn_unreadable(&up.unreadable, opts.quiet);
-            let note = up.capped && !up.more && !opts.quiet;
-            show_places(up.hits, up.more, opts, shown(opts), &[])?;
-            if note {
-                eprintln!("note: {}", crate::callers::UP_CAP_NOTE);
-            }
-            return Ok(());
-        }
-    }
     let plain = !(opts.quiet
         || opts.json
         || opts.jsonl
         || opts.vimgrep
         || opts.files_with_matches
         || opts.count_by_file);
-    let page = pipeline::callers_page(
-        &config,
-        &query,
-        opts.limit,
-        opts.offset,
-        scope.as_ref(),
-        &prefixes,
-        plain,
-    )?;
+    let page = match depth > 1 {
+        true => {
+            let up = pipeline::callers_up_page(
+                &config,
+                &query,
+                depth,
+                opts.limit,
+                opts.offset,
+                scope.as_ref(),
+                &prefixes,
+                plain,
+            )?;
+            // A tree with no call is told the way a lookup with no call is,
+            // from what the tree itself found, below.
+            match up.no_calls {
+                Some(page) => page,
+                None => {
+                    warn_unreadable(&up.unreadable, opts.quiet);
+                    let note = up.capped && !up.more && !opts.quiet;
+                    show_places(up.hits, up.more, opts, shown(opts), &[])?;
+                    if note {
+                        eprintln!("note: {}", crate::callers::UP_CAP_NOTE);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        false => pipeline::callers_page(
+            &config,
+            &query,
+            opts.limit,
+            opts.offset,
+            scope.as_ref(),
+            &prefixes,
+            plain,
+        )?,
+    };
     warn_unreadable(&page.unreadable, opts.quiet);
     if plain && page.hits.is_empty() && opts.offset == 0 {
         match scope.as_ref().and_then(Scope::without_grammar) {

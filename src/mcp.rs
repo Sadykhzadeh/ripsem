@@ -953,21 +953,41 @@ fn find_callers(
     let (limit, offset) = (filters.limit, filters.offset);
     if depth > 1 {
         let up = match session {
-            Some(s) => s.callers_up_page(&query, depth, limit, offset, scope.as_ref(), &prefixes),
+            Some(s) => s.callers_up_page(
+                &query,
+                depth,
+                limit,
+                offset,
+                scope.as_ref(),
+                &prefixes,
+                true,
+            ),
             None if crate::watch::indexing() => Err(anyhow!(
                 "the index is being built in the background; search again shortly"
             )),
             None => pipeline::open(config).and_then(|s| {
-                s.callers_up_page(&query, depth, limit, offset, scope.as_ref(), &prefixes)
+                s.callers_up_page(
+                    &query,
+                    depth,
+                    limit,
+                    offset,
+                    scope.as_ref(),
+                    &prefixes,
+                    true,
+                )
             }),
         };
-        // A tree with no call is told the way a lookup with no call is, below.
+        // A tree with no call is told the way a lookup with no call is, from
+        // what the tree itself found.
         match up {
-            Ok(page) if !page.hits.is_empty() || offset > 0 => {
-                return ok(id, callers_up_result(page, offset));
-            }
-            Ok(_) => {}
             Err(e) => return tool_error(id, &e),
+            Ok(page) => match page.no_calls {
+                None => return ok(id, callers_up_result(page, offset)),
+                Some(page) => {
+                    let unread = scope.as_ref().and_then(Scope::without_grammar);
+                    return ok(id, callers_result(page, offset, &query, unread));
+                }
+            },
         }
     }
     let found = match session {
@@ -5247,6 +5267,10 @@ mod tests {
             let text = resp["result"]["content"][0]["text"].as_str().unwrap();
             assert!(text.contains("in lua files, only their text"), "{text}");
         }
+        let deep = json!({ "name": "helper", "lang": "lua", "depth": 2 });
+        let resp = call_tool(&config, "find_callers", deep);
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("in lua files, only their text"), "{text}");
         let resp = call_tool(&config, "outline", json!({ "path": "a.lua" }));
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("only its text"), "{text}");

@@ -1715,6 +1715,7 @@ impl Searcher {
     /// from the files as [`Searcher::callers_page`] reads them, the window
     /// `offset` to `offset + limit` of them.
     #[cfg(feature = "treesitter")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn callers_up_page(
         &self,
         query: &crate::callers::Query,
@@ -1723,15 +1724,21 @@ impl Searcher {
         offset: usize,
         scope: Option<&Scope>,
         prefixes: &[String],
+        note: bool,
     ) -> Result<UpPage> {
         let names = self.files_to_read(scope, prefixes)?;
         let (found, capped) = crate::callers::find_up(&self.root, &names, query, depth);
         let end = offset.saturating_add(limit);
+        let no_calls = match found.is_empty() && offset == 0 {
+            true => Some(self.no_calls(query, &names, scope, prefixes, note)?),
+            false => None,
+        };
         Ok(UpPage {
             more: found.len() > end,
             capped,
             hits: found.into_iter().skip(offset).take(limit).collect(),
             unreadable: Vec::new(),
+            no_calls,
         })
     }
 
@@ -1759,8 +1766,33 @@ impl Searcher {
         // reading the files it would take to find further calls answers nothing
         // that is asked here.
         let found = crate::callers::find_upto(&self.root, &names, query, end);
-        let (declared, other_case, stale) = match found.is_empty() && offset == 0 {
-            true => match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
+        let mut page = match found.is_empty() && offset == 0 {
+            true => self.no_calls(query, &names, scope, prefixes, note)?,
+            false => CallPage::default(),
+        };
+        page.more = found.len() > end;
+        page.hits = found.into_iter().skip(offset).take(limit).collect();
+        Ok(page)
+    }
+
+    /// What a page with no call on it carries: how many declarations of the
+    /// name the index holds, the names that differ from it only in the case of
+    /// their letters, and which of those files changed since they were
+    /// indexed. `note` asks for the two counts an answer in words needs, each
+    /// of which reads the files again: the calls of the name without its
+    /// qualifier, and the calls outside the paths the lookup was held to.
+    /// `names` are the files the lookup read.
+    #[cfg(feature = "treesitter")]
+    fn no_calls(
+        &self,
+        query: &crate::callers::Query,
+        names: &[&str],
+        scope: Option<&Scope>,
+        prefixes: &[String],
+        note: bool,
+    ) -> Result<CallPage> {
+        let (declared, other_case, stale) =
+            match definitions_of(&self.root, &self.index, &query.callee, None, &[]) {
                 Ok(Definitions {
                     found: all,
                     other_case,
@@ -1771,14 +1803,10 @@ impl Searcher {
                     stale_files(&self.root, &self.index, all.iter().map(|(p, _)| p.as_str())),
                 ),
                 Err(_) => (0, Vec::new(), Vec::new()),
-            },
-            false => (0, Vec::new(), Vec::new()),
-        };
+            };
         // `callers run.sh` asks for a script, of which a command `sh` is no call. Counting them
         // reads and parses every file a second time, so it waits for an answer that says so.
         let bare = match note
-            && found.is_empty()
-            && offset == 0
             && !query.qualifier.is_empty()
             && crate::lang::detect(Path::new(&query.raw)).is_none()
         {
@@ -1786,13 +1814,13 @@ impl Searcher {
             false => None,
         };
         let otherwise_qualified = bare.map_or(0, |bare| {
-            crate::callers::find(&self.root, &names, &bare).len()
+            crate::callers::find(&self.root, names, &bare).len()
         });
         let paths = match scope {
             Some(scope) if prefixes.is_empty() => scope.prefixes(),
             _ => prefixes,
         };
-        let elsewhere = match note && found.is_empty() && offset == 0 && !paths.is_empty() {
+        let elsewhere = match note && !paths.is_empty() {
             true => {
                 // Calls under the paths that another filter left out are not elsewhere.
                 let mut outside = self.files_to_read(None, &[])?;
@@ -1805,14 +1833,12 @@ impl Searcher {
             false => None,
         };
         Ok(CallPage {
-            more: found.len() > end,
-            hits: found.into_iter().skip(offset).take(limit).collect(),
             declared,
             other_case,
             otherwise_qualified,
             elsewhere,
-            unreadable: Vec::new(),
             stale,
+            ..CallPage::default()
         })
     }
 
@@ -2361,6 +2387,7 @@ pub fn search_answer(
 /// The call sites a page of `ripsem callers` shows, and whether another page
 /// follows it.
 #[cfg(feature = "treesitter")]
+#[derive(Default)]
 pub struct CallPage {
     pub hits: Vec<crate::callers::Found>,
     pub more: bool,
@@ -2429,11 +2456,16 @@ pub struct UpPage {
     /// The files the update before the lookup could not read, so a call in one
     /// of them is missing from the answer.
     pub unreadable: Vec<Skipped>,
+    /// What a lookup with no call found, when the tree has none and its first
+    /// page was asked for: the tree read every file that holds the name, so
+    /// the answer is told in the same words without reading them again.
+    pub no_calls: Option<CallPage>,
 }
 
 /// The upward call tree of `query`, read the way [`callers_page`] reads the
 /// index. See [`Searcher::callers_up_page`] for the arguments.
 #[cfg(feature = "treesitter")]
+#[allow(clippy::too_many_arguments)]
 pub fn callers_up_page(
     config: &Config,
     query: &crate::callers::Query,
@@ -2442,14 +2474,26 @@ pub fn callers_up_page(
     offset: usize,
     scope: Option<&Scope>,
     prefixes: &[String],
+    note: bool,
 ) -> Result<UpPage> {
     build_first_index(config)?;
     let current = open_current(config, Arc::new(LazyEmbedder::new(config)))?;
-    let found = current
-        .searcher
-        .callers_up_page(query, depth, limit, offset, scope, prefixes);
+    let ask = |searcher: &Searcher| {
+        searcher.callers_up_page(query, depth, limit, offset, scope, prefixes, note)
+    };
+    let mut found = ask(&current.searcher);
+    let stale = found.as_ref().map_or(&[][..], |page| {
+        page.no_calls.as_ref().map_or(&[][..], |none| &none.stale)
+    });
+    if let Some(fresh) = current.reread(config, stale)? {
+        found = ask(&fresh);
+        leave_to_exit(fresh.index);
+    }
     leave_to_exit(current.searcher.index);
     found.map(|mut page| {
+        if let Some(none) = &mut page.no_calls {
+            none.unreadable = current.unreadable.clone();
+        }
         page.unreadable = current.unreadable;
         page
     })

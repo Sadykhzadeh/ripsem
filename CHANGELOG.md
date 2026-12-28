@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `callers --depth` and the MCP `find_callers` with a depth, for a name nothing calls, say so from the tree they have already read, where they read and parsed every file that holds the name a second time to say it. Over 1,207 files, `callers` of a name declared once and called nowhere took 278 ms with `--depth 2` and now takes 182. The words are the ones a lookup without a depth gives.
 - `ripsem similar NAME` reads the index once. It was read whole twice, once to find where the name is declared and once for the page of nearest places: over an index of 32 MB in 39,109 chunks, the command took 152 ms and now takes 86. A file that changed since it was indexed is still read again before the name is settled.
 - The MCP `find_similar` of a declaration's name, the `outline` of a Markdown file and `index_status` are answered from the index the server already holds, where each read and decoded the index file again. Against an index of 32 MB in 39,109 chunks, one call took 46 ms, 40 ms and 30 ms, and now takes 13 ms, under 1 ms and 8 ms. All three still notice a file that changed since it was indexed, a Markdown file the index does not hold is still an error, and `index_status` still reports an index another process wrote.
 - A page of hits decodes each file it shows lines of once, where every hit decoded its whole file and counted the lines from the top of it again. A `--regex` pattern and `similar` read the files the same way. Over one 907 KB file holding 15,000 declarations, `search -k 3000` took 1.9 s and now takes 0.13.
