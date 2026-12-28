@@ -157,6 +157,15 @@ impl Config {
     }
 
     pub fn load(root: &Path) -> Result<Self> {
+        let cfg = Self::load_with_any_model(root)?;
+        cfg.check_model()
+            .with_context(|| format!("in {}", show_path(&cfg.config_path())))?;
+        Ok(cfg)
+    }
+
+    /// [`Config::load`] for the command that sets the model, which is how a
+    /// file that names one the catalogue does not hold is put right.
+    pub(crate) fn load_with_any_model(root: &Path) -> Result<Self> {
         let mut cfg = Config {
             root: root.to_path_buf(),
             ..Default::default()
@@ -202,14 +211,18 @@ impl Config {
         ] {
             anyhow::ensure!(value > 0, "{key} must be 1 or more");
         }
-        anyhow::ensure!(
-            model::find(&self.model).is_some(),
-            "model '{}' is not in the catalogue; see `ripsem model list`",
-            self.model
-        );
         for pattern in &self.exclude {
             crate::walk::check_exclude(&self.root, pattern)?;
         }
+        Ok(())
+    }
+
+    fn check_model(&self) -> Result<()> {
+        anyhow::ensure!(
+            model::find(&self.model).is_some(),
+            "model '{}' is not in the catalogue; see `ripsem model list`, and `ripsem model set` to change it",
+            self.model
+        );
         Ok(())
     }
 

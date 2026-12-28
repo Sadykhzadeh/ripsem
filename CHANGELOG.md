@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `outline` of a file in a language ripsem has no grammar for, such as Lua, says that it reads no declarations there, and so do `symbol`, `callers`, `callees` and the MCP tools under `--lang vue`. They said that the file has none, or to check the spelling.
+- `ripsem install` names the directory it cannot create, where it printed a bare `Permission denied`.
+- `--since` in a repository git refuses to read gives git's reason, such as an owner it does not trust and the `safe.directory` command that allows it. It said the directory is not in a git repository.
+- `ripsem model set` puts right a `config.toml` that names a model the catalogue does not hold, and the error about such a file says so. It refused with that same error, so the file had to be edited by hand.
+- `search`, `similar`, `callers` and `callees` print a long line of code to another program as the file has it. A line over 96 characters was broken in two and runs of spaces in it were closed up, which only a terminal needs.
 - `callers` and `find_callers` held to a path with no call in it, when there are calls elsewhere, name the path and count them, where they said the name had no calls, only that it was declared.
 - `outline`, `similar` and their MCP tools say when a file is not in the index because it is a symbolic link, lies under one, or is left out by `.gitignore`, `.ignore` or `.ripsemignore`. They advised running `ripsem index`, which changes none of these.
 - `--since` (and the MCP `since`) takes in the changed files of a submodule and the files of a repository cloned inside the project. Git reports either as one directory, so a search of what a branch changed left out every edit in a submodule, and said `no indexed file matches` when those were the only ones. A `core.fsmonitor` command that a cloned repository configures for itself is not run to list its files.

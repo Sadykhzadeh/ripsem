@@ -1252,7 +1252,7 @@ fn snippet_around<'a>(
     lines[start..end].to_vec()
 }
 
-/// Width a snippet line is broken at in the human output. A doc record is one
+/// Width a snippet line is broken at in a terminal. A doc record is one
 /// run of prose, which a terminal would otherwise split in the middle of a word.
 const WRAP: usize = 96;
 
@@ -1710,7 +1710,7 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool
         return Ok(());
     }
     if declarations.is_empty() {
-        out!("no declarations in {}", printable(&path));
+        out!("{}", no_declarations_message(&config.root, &path));
     }
     for d in &declarations {
         out!(
@@ -1721,6 +1721,21 @@ fn cmd_outline(root: &Path, raw: &str, as_json: bool, quiet: bool, vimgrep: bool
         );
     }
     Ok(())
+}
+
+/// What `outline` says of an indexed file with no declaration: that there is
+/// none, or that ripsem has no grammar to find one with.
+pub(crate) fn no_declarations_message(root: &Path, path: &str) -> String {
+    let shown = printable(path);
+    let bytes = std::fs::read(root.join(path)).unwrap_or_default();
+    let read = crate::markdown::is_markdown(Path::new(path))
+        || crate::lang::has_grammar(Path::new(path), &walk::decode_text(&bytes));
+    match read {
+        true => format!("no declarations in {shown}"),
+        false => format!(
+            "no declarations in {shown}: ripsem reads none in a file of this kind, only its text"
+        ),
+    }
 }
 
 fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
@@ -1760,11 +1775,14 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
             true => "in the files the filters keep",
             false => "in the index",
         };
-        eprintln!(
-            "no declaration named {} {kept}{}",
-            printable(name),
-            other_case_note(&other_case)
-        );
+        match scope.as_ref().and_then(Scope::without_grammar) {
+            Some(why) => eprintln!("no declaration named {}: {why}", printable(name)),
+            None => eprintln!(
+                "no declaration named {} {kept}{}",
+                printable(name),
+                other_case_note(&other_case)
+            ),
+        }
     }
     if opts.vimgrep {
         print_vimgrep(&config, found.iter().map(|(path, d)| (path.as_str(), d)));
@@ -1986,7 +2004,10 @@ fn cmd_callers(
     )?;
     warn_unreadable(&page.unreadable, opts.quiet);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!("{}", no_calls_message(&query, &page));
+        match scope.as_ref().and_then(Scope::without_grammar) {
+            Some(why) => out!("no calls of {} found: {why}", printable(&query.raw)),
+            None => out!("{}", no_calls_message(&query, &page)),
+        }
         return Ok(());
     }
     show_places(page.hits, page.more, opts, shown(opts), &[])
@@ -2076,7 +2097,10 @@ fn cmd_callees(
         || opts.files_with_matches
         || opts.count_by_file);
     if plain && page.hits.is_empty() && opts.offset == 0 {
-        out!("{}", no_callees_message(&query, &page, only, filtered));
+        match scope.as_ref().and_then(Scope::without_grammar) {
+            Some(why) => out!("no declaration named {}: {why}", printable(&query.raw)),
+            None => out!("{}", no_callees_message(&query, &page, only, filtered)),
+        }
         return Ok(());
     }
     let note = page.capped && !page.more && !opts.quiet;
@@ -2267,9 +2291,10 @@ fn show_places<P: Place>(
         return Ok(());
     }
     let next = more.then_some(opts.offset + hits.len());
+    let terminal = std::io::stdout().is_terminal();
     let color = use_color(
         opts.color,
-        std::io::stdout().is_terminal(),
+        terminal,
         std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
     );
     print_hits(
@@ -2283,6 +2308,7 @@ fn show_places<P: Place>(
         opts.vimgrep,
         opts.offset,
         next,
+        terminal,
         color,
     )
 }
@@ -2325,6 +2351,7 @@ fn print_hits<P: Place>(
     vimgrep: bool,
     offset: usize,
     next: Option<usize>,
+    terminal: bool,
     color: bool,
 ) -> Result<()> {
     if vimgrep {
@@ -2399,7 +2426,14 @@ fn print_hits<P: Place>(
             Shown::Around { before, after } => snippet_around(h.snippet(), before, after, words),
         };
         for l in lines {
-            for piece in wrap(&printable(l)) {
+            let l = printable(l);
+            // Breaking a line also closes up the spaces in it, and what reads
+            // a pipe asked for the code as it is.
+            let pieces = match terminal {
+                true => wrap(&l),
+                false => vec![l.into_owned()],
+            };
+            for piece in pieces {
                 out!("    {}", highlight(&piece, words, color));
             }
         }
@@ -2437,7 +2471,7 @@ fn cmd_model(root: &Path, action: ModelCmd) -> Result<()> {
             if model::find(&id).is_none() {
                 anyhow::bail!("unknown model '{id}'; see `ripsem model list`");
             }
-            let mut config = Config::load(root)?;
+            let mut config = Config::load_with_any_model(root)?;
             if config.model == id && config.config_path().exists() && index_is_current(&config) {
                 out!("model is already {id}; the index needs no rebuild");
                 return Ok(());
@@ -2668,7 +2702,8 @@ fn put(path: &Path, text: &str, dry: bool) -> Result<()> {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", show_path(parent)))?;
     }
     replace_file(path, text)
 }

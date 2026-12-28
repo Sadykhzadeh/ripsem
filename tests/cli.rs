@@ -6724,3 +6724,148 @@ fn a_path_typed_in_another_case_is_not_blamed_on_an_ignore_file() {
         assert!(!message.contains("an ignore file"), "{path}: {message}");
     }
 }
+
+#[test]
+fn piped_output_keeps_a_long_line_of_code_as_it_is_written() {
+    let dir = TempDir::new();
+    let line = format!(
+        "let report_sql = \"SELECT  id,  name FROM reports WHERE {}\";",
+        "owner = 1  AND  ".repeat(8)
+    );
+    dir.write(
+        "src/report.rs",
+        &format!("fn report() {{\n    {line}\n}}\n"),
+    );
+    assert!(
+        ripsem(&dir.path, &["model", "backend", "hash"])
+            .status
+            .success()
+    );
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let out = ripsem(&dir.path, &["search", "report sql"]);
+    assert!(stdout(&out).contains(&line), "{}", stdout(&out));
+}
+
+#[test]
+fn model_set_puts_right_a_config_that_names_an_unknown_model() {
+    let dir = TempDir::new();
+    let config = "# ours\nmodel = \"gone\"\nchunk_lines = 30\n";
+    dir.write(".ripsem/config.toml", config);
+    let known = "bge-small-en-v1.5";
+
+    let status = ripsem(&dir.path, &["status"]);
+    assert_eq!(status.status.code(), Some(1));
+    assert!(
+        stderr(&status).contains("`ripsem model set`"),
+        "{}",
+        stderr(&status)
+    );
+
+    let set = ripsem(&dir.path, &["model", "set", known]);
+    assert!(set.status.success(), "{}", stderr(&set));
+    let text = std::fs::read_to_string(dir.path.join(".ripsem/config.toml")).unwrap();
+    assert_eq!(text, config.replace("gone", known));
+    assert!(ripsem(&dir.path, &["status"]).status.success());
+
+    dir.write(".ripsem/config.toml", "model = \"gone\"\nchunk_lines = 0\n");
+    let refused = ripsem(&dir.path, &["model", "set", known]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        stderr(&refused).contains("chunk_lines must be 1 or more"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+#[test]
+fn since_gives_the_reason_git_has_for_refusing_a_repository() {
+    let dir = TempDir::new();
+    dir.write("src/a.rs", "fn verify() {}\n");
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir.path)
+        .status();
+    if !git.is_ok_and(|status| status.success()) {
+        return;
+    }
+    let out = ripsem_command()
+        .args(["search", "verify", "--since", "HEAD"])
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        // A machine whose git trusts every directory would not refuse this one.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.path.join("no-git-config"))
+        .current_dir(&dir.path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said = stderr(&out);
+    assert!(said.contains("dubious ownership"), "{said}");
+    assert!(said.contains("safe.directory"), "{said}");
+    assert!(!said.contains("not in a git repository"), "{said}");
+
+    std::fs::remove_dir_all(dir.path.join(".git")).unwrap();
+    dir.write(".git", "gitdir: gone\n");
+    let broken = ripsem(&dir.path, &["search", "verify", "--since", "HEAD"]);
+    assert!(
+        stderr(&broken).contains("git refuses the repository at "),
+        "{}",
+        stderr(&broken)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_names_the_directory_it_cannot_create() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    let mode = |mode| {
+        std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o555);
+    if std::fs::create_dir(dir.path.join("probe")).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let out = ripsem(&dir.path, &["install", "cursor"]);
+    mode(0o755);
+    assert_eq!(out.status.code(), Some(1));
+    let said = stderr(&out);
+    assert!(said.contains("creating "), "{said}");
+    assert!(said.contains(".cursor"), "{said}");
+}
+
+#[cfg(feature = "treesitter")]
+#[test]
+fn a_file_or_a_language_without_a_grammar_is_said_to_have_none() {
+    let dir = TempDir::new();
+    dir.write("a.lua", "function helper()\n  return 1\nend\n");
+    dir.write("empty.rs", "// nothing declared\n");
+    dir.write("run", "#!/bin/bash\necho started\n");
+    assert!(
+        ripsem(&dir.path, &["model", "backend", "hash"])
+            .status
+            .success()
+    );
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+    let said = |args: &[&str]| {
+        let out = ripsem(&dir.path, args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        format!("{}{}", stdout(&out), stderr(&out))
+    };
+
+    let lua = said(&["outline", "a.lua"]);
+    assert!(lua.contains("only its text"), "{lua}");
+    for path in ["empty.rs", "run"] {
+        let none = said(&["outline", path]);
+        assert_eq!(none.trim_end(), format!("no declarations in {path}"));
+    }
+    for command in ["symbol", "callers", "callees"] {
+        let none = said(&[command, "helper", "--lang", "lua"]);
+        assert!(none.contains("in lua files, only their text"), "{none}");
+        assert!(!none.contains("check the spelling"), "{none}");
+        let read = said(&[command, "helper", "--lang", "rust"]);
+        assert!(!read.contains("only their text"), "{read}");
+    }
+}
