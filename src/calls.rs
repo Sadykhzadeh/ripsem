@@ -2141,6 +2141,45 @@ mod tests {
         }
     }
 
+    /// A file that the grammar cannot read as it is has the macros of its
+    /// prototypes blanked. A statement under `if (x)`, or under a macro written
+    /// with no semicolon, is no such macro.
+    #[test]
+    fn a_c_statement_on_its_own_line_is_not_taken_for_the_macros_of_a_prototype() {
+        let c = r"int __must_check g(void);
+static void f(int x) {
+    if (x)
+        __relax();
+    else if (!x)
+        __stop(x);
+    while (x--)
+        __writel(x, 0); /* one */
+}
+";
+        assert_eq!(
+            sites("a.c", c),
+            [
+                "__relax 4:9 in fn f",
+                "__stop 6:9 in fn f",
+                "__writel 8:9 in fn f",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_c_call_under_a_macro_with_no_semicolon_is_not_taken_for_an_attribute() {
+        let c = r"int __must_check g(void);
+static void f(int x) {
+    CHECK((x))
+    ASSERT_TRUE(!empty());
+}
+";
+        let found = sites("a.c", c);
+        for call in ["ASSERT_TRUE 4:5 in fn f", "empty 4:18 in fn f"] {
+            assert!(found.iter().any(|s| s == call), "{found:?}");
+        }
+    }
+
     /// A field chain thousands of links deep used to overflow the stack while its
     /// receiver was read; past the limit the call keeps its name and loses its
     /// qualifier, as any receiver it cannot read does.

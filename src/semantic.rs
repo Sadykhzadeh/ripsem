@@ -1124,10 +1124,56 @@ fn is_macro_list(list: &str) -> bool {
     any
 }
 
+/// Whether `statement`, a line with those above it that nothing has ended, reads as the head of a
+/// declaration: two words or more before its first `(`, as in `int f(`. A call, `CHECK(x)`, and a
+/// control statement, `if (x)` or `else if (x)`, do not.
+fn declares(statement: &str) -> bool {
+    let from = statement.rfind([';', '{', '}']).map_or(0, |at| at + 1);
+    let Some((head, _)) = statement[from..].split_once('(') else {
+        return false;
+    };
+    let mut words = head
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty());
+    let control = [
+        "if", "for", "while", "switch", "else", "catch", "do", "case", "return",
+    ];
+    !head.contains('=')
+        && words.next().is_some_and(|word| !control.contains(&word))
+        && words.next().is_some()
+}
+
+/// `line` without its comments. `open` says whether a `/*` is still to be closed.
+fn without_comments(line: &str, open: &mut bool) -> String {
+    let mut code = String::new();
+    let mut rest = line;
+    loop {
+        if *open {
+            let Some(end) = rest.find("*/") else {
+                return code;
+            };
+            rest = &rest[end + 2..];
+            *open = false;
+        }
+        let block = rest.find("/*");
+        match rest.find("//") {
+            Some(at) if block.is_none_or(|block| at < block) => return code + &rest[..at],
+            _ => {}
+        }
+        let Some(at) = block else {
+            return code + rest;
+        };
+        code.push_str(&rest[..at]);
+        code.push(' ');
+        rest = &rest[at + 2..];
+        *open = true;
+    }
+}
+
 /// Where the macros start that follow the parameters of a prototype on its line, as in
 /// `int f(int) __THROW;`. The `)` they follow closes a list that has a name before it, so a cast,
 /// `(int) __pa(x);`, is none.
-fn macros_after_parameters(line: &str) -> Option<usize> {
+fn macros_after_parameters(line: &str, statement: &str) -> Option<usize> {
     let mut open = Vec::new();
     for (at, b) in line.bytes().enumerate() {
         match b {
@@ -1141,7 +1187,11 @@ fn macros_after_parameters(line: &str) -> Option<usize> {
                 let named = before.ends_with(')')
                     || !matches!(name, "" | "return" | "if" | "while" | "for" | "switch");
                 let after = &line[at + 1..];
-                if named && after.starts_with([' ', '\t']) && is_macro_list(after) {
+                if named
+                    && after.starts_with([' ', '\t'])
+                    && is_macro_list(after)
+                    && declares(&format!("{statement}{}", &line[..=at]))
+                {
                     return Some(at + 1);
                 }
             }
@@ -1152,10 +1202,13 @@ fn macros_after_parameters(line: &str) -> Option<usize> {
 }
 
 /// `text` with the macros that trail a prototype replaced by spaces up to its `;`: those after the
-/// parameters on the same line, and a line of them under one that ends in `)`.
+/// parameters on the same line, and a line of them under one that ends in `)`. Either only where
+/// the statement they end [`declares`] something: the calls of a function body are left alone.
 fn blank_attributes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut previous = "";
+    let mut statement = String::new();
+    let mut comment = false;
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let trimmed = body.trim();
@@ -1166,11 +1219,13 @@ fn blank_attributes(text: &str) -> String {
             .filter(|_| !trimmed.starts_with('#'))
             .and_then(|end| {
                 let list = &body[..end];
-                let below =
-                    previous.ends_with(')') && body.starts_with([' ', '\t']) && is_macro_list(list);
+                let below = previous.ends_with(')')
+                    && body.starts_with([' ', '\t'])
+                    && is_macro_list(list)
+                    && declares(&statement);
                 let from = match below {
                     true => Some(0),
-                    false => macros_after_parameters(list),
+                    false => macros_after_parameters(list, &statement),
                 };
                 from.map(|from| (from, end))
             });
@@ -1184,6 +1239,14 @@ fn blank_attributes(text: &str) -> String {
         }
         if !trimmed.is_empty() {
             previous = trimmed;
+        }
+        let code = without_comments(body, &mut comment);
+        let code = code.trim_end();
+        if trimmed.is_empty() || trimmed.starts_with('#') || code.ends_with([';', '{', '}', ':']) {
+            statement.clear();
+        } else if !code.is_empty() {
+            statement.push_str(code);
+            statement.push(' ');
         }
     }
     out
