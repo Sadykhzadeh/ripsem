@@ -1618,6 +1618,7 @@ fn token_qualifier(node: &Node, text: &str) -> Vec<String> {
 /// A Rust struct built in the arguments of `vec!` or of an equality assertion, as
 /// `vec![Row { id: 1 }]`: a capitalized name and braces that open with a `field:`, which no block
 /// does. Other macros are left alone, as theirs can be patterns, those of `matches!` above all.
+/// The blocks written in these can hold patterns and declarations of their own.
 fn token_struct<'t>(
     node: &Node<'t>,
     parent: Node<'t>,
@@ -1626,21 +1627,40 @@ fn token_struct<'t>(
     if parent.kind() != "token_tree" || !text[node.byte_range()].starts_with(char::is_uppercase) {
         return None;
     }
-    node.next_sibling().filter(|g| {
+    let braces = node.next_sibling().filter(|g| {
         g.kind() == "token_tree"
             && text[g.byte_range()].starts_with('{')
             && g.named_child(0)
                 .and_then(|field| field.next_sibling())
                 .is_some_and(|colon| colon.kind() == ":")
     })?;
+    if node
+        .prev_sibling()
+        .is_some_and(|kw| matches!(kw.kind(), "struct" | "union"))
+    {
+        return None;
+    }
+    // What follows the braces of a pattern, or those around it, follows no value: the `=>` of an
+    // arm, its `|` or guard, the `=` of a `let`, the type of a parameter, the `in` of a `for`.
+    let mut closed = std::iter::successors(Some(braces), |at| {
+        at.parent().filter(|p| p.kind() == "token_tree")
+    });
+    if closed.any(|at| {
+        at.next_sibling().is_some_and(|next| {
+            // `in` is an identifier among the tokens of a macro.
+            matches!(next.kind(), "=>" | "=" | "|" | "if" | ":") || &text[next.byte_range()] == "in"
+        })
+    }) {
+        return None;
+    }
     let mut at = parent;
     while at.kind() == "token_tree" {
-        // `matches !` among the tokens: what follows holds a pattern.
+        // `matches !` or `assert_matches !` among the tokens: what follows holds a pattern.
         if at.prev_sibling().is_some_and(|bang| {
             bang.kind() == "!"
                 && bang
                     .prev_sibling()
-                    .is_some_and(|name| &text[name.byte_range()] == "matches")
+                    .is_some_and(|name| text[name.byte_range()].ends_with("matches"))
         }) {
             return None;
         }
@@ -2067,6 +2087,49 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn rust_patterns_and_declarations_in_those_macros_are_not_calls() {
+        for pattern in [
+            "match x { Row { id: 1 } => 1, _ => 2 }",
+            "match x { Some(Row { id: a }) => a, _ => 2 }",
+            "match x { Outer { row: Row { id: b } } => b }",
+            "match x { (Row { id: a }, _) => a }",
+            "match x { Row { id: 1 } | Row { id: 2 } => 0, _ => 1 }",
+            "match x { Row { id: n } if n > 0 => 1, _ => 0 }",
+            "{ let Row { id: a } = r; a }",
+            "{ let (Row { id: a }, b) = r; a }",
+            "if let Row { id: 1 } = r { 2 } else { 3 }",
+            "rows.map(|Row { id: n }| n)",
+            "{ for Row { id: n } in rows {} }",
+            "assert_matches!(x, Row { id: 1 })",
+            "debug_assert_matches!(x, Some(Row { id: 1 }))",
+            "{ struct Row { id: u8 } 0 }",
+        ] {
+            let src = format!("fn f() {{\nassert_eq!({pattern}, 0);\n}}\n");
+            let found = sites("a.rs", &src);
+            assert!(
+                !found.iter().any(|s| s.contains("Row ")),
+                "{pattern}: {found:?}"
+            );
+        }
+        for built in [
+            "match k { 1 => Row { id: 1 }, _ => other }",
+            "Row { id: 1 } == other",
+            "Row { id: 1 }.clone()",
+            "rows.map(|x| Row { id: x })",
+            "Some(Row { id: 1 })",
+            "if a { Row { id: 1 } } else { b }",
+            "Outer { row: Row { id: 1 } }",
+        ] {
+            let src = format!("fn f() {{\nassert_eq!({built}, x);\n}}\n");
+            let found = sites("a.rs", &src);
+            assert!(
+                found.iter().any(|s| s.starts_with("Row ")),
+                "{built}: {found:?}"
+            );
+        }
     }
 
     /// A field chain thousands of links deep used to overflow the stack while its

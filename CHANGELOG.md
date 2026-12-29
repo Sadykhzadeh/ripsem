@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `callers` and `callees` read a Rust struct built inside `vec!`, `assert_eq!` or `assert_ne!` with its fields written out, such as `Row` in `vec![Row { id: 1 }]`. Outside a macro it was already a call.
+- `callers` and `callees` read a Rust struct built inside `vec!`, `assert_eq!` or `assert_ne!` with its fields written out, such as `Row` in `vec![Row { id: 1 }]`. Outside a macro it was already a call. A pattern or a declaration in a block written there, such as a `match` arm, is not.
 - `callers` and `callees` read a Python call unpacked into `print` or `exec` after other arguments, such as `split` in `print(a, *line.split())`. They did not see it.
 - The MCP `outline` and `find_similar` tools say that the project's root, given as `.`, is a directory, and `outline` that an empty `path` is empty, as the commands do. They said `names no file`.
 - The MCP `symbol` and `find_similar` by name no longer slow down with the square of the files written just before the index was, as after a checkout the watch indexes at once. Each such file was searched for through the whole index; a `symbol` call over 5,000 of them took 176 ms and now takes 80, and over 20,000 took 1.3 s and now takes 0.28.
