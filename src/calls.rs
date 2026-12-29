@@ -1723,6 +1723,11 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
                 .or_else(|| node.named_child(0))?,
         );
     }
+    // TypeScript's grammar puts the `!` of `!on || this.drop!(w)` around the whole `||`; an
+    // operator is no callee without parentheses, so the call is of what stands last.
+    while node.kind() == "binary_expression" {
+        node = unwrap(node.child_by_field_name("right")?);
+    }
     // `(*fp)(2)` and `(self.f)()` call what the parentheses hold, and so does a
     // dereference in them.
     while node.kind() == "parenthesized_expression" {
@@ -3362,6 +3367,19 @@ mod tests {
             sites("a.rs", "fn f() {\n    (*fp)(2);\n    (*self.cb)(3);\n}\n"),
             ["fp 2:7 in fn f", "self::cb 3:12 in fn f"]
         );
+    }
+
+    #[test]
+    fn a_typescript_asserted_method_after_an_operator_is_called() {
+        let src =
+            "x = !on || this.drop!(w);\ny = a && b.c!(w);\nz = 1 + k!(w);\nv = (p || q)(w);\n";
+        for file in ["a.ts", "a.tsx"] {
+            assert_eq!(
+                sites(file, src),
+                ["this::drop 1:17 in -", "b::c 2:12 in -", "k 3:9 in -"],
+                "{file}"
+            );
+        }
     }
 
     #[test]
