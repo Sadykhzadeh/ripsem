@@ -1453,9 +1453,10 @@ impl Searcher {
         let Ok(listed) = walk::list(config) else {
             return false;
         };
-        let mut held: HashMap<&str, FileStat> = HashMap::new();
+        let mut held: HashMap<&str, (u64, FileStat)> = HashMap::new();
         for record in &self.index.records {
-            held.entry(record.path.as_str()).or_insert(record.stat);
+            held.entry(record.path.as_str())
+                .or_insert((record.file_hash, record.stat));
         }
         let left_out: HashMap<&str, FileStat> = self
             .index
@@ -1466,8 +1467,14 @@ impl Searcher {
         listed.iter().all(|(path, stat)| {
             let rel = relative(&config.root, path);
             match held.remove(rel.as_str()) {
-                Some(stored) if stored.trusts(stat) => true,
-                Some(stored) => stored == FileStat::UNKNOWN && self.holds_current(&rel),
+                Some((_, stored)) if stored.trusts(stat) => true,
+                // Not `holds_current`, which searches the records for the path:
+                // once for each file written just before the index was, that
+                // is a search of the whole index per file.
+                Some((hash, stored)) => {
+                    stored == FileStat::UNKNOWN
+                        && bytes_matching(&self.root, &rel, hash, stored).is_some()
+                }
                 None => left_out.get(rel.as_str()).is_some_and(|s| s.trusts(stat)),
             }
         }) && held.is_empty()
