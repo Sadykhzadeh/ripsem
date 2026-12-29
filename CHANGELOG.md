@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A search, `similar`, `symbol` or `callers` held to a scope, such as `-g 'tests/**'`, checks that some file passes it once per file, not once per chunk of code up to the first one that does. Over 20,000 files in 100,000 chunks, held to a directory that sorts last, `search` took 107 ms and now takes 89, and the MCP `search` tool took 38 ms and now takes 20.
 - `callers` and `callees` read a Rust struct built inside `vec!`, `assert_eq!` or `assert_ne!` with its fields written out, such as `Row` in `vec![Row { id: 1 }]`. Outside a macro it was already a call. A pattern or a declaration in a block written there, such as a `match` arm, is not.
 - `callers` and `callees` read the receiver of a Python method call starred into the first item of a list, or returned or yielded after other values, such as `self` in `[*self.rows()]`. The call was read without it, so `callers Table.rows` missed it.
 - `callers` and `callees` read a TypeScript call with a `!` that follows an operator, such as `this.drop` in `!on || this.drop!(w)`. They did not see it.

@@ -941,8 +941,10 @@ fn check_scope(
         anyhow::bail!(nothing_under(&mistyped));
     }
     let limited = scope.is_some() || !prefixes.is_empty();
-    let passes = |r: &Record| in_scope(&r.path, scope, prefixes);
-    if limited && !index.records.iter().any(passes) {
+    // Asked once for each run of records of one file: a glob costs far more
+    // than a comparison of two paths, and a file holds many records.
+    let mut files = index.records.chunk_by(|a, b| a.path == b.path);
+    if limited && !files.any(|file| in_scope(&file[0].path, scope, prefixes)) {
         anyhow::bail!(match scope {
             None => nothing_under(prefixes),
             Some(scope) => {
