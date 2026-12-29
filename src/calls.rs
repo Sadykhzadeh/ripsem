@@ -854,7 +854,12 @@ fn call_of<'t>(
         // A decorator's own call names the decorator, not a call made in the
         // body; the calls in its arguments are real calls and are kept.
         ("python", "call") if parent_kind != Some("decorator") => {
-            callee(node.child_by_field_name("function")?, text)
+            let mut function = node.child_by_field_name("function")?;
+            // In `print(a, *b.c())` the grammar puts the star on `b.c`, inside the call.
+            if function.kind() == "list_splat" {
+                function = function.named_child(0)?;
+            }
+            callee(function, text)
         }
         ("javascript" | "typescript" | "tsx", "call_expression")
             if parent_kind != Some("decorator") =>
@@ -2210,6 +2215,24 @@ mod tests {
         assert_eq!(
             sites("a.py", src),
             ["make_key 1:11 in -", "Store 5:10 in -"]
+        );
+    }
+
+    #[test]
+    fn python_a_call_starred_into_print_is_read() {
+        let src = "print(a, *b.c())\nprint(a, *f())\nprint(a, *x.y().z(), **d.e())\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "print 1:1 in -",
+                "b::c 1:13 in -",
+                "print 2:1 in -",
+                "f 2:11 in -",
+                "print 3:1 in -",
+                "x::y 3:13 in -",
+                "z 3:17 in -",
+                "d::e 3:26 in -",
+            ]
         );
     }
 

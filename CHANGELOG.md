@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `callers` and `callees` read a Python call unpacked into `print` or `exec` after other arguments, such as `split` in `print(a, *line.split())`. They did not see it.
 - The MCP `outline` and `find_similar` tools say that the project's root, given as `.`, is a directory, and `outline` that an empty `path` is empty, as the commands do. They said `names no file`.
 - The MCP server applies an edit of `.ripsem/config.toml` to its tools, as its watch already did. It kept the settings it started with, so after a file was added to `exclude` and `ripsem index` run, the next `symbol`, `outline` or `find_similar` put the file back into the index and answered from it.
 - `callers --depth` and the MCP `find_callers` with a depth, for a name nothing calls, say so from the tree they have already read, where they read and parsed every file that holds the name a second time to say it. Over 1,207 files, `callers` of a name declared once and called nowhere took 278 ms with `--depth 2` and now takes 182. The words are the ones a lookup without a depth gives.
