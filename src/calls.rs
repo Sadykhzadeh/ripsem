@@ -1706,6 +1706,7 @@ fn is_builtin_type(name: &str) -> bool {
 /// The name a callee expression ends in, and the qualifier before it. `None`
 /// when the callee is no name: `(f)()`, `handlers[i]()`, a closure in a field.
 fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
+    let asserted = node.kind() == "non_null_expression";
     let mut node = unwrap(node);
     // The grammar reads `await db.query<T>(sql)` as an await of `db.query`, applied to the
     // type arguments and the call, and `void api<T>(path)` or `!people.asks!(x)` the same
@@ -1725,7 +1726,7 @@ fn callee<'t>(node: Node<'t>, text: &str) -> Option<(Node<'t>, Vec<String>)> {
     }
     // TypeScript's grammar puts the `!` of `!on || this.drop!(w)` around the whole `||`; an
     // operator is no callee without parentheses, so the call is of what stands last.
-    while node.kind() == "binary_expression" {
+    while asserted && node.kind() == "binary_expression" {
         node = unwrap(node.child_by_field_name("right")?);
     }
     // `(*fp)(2)` and `(self.f)()` call what the parentheses hold, and so does a
@@ -2178,6 +2179,12 @@ static void f(int x) {
         for call in ["ASSERT_TRUE 4:5 in fn f", "empty 4:18 in fn f"] {
             assert!(found.iter().any(|s| s == call), "{found:?}");
         }
+    }
+
+    /// A C file that does not parse can have an operator where a callee stands.
+    #[test]
+    fn an_operator_read_as_a_c_callee_is_no_call_of_its_right_side() {
+        assert_eq!(sites("a.c", "((a<(b); ()\n"), [""; 0]);
     }
 
     /// A field chain thousands of links deep used to overflow the stack while its
