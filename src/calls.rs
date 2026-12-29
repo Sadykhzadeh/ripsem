@@ -1812,6 +1812,10 @@ fn chain_within(node: &Node, text: &str, depth: usize) -> Option<Vec<String>> {
         return chain_within(&base, text, depth + 1);
     }
     let mut node = unwrap(*node);
+    // In `[*b.c()]` the grammar puts the star on `b`, the receiver.
+    if node.kind() == "list_splat" {
+        node = node.named_child(0)?;
+    }
     // Parentheses do not change the receiver: `(new Store)` is a `Store`.
     while node.kind() == "parenthesized_expression" {
         let mut cursor = node.walk();
@@ -2369,6 +2373,20 @@ mod tests {
                 "x::y 3:13 in -",
                 "z 3:17 in -",
                 "d::e 3:26 in -",
+            ]
+        );
+    }
+
+    /// As the first item of a list, the grammar puts the star on the receiver.
+    #[test]
+    fn python_a_starred_method_call_keeps_its_receiver() {
+        let src = "[*self.rows()]\n[*a.b.c()]\ndef f():\n    return 1, *self.rows()\n";
+        assert_eq!(
+            sites("a.py", src),
+            [
+                "self::rows 1:8 in -",
+                "a::b::c 2:7 in -",
+                "self::rows 4:21 in fn f",
             ]
         );
     }
