@@ -744,6 +744,11 @@ fn ends_in(path: &str, end: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with("::"))
 }
 
+/// What makes two declarations of one name the same one.
+fn place<'a>(c: &Candidate<'a>) -> (&'a str, usize, &'a str) {
+    (c.path, c.declaration.start_line, &c.declaration.symbol.name)
+}
+
 fn same_place(a: &Candidate, b: &Candidate) -> bool {
     a.path == b.path && a.declaration == b.declaration
 }
@@ -811,6 +816,9 @@ pub struct Known<'a> {
     by_leaf: HashMap<&'a str, Vec<Candidate<'a>>>,
     /// The names of the types and modules it declares.
     types: HashSet<&'a str>,
+    /// Whether a name holds one declaration more than once, told on the first
+    /// call of it.
+    repeated: RefCell<HashMap<&'a str, bool>>,
 }
 
 impl<'a> Known<'a> {
@@ -839,7 +847,21 @@ impl<'a> Known<'a> {
                 family,
             });
         }
-        Known { by_leaf, types }
+        Known {
+            by_leaf,
+            types,
+            repeated: RefCell::default(),
+        }
+    }
+
+    /// Whether the declarations of `leaf`, which are `all`, hold one of them
+    /// twice. Looked for once and not at every call: a name such as `new` can
+    /// have tens of thousands of declarations.
+    fn repeats(&self, leaf: &'a str, all: &[Candidate<'a>]) -> bool {
+        *self.repeated.borrow_mut().entry(leaf).or_insert_with(|| {
+            let mut seen = HashSet::new();
+            !all.iter().all(|c| seen.insert(place(c)))
+        })
     }
 
     /// Whether `name`, written in the file `from`, is a type that neither the
@@ -880,7 +902,7 @@ impl<'a> Known<'a> {
             link,
             bang,
         } = call;
-        let Some(all) = self.by_leaf.get(without_raw_prefix(callee)) else {
+        let Some((&leaf, all)) = self.by_leaf.get_key_value(without_raw_prefix(callee)) else {
             return Resolved::External;
         };
         if sources.is_standard(qualifier, from, all) {
@@ -891,7 +913,7 @@ impl<'a> Known<'a> {
             Some("go") if matches!(qualifier, [package] if package == "C") => Some("c"),
             family => family,
         };
-        let mut seen = HashSet::new();
+        let mut seen = self.repeats(leaf, all).then(HashSet::new);
         let mut all: Vec<Candidate> = all
             .iter()
             .copied()
@@ -906,7 +928,7 @@ impl<'a> Known<'a> {
                             .last()
                             .is_some_and(|within| is_member_of(symbol, within))
             })
-            .filter(|c| seen.insert((c.path, c.declaration.start_line, &c.declaration.symbol.name)))
+            .filter(|c| seen.as_mut().is_none_or(|seen| seen.insert(place(c))))
             .collect();
         let pool = all.clone();
         // In Rust `s.load()` is a method, never the `load` of a module.
@@ -1262,6 +1284,18 @@ mod tests {
         assert_eq!(leads(&["crate", "old", "Store"]), to("c.rs", 2));
         assert_eq!(leads(&["crate", "Store"]), Resolved::Many(2));
         assert_eq!(leads(&["crate", "other"]), Resolved::Many(3));
+    }
+
+    #[test]
+    fn a_declaration_held_twice_is_one_place_at_every_call() {
+        let load = ("a.rs", declaration("fn", "load", 1, 3));
+        let save = ("a.rs", declaration("fn", "save", 4, 6));
+        let all = [load.clone(), save, load.clone()];
+        let index = Known::new(all.iter().map(|(p, d)| (*p, d)));
+        let to = Resolved::One((load.0.to_string(), load.1));
+        for _ in 0..2 {
+            assert_eq!(resolve(&index, "load", &[], "z.rs"), to);
+        }
     }
 
     #[test]
