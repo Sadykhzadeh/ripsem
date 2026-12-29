@@ -137,9 +137,17 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         {
             return Some(again);
         }
-        let words = blank_word_macros(&bare);
+        let words = blank_word_macros(&bare, false);
         if words != bare
             && let Some(again) = parser.parse(words.as_bytes(), None)
+            && !again.root_node().has_error()
+        {
+            return Some(again);
+        }
+        // Last, the names a file that still does not parse may hold as attributes of a prototype.
+        let attributed = blank_attributes(&blank_word_macros(&bare, true));
+        if attributed != words
+            && let Some(again) = parser.parse(attributed.as_bytes(), None)
             && !again.root_node().has_error()
         {
             return Some(again);
@@ -799,8 +807,11 @@ fn blank_bare_macros(text: &str) -> String {
                     .is_some_and(|l| l.trim_start().starts_with('{'))
         });
         let macro_name = macro_name || call;
-        if !name.is_empty() {
-            last = name;
+        // The comment after `PA_DOUBLE, /* double */` hides the comma the next name follows.
+        let code = name.split("/*").next().unwrap_or(name);
+        let code = code.split("//").next().unwrap_or(code).trim_end();
+        if !code.is_empty() && !code.starts_with('*') {
+            last = code;
         }
         if macro_name {
             out.extend(body.chars().map(|c| " ".repeat(c.len_utf8())));
@@ -882,8 +893,9 @@ fn is_macro_word(word: &str) -> bool {
 /// parameters (`backtracer(backtracer &&o) SPDLOG_NOEXCEPT;`), those in front of a declaration at
 /// the start of a line (`_LIBCPP_HIDE_FROM_ABI int f()`), and one between the type and the name of a
 /// function (`int FPDF_CALLCONV FPDF_Close()`), which may start the next line. Preprocessor lines
-/// are left alone.
-fn blank_word_macros(text: &str) -> String {
+/// are left alone. With `reserved`, a name the language reserves by its `__` counts too between the
+/// type and the name of a function, as in `int __must_check f(void)`.
+fn blank_word_macros(text: &str, reserved: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut lines = text.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
@@ -913,7 +925,10 @@ fn blank_word_macros(text: &str) -> String {
         let mut blank = vec![false; words.len()];
         let mut extra: Vec<(usize, usize)> = Vec::new();
         for (i, &(from, to)) in words.iter().enumerate() {
-            if !is_macro_word(&line[from..to]) {
+            // Elsewhere a name with `__` can be a type.
+            let dunder = reserved && line[from..to].starts_with("__");
+            let macro_word = is_macro_word(&line[from..to]);
+            if !macro_word && !dunder {
                 continue;
             }
             let before = line[..from].trim_end();
@@ -941,7 +956,7 @@ fn blank_word_macros(text: &str) -> String {
                     "typedef" | "static" | "inline" | "extern" | "virtual" | "friend"
                 )
                 && line[words[i - 1].1..from].trim().is_empty();
-            if ends_params && after.starts_with('(') {
+            if macro_word && ends_params && after.starts_with('(') {
                 let open = line.len() - after.len();
                 let mut depth = 0usize;
                 let close = line[open..].bytes().position(|b| {
@@ -965,6 +980,9 @@ fn blank_word_macros(text: &str) -> String {
                     .trim_matches([' ', '*'])
                     .is_empty()
                 && ((name_below && after.is_empty()) || after_word.is_some_and(names_function));
+            if !macro_word && !ends_type {
+                continue;
+            }
             if (after_keyword && named)
                 || ends_type
                 || (ends_params && closes)
@@ -1067,6 +1085,102 @@ fn blank_trailing_macros(text: &str) -> String {
             out.push_str(&line[keep..]);
         } else {
             out.push_str(line);
+        }
+        if !trimmed.is_empty() {
+            previous = trimmed;
+        }
+    }
+    out
+}
+
+/// Whether `list` is one macro or several written after a declaration: names in upper case, or ones
+/// the language reserves by their `__`, each with arguments or not, as in
+/// `__THROW __nonnull ((1))` or `WARN_UNUSED_RESULT CURL_PRINTF(1, 2)`.
+fn is_macro_list(list: &str) -> bool {
+    let mut rest = list.trim();
+    let mut any = false;
+    while !rest.is_empty() {
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let word = &rest[..end];
+        if !(word.len() >= 3 && word.starts_with("__") || is_macro_word(word)) {
+            return false;
+        }
+        any = true;
+        rest = rest[end..].trim_start();
+        if rest.starts_with('(') {
+            let mut depth = 0usize;
+            let Some(close) = rest.bytes().position(|b| {
+                depth += usize::from(b == b'(');
+                depth -= usize::from(b == b')');
+                depth == 0
+            }) else {
+                return false;
+            };
+            rest = rest[close + 1..].trim_start();
+        }
+    }
+    any
+}
+
+/// Where the macros start that follow the parameters of a prototype on its line, as in
+/// `int f(int) __THROW;`. The `)` they follow closes a list that has a name before it, so a cast,
+/// `(int) __pa(x);`, is none.
+fn macros_after_parameters(line: &str) -> Option<usize> {
+    let mut open = Vec::new();
+    for (at, b) in line.bytes().enumerate() {
+        match b {
+            b'(' => open.push(at),
+            b')' => {
+                let before = line[..open.pop()?].trim_end();
+                let name = before
+                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or("");
+                let named = before.ends_with(')')
+                    || !matches!(name, "" | "return" | "if" | "while" | "for" | "switch");
+                let after = &line[at + 1..];
+                if named && after.starts_with([' ', '\t']) && is_macro_list(after) {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `text` with the macros that trail a prototype replaced by spaces up to its `;`: those after the
+/// parameters on the same line, and a line of them under one that ends in `)`.
+fn blank_attributes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut previous = "";
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let trimmed = body.trim();
+        let blank = trimmed
+            .ends_with(';')
+            .then(|| body.rfind(';'))
+            .flatten()
+            .filter(|_| !trimmed.starts_with('#'))
+            .and_then(|end| {
+                let list = &body[..end];
+                let below =
+                    previous.ends_with(')') && body.starts_with([' ', '\t']) && is_macro_list(list);
+                let from = match below {
+                    true => Some(0),
+                    false => macros_after_parameters(list),
+                };
+                from.map(|from| (from, end))
+            });
+        match blank {
+            Some((from, to)) => {
+                out.push_str(&line[..from]);
+                out.extend(line[from..to].chars().map(|c| " ".repeat(c.len_utf8())));
+                out.push_str(&line[to..]);
+            }
+            None => out.push_str(line),
         }
         if !trimmed.is_empty() {
             previous = trimmed;

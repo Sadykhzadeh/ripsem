@@ -18,7 +18,7 @@ pub struct Chunk {
 /// Changes whenever the same file and settings would give other chunks or other
 /// terms for them, so an index cut by an older ripsem is cut again. A test pins
 /// it to the output.
-const REVISION: u32 = 169;
+const REVISION: u32 = 170;
 
 /// A line longer than this is cut into pieces of at most this many bytes. The
 /// models read about this much of a text, so a minified bundle on one line
@@ -460,7 +460,7 @@ mod tests {
         };
         assert_eq!(
             (REVISION, crate::fingerprint::content_hash(seen.as_bytes())),
-            (169, expected),
+            (170, expected),
             "{seen}"
         );
     }
@@ -2787,6 +2787,34 @@ mod cutting {
         assert_eq!(
             declared_labels("a.h", c),
             ["fn curl_mprintf", "fn dyn_add", "fn dyn_addf", "fn after"]
+        );
+    }
+
+    #[test]
+    fn c_prototypes_followed_or_split_by_reserved_and_project_macros_are_declared() {
+        let c = "extern int one (int __c) __THROW __nonnull ((1));\n\
+                 extern int two (void) __THROW __attribute_pure__;\n\
+                 extern char *three (char *__s)\n     __THROW __nonnull ((1)) __wur;\n\
+                 int four(void) __must_check;\n\
+                 int __must_check five(void);\n\
+                 int six(void) __acquires(&dev->lock);\n\
+                 int seven(void) MY_NOEXCEPT MY_PURE;\n\n\
+                 static int eight(void) { return (int) __pa(8); }\n";
+        assert_eq!(
+            declared_labels("a.h", c),
+            [
+                "fn one", "fn two", "fn three", "fn four", "fn five", "fn six", "fn seven",
+                "fn eight"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_member_of_a_c_enum_after_a_commented_one_is_declared_beside_a_macro_line() {
+        let c = "BEGIN_DECLS\n\nenum kind\n{\n  PA_INT,\t/* int */\n  PA_LAST\n};\n\nEND_DECLS\n";
+        assert_eq!(
+            declared_labels("a.h", c),
+            ["enum kind", "enum kind::PA_INT", "enum kind::PA_LAST"]
         );
     }
 
