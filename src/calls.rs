@@ -841,7 +841,9 @@ fn call_of<'t>(
         ("rust", "macro_invocation") => callee(node.child_by_field_name("macro")?, text),
         ("rust", "struct_expression") => callee(node.child_by_field_name("name")?, text),
         // `default` and `union` are keyword tokens inside a macro, not identifiers.
-        ("rust", "identifier" | "default" | "union") => token_call(node, parent_kind, text),
+        ("rust", "identifier" | "default" | "union") => {
+            token_call(node, parent_kind, text).or_else(|| token_struct(node, parent?, text))
+        }
         // `type(self).count = 1` reads as a type alias statement, `type (self).count = 1`: the call
         // is the keyword and the parenthesis after it.
         ("python", "type_alias_statement") => {
@@ -1595,6 +1597,11 @@ fn token_call<'t>(
     if !opens || node.prev_sibling().is_some_and(|p| p.kind() == "fn") {
         return None;
     }
+    Some((*node, token_qualifier(node, text)))
+}
+
+/// The names written before `node` among the tokens of a macro: `a.b.` or `a::b::`.
+fn token_qualifier(node: &Node, text: &str) -> Vec<String> {
     let mut qualifier = Vec::new();
     let mut at = *node;
     while let Some(sep) = at.prev_sibling().filter(|s| matches!(s.kind(), "::" | ".")) {
@@ -1605,7 +1612,46 @@ fn token_call<'t>(
         at = part;
     }
     qualifier.reverse();
-    Some((*node, qualifier))
+    qualifier
+}
+
+/// A Rust struct built in the arguments of `vec!` or of an equality assertion, as
+/// `vec![Row { id: 1 }]`: a capitalized name and braces that open with a `field:`, which no block
+/// does. Other macros are left alone, as theirs can be patterns, those of `matches!` above all.
+fn token_struct<'t>(
+    node: &Node<'t>,
+    parent: Node<'t>,
+    text: &str,
+) -> Option<(Node<'t>, Vec<String>)> {
+    if parent.kind() != "token_tree" || !text[node.byte_range()].starts_with(char::is_uppercase) {
+        return None;
+    }
+    node.next_sibling().filter(|g| {
+        g.kind() == "token_tree"
+            && text[g.byte_range()].starts_with('{')
+            && g.named_child(0)
+                .and_then(|field| field.next_sibling())
+                .is_some_and(|colon| colon.kind() == ":")
+    })?;
+    let mut at = parent;
+    while at.kind() == "token_tree" {
+        // `matches !` among the tokens: what follows holds a pattern.
+        if at.prev_sibling().is_some_and(|bang| {
+            bang.kind() == "!"
+                && bang
+                    .prev_sibling()
+                    .is_some_and(|name| &text[name.byte_range()] == "matches")
+        }) {
+            return None;
+        }
+        at = at.parent()?;
+    }
+    let of = at.child_by_field_name("macro")?;
+    let listed = matches!(
+        &text[of.byte_range()],
+        "vec" | "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne"
+    );
+    listed.then(|| (*node, token_qualifier(node, text)))
 }
 
 /// A Go predeclared type, which no index is named after.
@@ -2150,6 +2196,34 @@ mod tests {
                 "assert 4:5 in fn main",
                 "db::read 4:16 in fn main",
                 "is_some 4:35 in fn main",
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_structs_built_in_vec_and_equality_assertions_are_calls() {
+        let src = "fn f() {\n\
+                   let a = vec![Row { id: 1 }, db::Row { id: 2 }];\n\
+                   assert_eq!(x, Some(Shape::Square { side: 2 }));\n\
+                   assert!(matches!(x, Err { code: 1, .. }));\n\
+                   assert_eq!(matches!(x, Pat { a: 1 }), Ready {});\n\
+                   other!(Named { id: 1 });\n\
+                   let b = vec![if y == Limit { 1 } else { 2 }];\n}\n";
+        assert_eq!(
+            sites("a.rs", src),
+            [
+                "vec 2:9 in fn f",
+                "Row 2:14 in fn f",
+                "db::Row 2:33 in fn f",
+                "assert_eq 3:1 in fn f",
+                "Some 3:15 in fn f",
+                "Shape::Square 3:27 in fn f",
+                "assert 4:1 in fn f",
+                "matches 4:9 in fn f",
+                "assert_eq 5:1 in fn f",
+                "matches 5:12 in fn f",
+                "other 6:1 in fn f",
+                "vec 7:9 in fn f",
             ]
         );
     }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `callers` and `callees` read a Rust struct built inside `vec!`, `assert_eq!` or `assert_ne!` with its fields written out, such as `Row` in `vec![Row { id: 1 }]`. Outside a macro it was already a call.
 - `callers` and `callees` read a Python call unpacked into `print` or `exec` after other arguments, such as `split` in `print(a, *line.split())`. They did not see it.
 - The MCP `outline` and `find_similar` tools say that the project's root, given as `.`, is a directory, and `outline` that an empty `path` is empty, as the commands do. They said `names no file`.
 - The MCP server applies an edit of `.ripsem/config.toml` to its tools, as its watch already did. It kept the settings it started with, so after a file was added to `exclude` and `ripsem index` run, the next `symbol`, `outline` or `find_similar` put the file back into the index and answered from it.
