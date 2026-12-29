@@ -306,9 +306,13 @@ fn keep_current(config: &Config, watched: &mut Option<PathBuf>, watch: &impl Fn(
 /// exists. The server often starts before the first `ripsem index` finishes;
 /// once it has the index it only re-reads the file when it changes.
 ///
-/// `tried` holds the mtimes of the index and the config at the last failed
-/// attempt. Opening decodes the whole file and can fail for a lasting reason
-/// (another model, an older format), so a retry waits for either to change.
+/// `tried` holds the mtimes of the index and the config at the last attempt.
+/// Opening decodes the whole file and can fail for a lasting reason (another
+/// model, an older format), so a retry waits for either to change.
+///
+/// The watch reads the config again before each update, so an edit of it applies
+/// to the tools too: one that kept an old `exclude` would put a file back into
+/// the index. The model and backend stay those of the held index.
 ///
 /// `ripsem model` followed by `ripsem index` rebuilds the index for
 /// another model while the server runs. The held index cannot take it, so the
@@ -319,7 +323,20 @@ fn hold_the_index(
     tried: &mut Option<[Option<std::time::SystemTime>; 2]>,
     config: &mut Config,
 ) {
+    let mtime = |path: PathBuf| std::fs::metadata(path).and_then(|m| m.modified()).ok();
     if let Some(searcher) = session {
+        let edited = mtime(config.config_path());
+        if let Some(stamps) = tried
+            && stamps[1] != edited
+            && let Ok(fresh) = Config::load_again(&config.root, config)
+        {
+            stamps[1] = edited;
+            *config = Config {
+                backend: config.backend,
+                model: std::mem::take(&mut config.model),
+                ..fresh
+            };
+        }
         if searcher.refresh().is_ok() {
             return;
         }
@@ -332,7 +349,6 @@ fn hold_the_index(
             _ => return,
         }
     }
-    let mtime = |path: PathBuf| std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let stamps = [mtime(config.index_path()), mtime(config.config_path())];
     if stamps[0].is_none() || Some(stamps) == *tried {
         return;
@@ -4072,6 +4088,52 @@ mod tests {
             searcher.query("verify password", 5).unwrap()[0].path,
             "auth.rs"
         );
+    }
+
+    /// The watch reads the settings again before it updates the index, so the
+    /// tools have to as well: one that kept the settings the server started with
+    /// put an excluded file back into the index it was answering from.
+    #[cfg(feature = "treesitter")]
+    #[test]
+    fn a_setting_changed_while_the_server_runs_applies_to_its_tools() {
+        use crate::config::Backend;
+        use crate::testutil::TempDir;
+
+        let dir = TempDir::new();
+        dir.write("auth.rs", "fn authenticate(user) { verify password }");
+        dir.write("secret.rs", "fn secret(user) { verify password }");
+        let mut config = Config {
+            backend: Backend::Hash,
+            root: dir.path().canonicalize().unwrap(),
+            ..Default::default()
+        };
+        config.save().unwrap();
+        crate::testutil::stamp_mtime(&config.config_path());
+        pipeline::index_repo(&config, false).unwrap();
+
+        let mut session = None;
+        let mut tried = None;
+        hold_the_index(&mut session, &mut tried, &mut config);
+        dir.write(
+            ".ripsem/config.toml",
+            "backend = \"hash\"\nexclude = [\"secret.rs\"]\n",
+        );
+        pipeline::index_repo(&Config::load_again(&config.root, &config).unwrap(), false).unwrap();
+
+        hold_the_index(&mut session, &mut tried, &mut config);
+        let resp = handle(
+            &config,
+            session.as_ref(),
+            &req(
+                "tools/call",
+                json!({ "name": "symbol", "arguments": { "name": "secret" } }),
+            ),
+        )
+        .unwrap();
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("no declaration named secret"), "{text}");
+        let written = crate::index::Index::load(&config.index_path()).unwrap();
+        assert!(written.records.iter().all(|r| r.path != "secret.rs"));
     }
 
     /// outline and symbol are answered by the held index as search is, so an
