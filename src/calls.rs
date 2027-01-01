@@ -869,10 +869,26 @@ fn call_of<'t>(
             let function = node.child_by_field_name("function")?;
             // The grammar reads `await (await fetch(u)).json()` as a call of a function named
             // `await`; the keyword calls nothing.
-            if function.kind() == "identifier"
-                && &text[function.start_byte()..function.end_byte()] == "await"
-            {
+            let is_await = |n: Node| {
+                n.kind() == "identifier" && &text[n.start_byte()..n.end_byte()] == "await"
+            };
+            if is_await(function) {
                 return None;
+            }
+            // So `await (0, util.load)()` is read as a call of what `await(0, util.load)` returns:
+            // the function called is the last of what stands in those parentheses.
+            if function.kind() == "call_expression"
+                && function
+                    .child_by_field_name("function")
+                    .is_some_and(is_await)
+            {
+                let inside = function.child_by_field_name("arguments")?;
+                let mut cursor = inside.walk();
+                let last = inside
+                    .named_children(&mut cursor)
+                    .filter(|n| n.kind() != "comment")
+                    .last()?;
+                return callee(last, text);
             }
             callee(function, text)
         }
@@ -3286,6 +3302,22 @@ static void f(int x) {
             sites("A.java", java),
             ["Store 3:9 in fn A::f", "Store::load 3:17 in fn A::f"]
         );
+    }
+
+    #[test]
+    fn a_call_of_an_expression_in_parentheses_after_await_is_read() {
+        let src = "async function run(x) {\n  await (0, util.load)(x);\n  const a = (await (0, prompts.default)({ x })).a;\n  await (x.save)();\n  await (x || y)();\n}\n";
+        for file in ["a.js", "a.ts"] {
+            assert_eq!(
+                sites(file, src),
+                [
+                    "util::load 2:18 in fn run",
+                    "prompts::default 3:32 in fn run",
+                    "x::save 4:12 in fn run"
+                ],
+                "{file}"
+            );
+        }
     }
 
     #[test]
