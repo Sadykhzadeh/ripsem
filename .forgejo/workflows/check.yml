@@ -1,0 +1,56 @@
+# What has to pass before a merge on got.az, where this repository lives. The
+# rest, Windows, macOS, the oldest supported glibc and the advisories, runs from
+# .github/workflows once the mirror has taken the merge to GitHub, and so does
+# the release, from a `v*` tag.
+name: check
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: /opt/cargo
+  RUSTUP_HOME: /opt/rustup
+  # Jobs run as root here, and root can read a file no matter what its mode says,
+  # which is the opposite of what one of the tests is about.
+  AS_USER: setpriv --reuid=node --regid=node --init-groups env HOME=/home/node
+
+jobs:
+  check:
+    runs-on: docker
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable -c rustfmt -c clippy
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --all-features --all-targets --locked -- -D warnings
+
+      - name: Hand the checkout to an ordinary user
+        run: chown -R node:node . "$CARGO_HOME" "$RUSTUP_HOME"
+
+      - name: Test
+        run: $AS_USER cargo test --no-default-features --all-targets --locked
+
+      - name: Test pure-Rust features
+        run: $AS_USER cargo test --no-default-features --features treesitter,hnsw --all-targets --locked
+
+      - name: Minimum supported Rust version
+        run: |
+          $AS_USER rustup toolchain install 1.92 --profile minimal
+          $AS_USER cargo +1.92 check --locked --all-targets --all-features
