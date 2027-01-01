@@ -2875,6 +2875,23 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_after_an_annotation_does_not_become_the_first_line_of_a_declaration() {
+        let java = "@SuppressWarnings(\"serial\") // same version only\npublic class Store {\n    @Override // Reporter\n    /* kept */\n    public void load() {}\n}\n";
+        assert_eq!(
+            declared_lines("Store.java", java),
+            [
+                ("class Store".to_string(), 2, 6),
+                ("fn Store::load".to_string(), 5, 5),
+            ]
+        );
+        let csharp = "[Serializable] // old\npublic class Store\n{\n}\n";
+        assert_eq!(
+            declared_lines("Store.cs", csharp),
+            [("class Store".to_string(), 2, 4)]
+        );
+    }
+
+    #[test]
     fn a_declaration_starts_at_its_own_line_past_its_annotations_in_every_grammar() {
         let java = "@Service\n@Deprecated\npublic class Store {\n    @Override\n    public void load() {}\n}\n";
         assert_eq!(

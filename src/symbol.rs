@@ -107,7 +107,8 @@ fn first_row_past_annotations(node: &tree_sitter::Node) -> Option<usize> {
         let annotation = (kind.contains("annotation") && !kind.ends_with("declaration"))
             || kind.contains("attribute_")
             || kind.contains("decorator");
-        if !annotation {
+        // A comment after an annotation is no more the declaration than the annotation is.
+        if !annotation && !kind.contains("comment") {
             if cursor.goto_first_child() {
                 continue;
             }
