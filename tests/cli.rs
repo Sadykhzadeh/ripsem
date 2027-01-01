@@ -2230,6 +2230,38 @@ fn callers_and_callees_take_a_declaration_as_the_answers_print_it() {
     assert!(tool_text(&responses[0]).starts_with("src/auth.rs:7:23  fn check"));
 }
 
+/// A directory that is there and holds nothing indexed says why, when the
+/// reason is one that indexing again would not change.
+#[test]
+fn a_scope_the_walk_never_enters_says_what_keeps_it_out() {
+    let dir = TempDir::new();
+    dir.write(".gitignore", "vendor/\n");
+    dir.write("vendor/dep.rs", "fn dep() {}\n");
+    dir.write("src/a.rs", "fn a() {}\n");
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    // `.gitignore` is read only inside a repository.
+    std::fs::create_dir(dir.path.join(".git")).unwrap();
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let out = ripsem(&dir.path, &["search", "dep", "--in", "vendor"]);
+    assert!(
+        stderr(&out).contains("nothing is indexed under 'vendor': an ignore file leaves it out"),
+        "{}",
+        stderr(&out)
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("src", dir.path.join("link")).unwrap();
+        let out = ripsem(&dir.path, &["search", "a", "--in", "link"]);
+        assert!(
+            stderr(&out).contains("'link': it is a symbolic link or lies under one"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}
+
 /// `r#type` is how Rust writes the name `type`, so either finds it, alone or
 /// as a part of a qualified name.
 #[cfg(feature = "treesitter")]

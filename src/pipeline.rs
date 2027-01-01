@@ -945,7 +945,7 @@ fn check_scope(
     // than a comparison of two paths, and a file holds many records.
     let mut files = index.records.chunk_by(|a, b| a.path == b.path);
     if limited && !files.any(|file| in_scope(&file[0].path, scope, prefixes)) {
-        anyhow::bail!(match scope {
+        let message = match scope {
             None => nothing_under(prefixes),
             Some(scope) => {
                 let own = !scope.prefixes().is_empty() && !index.covers(scope);
@@ -954,7 +954,19 @@ fn check_scope(
                     false => scope.nothing_matches_under(prefixes),
                 }
             }
-        });
+        };
+        // One directory that is there and holds nothing indexed may be one
+        // the walk never enters, which indexing again would not change.
+        let mut asked: Vec<String> = scope.map_or(&[][..], Scope::prefixes).to_vec();
+        asked.extend_from_slice(prefixes);
+        asked.dedup();
+        match asked.as_slice() {
+            [one] if message == nothing_under(&asked) => match left_out(root, &root.join(one)) {
+                Some(why) => anyhow::bail!("{message}: {why}"),
+                None => anyhow::bail!(message),
+            },
+            _ => anyhow::bail!(message),
+        }
     }
     Ok(())
 }
@@ -2579,17 +2591,35 @@ fn innermost_span(index: &Index, own: &[usize], line: usize) -> Option<(usize, u
         .map(|d| (d.start_line, d.end_line))
 }
 
+const IGNORED: &str =
+    "an ignore file leaves it out (.gitignore, .ignore, .ripsemignore or git's exclude files)";
+
+/// Whether `path` is a symbolic link or lies under one below `root`.
+fn linked(root: &Path, path: &Path) -> bool {
+    path.ancestors()
+        .take_while(|at| *at != root)
+        .any(|at| at.is_symlink())
+}
+
+fn ignored(root: &Path, path: &Path) -> bool {
+    Config::load(root).is_ok_and(|config| walk::ignored(&config, path))
+}
+
+/// Why the walk never reaches `path`, when the path itself shows it.
+fn left_out(root: &Path, path: &Path) -> Option<&'static str> {
+    if linked(root, path) {
+        return Some("it is a symbolic link or lies under one, and links are not followed");
+    }
+    ignored(root, path).then_some(IGNORED)
+}
+
 /// The error for a path the index does not hold. A link or an ignore file is
 /// named as the reason, since indexing again changes neither. A file can also
 /// be left out for reasons its path does not show, so otherwise the message
 /// names them and the command that counts them.
 fn not_indexed(root: &Path, path: &str) -> anyhow::Error {
     let file = root.join(path);
-    let linked = file
-        .ancestors()
-        .take_while(|at| *at != root)
-        .any(|at| at.is_symlink());
-    if linked {
+    if linked(root, &file) {
         let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let advice = match file.canonicalize() {
             Ok(target) => match target.strip_prefix(&real_root) {
@@ -2602,10 +2632,8 @@ fn not_indexed(root: &Path, path: &str) -> anyhow::Error {
             "{path} is not in the index: it is a symbolic link or lies under one, and links are not followed; {advice}"
         );
     }
-    if Config::load(root).is_ok_and(|config| walk::ignored(&config, &file)) {
-        return anyhow::anyhow!(
-            "{path} is not in the index: an ignore file leaves it out (.gitignore, .ignore, .ripsemignore or git's exclude files)"
-        );
+    if ignored(root, &file) {
+        return anyhow::anyhow!("{path} is not in the index: {IGNORED}");
     }
     anyhow::anyhow!(
         "{path} is not in the index; check the path, or run `ripsem index` if the file is new. A file can also be left out when it is binary, minified, blank, over max_file_kb or matched by an exclude pattern; `ripsem index --dry-run` counts the files left out for each reason"

@@ -422,7 +422,7 @@ fn names_below_root(text: &str) -> bool {
         .any(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Whether an ignore file keeps the walk from the file at `path`: a
+/// Whether an ignore file keeps the walk from `path`, a file or a directory: a
 /// `.gitignore`, `.ignore`, `.ripsemignore` or git's own exclude files. The
 /// patterns of the config are not among them.
 pub fn ignored(config: &Config, path: &Path) -> bool {
@@ -432,7 +432,7 @@ pub fn ignored(config: &Config, path: &Path) -> bool {
     let target = path.to_path_buf();
     builder.filter_entry(move |entry| target.starts_with(entry.path()));
     let mut reached = builder.build();
-    path.is_file()
+    path.exists()
         && spelled_as_on_disk(&config.root, path)
         && !reached.any(|entry| entry.is_ok_and(|entry| entry.path() == path))
 }
