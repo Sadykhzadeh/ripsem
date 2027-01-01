@@ -6754,6 +6754,14 @@ fn callers_under_a_path_with_no_call_says_where_it_looked() {
             "{args:?}"
         );
     }
+    // The command it suggests is one a shell reads as a single name, so the
+    // kind the name was asked with is left off it.
+    let out = ripsem(&dir.path, &["callers", "fn save", "src"]);
+    assert!(
+        stdout(&out).ends_with("; `ripsem callers save` lists them\n"),
+        "{}",
+        stdout(&out)
+    );
     let asked = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"save","path":"src"}}}"#;
     let replies = mcp_once_indexed(&dir.path, &[asked]);
     assert_eq!(

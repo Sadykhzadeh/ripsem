@@ -2044,9 +2044,10 @@ pub(crate) fn no_calls_message(query: &crate::callers::Query, page: &pipeline::C
     let (name, callee) = (printable(&query.raw), printable(&query.callee));
     if let Some((paths, n)) = &page.elsewhere {
         return format!(
-            "no calls of {name} found under {}, but it is called {} elsewhere; `ripsem callers {name}` lists them",
+            "no calls of {name} found under {}, but it is called {} elsewhere; `ripsem callers {}` lists them",
             printable(paths),
-            plural(*n, "time")
+            plural(*n, "time"),
+            crate::callers::without_kind(&name)
         );
     }
     if page.otherwise_qualified > 0 {

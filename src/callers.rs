@@ -53,13 +53,7 @@ impl Query {
     /// parentheses of `load()`, as prose names a function, are left out.
     pub fn parse(raw: &str) -> Result<Query> {
         let name = without_parentheses(raw.trim());
-        // `fn Session::refresh`, as the answers print a declaration: a call has
-        // no kind, so the name after it is the one matched.
-        let bare = match name.split_once(' ') {
-            Some((kind, rest)) if KIND_LABELS.contains(&kind) => rest.trim_start(),
-            _ => name,
-        };
-        let mut segments: Vec<&str> = bare
+        let mut segments: Vec<&str> = without_kind(name)
             .split("::")
             .flat_map(|part| part.split('.'))
             .map(str::trim)
@@ -121,6 +115,15 @@ impl Query {
                 .iter()
                 .zip(want)
                 .all(|(have, want)| without_raw_prefix(have) == without_raw_prefix(want))
+    }
+}
+
+/// `Session::refresh` for `fn Session::refresh`, as the answers print a
+/// declaration: a call has no kind, so the name after it is the one matched.
+pub(crate) fn without_kind(name: &str) -> &str {
+    match name.split_once(' ') {
+        Some((kind, rest)) if KIND_LABELS.contains(&kind) => rest.trim_start(),
+        _ => name,
     }
 }
 
