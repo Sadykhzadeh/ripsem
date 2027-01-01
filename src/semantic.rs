@@ -498,6 +498,13 @@ fn blank_expansion_ends(text: &str) -> Option<String> {
                     }
                     at += 1;
                 }
+                // A brace in quotes closes nothing, as in `${t%%"{"*}`.
+                b'"' => {
+                    while !matches!(byte(at + 1), b'"' | b'\n') {
+                        at += 1 + usize::from(byte(at + 1) == b'\\');
+                    }
+                    at += 1;
+                }
                 b'{' => braces += 1,
                 b'}' if braces > 0 => braces -= 1,
                 b'}' => {

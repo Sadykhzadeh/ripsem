@@ -3987,6 +3987,18 @@ static void f(int x) {
     }
 
     #[test]
+    fn bash_a_brace_quoted_in_a_pattern_does_not_cost_the_test_its_bracket() {
+        for test in ["[ \"${t%%\"{\"*}\" = a ]", "[[ ${t%\"{\"} == a ]]"] {
+            let src = format!("f() {{\n  if {test}; then\n    g x\n  fi\n}}\ng() {{ :; }}\n");
+            let found = sites("a.sh", &src);
+            assert!(
+                found.contains(&"g 3:5 in fn f".to_string()),
+                "{test}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
     fn bash_a_negated_group_does_not_end_the_function_it_is_in() {
         let src = "main() {\n  if ! { check a && check b; }; then\n    warn\n  fi\n  after\n}\n";
         assert_eq!(
