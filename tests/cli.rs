@@ -2274,6 +2274,38 @@ fn a_scope_the_walk_never_enters_says_what_keeps_it_out() {
     }
 }
 
+/// A git hook runs with `GIT_DIR` and `GIT_INDEX_FILE` set, which would have git
+/// take the directory it is pointed at for the top of the work tree.
+#[test]
+fn since_gives_the_same_files_from_inside_a_git_hook() {
+    let dir = TempDir::new();
+    dir.write("proj/keep.rs", "fn keep() {}\n");
+    dir.write("proj/edit.rs", "fn edit() {}\n");
+    dir.write("proj/dep/nested.rs", "fn nested() {}\n");
+    let dep = dir.path.join("proj/dep");
+    let root = dir.path.join("proj");
+    git(&dep, &["init", "-q"]);
+    git(&dir.path, &["init", "-q"]);
+    ripsem(&root, &["init"]);
+    ripsem(&root, &["model", "backend", "hash"]);
+    git(&dir.path, &["add", "proj/keep.rs", "proj/edit.rs"]);
+    let author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    git(
+        &dir.path,
+        &[&author[..], &["commit", "-q", "-m", "one"]].concat(),
+    );
+    dir.write("proj/edit.rs", "fn edit_again() {}\n");
+
+    let out = ripsem_command()
+        .args(["search", "fn", "-l", "--since", "HEAD", "--sort", "path"])
+        .current_dir(&root)
+        .env("GIT_DIR", dir.path.join(".git"))
+        .env("GIT_INDEX_FILE", dir.path.join(".git/index"))
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), "dep/nested.rs\nedit.rs\n", "{}", stderr(&out));
+}
+
 /// `r#type` is how Rust writes the name `type`, so either finds it, alone or
 /// as a part of a qualified name.
 #[cfg(feature = "treesitter")]

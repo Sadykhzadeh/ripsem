@@ -13,9 +13,7 @@ pub fn changed_since(root: &Path, rev: &str) -> Result<HashSet<String>> {
         bail!("'{rev}' is not a revision");
     }
     let dir = crate::cli::show_path(root);
-    let probe = Command::new("git")
-        .arg("-C")
-        .arg(&dir)
+    let probe = command(&dir)
         .args(["rev-parse", "--is-inside-work-tree"])
         // The message is told apart below by its English wording.
         .env("LC_ALL", "C")
@@ -173,10 +171,31 @@ fn unknown_revision(dir: &str, rev: &str) -> anyhow::Error {
     }
 }
 
+/// `git -C dir`. A hook is run with variables that name the repository it runs
+/// for, under which git takes `dir` for the top of its work tree and answers
+/// for that repository inside a nested one. They are left out wherever git
+/// finds a repository from `dir` without them.
+fn command(dir: &str) -> Command {
+    const HOOK: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir);
+    if HOOK.iter().any(|name| std::env::var_os(name).is_some()) {
+        let mut probe = Command::new("git");
+        probe.arg("-C").arg(dir).args(["rev-parse", "--git-dir"]);
+        for name in HOOK {
+            probe.env_remove(name);
+        }
+        if probe.output().is_ok_and(|out| out.status.success()) {
+            for name in HOOK {
+                command.env_remove(name);
+            }
+        }
+    }
+    command
+}
+
 fn git(dir: &str, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    let output = command(dir)
         .args(args)
         .output()
         .context("could not run git")?;
