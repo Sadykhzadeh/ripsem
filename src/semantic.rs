@@ -92,6 +92,10 @@ pub fn parse(text: &str, spec: &LangSpec) -> Option<tree_sitter::Tree> {
         .flatten();
     let text = defined.as_deref().unwrap_or(text);
     let bash_text = defined.as_deref().unwrap_or(bash_text);
+    let ended = (spec.name == "bash")
+        .then(|| blank_expansion_ends(bash_text))
+        .flatten();
+    let bash_text = ended.as_deref().unwrap_or(bash_text);
     let tree = parser.parse(bash_text.as_bytes(), None)?;
     if spec.name == "rust" {
         return Some(open_item_macros(text, tree, &mut parser));
@@ -446,6 +450,67 @@ fn blank_negated_groups(text: &str) -> Option<String> {
             );
         if opens && word_start {
             out.get_or_insert_with(|| bytes.to_vec())[at] = b' ';
+        }
+    }
+    out.and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+/// The Bash grammar loses the function around a `]` that ends a pattern, as `"${path%]}"`, and
+/// around a `;` that ends an alternative value, as `${list:+$list;}`. `text` with each of those
+/// written as `_`, which keeps every byte offset and changes no call, or `None` when it has none.
+fn blank_expansion_ends(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    for (start, _) in text.match_indices("${") {
+        let mut at = start + 2;
+        let byte = |at: usize| bytes.get(at).copied().unwrap_or(b'\n');
+        if matches!(byte(at), b'#' | b'!') {
+            at += 1;
+        }
+        let name = at;
+        while byte(at).is_ascii_alphanumeric() || byte(at) == b'_' {
+            at += 1;
+        }
+        if at == name && matches!(byte(at), b'@' | b'*') {
+            at += 1;
+        }
+        if byte(at) == b'[' {
+            while !matches!(byte(at), b']' | b'\n') {
+                at += 1;
+            }
+            at += 1;
+        }
+        let pattern = matches!(byte(at), b'%' | b'/');
+        let alternative = byte(at) == b'+' || (byte(at) == b':' && byte(at + 1) == b'+');
+        if !pattern && !alternative {
+            continue;
+        }
+        let (mut braces, mut brackets) = (0usize, 0usize);
+        // The word is read to the `}` that closes the expansion, on the same line.
+        loop {
+            at += 1;
+            match byte(at) {
+                b'\n' => break,
+                b'\\' if byte(at + 1) != b']' => at += 1,
+                b'\'' => {
+                    while !matches!(byte(at + 1), b'\'' | b'\n') {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+                b'{' => braces += 1,
+                b'}' if braces > 0 => braces -= 1,
+                b'}' => {
+                    if alternative && byte(at - 1) == b';' && byte(at - 2) != b'\\' {
+                        out.get_or_insert_with(|| bytes.to_vec())[at - 1] = b'_';
+                    }
+                    break;
+                }
+                b'[' => brackets += 1,
+                b']' if brackets > 0 => brackets -= 1,
+                b']' if pattern => out.get_or_insert_with(|| bytes.to_vec())[at] = b'_',
+                _ => {}
+            }
         }
     }
     out.and_then(|bytes| String::from_utf8(bytes).ok())

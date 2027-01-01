@@ -3969,6 +3969,24 @@ static void f(int x) {
     }
 
     #[test]
+    fn bash_a_bracket_or_semicolon_ending_a_parameter_expansion_loses_no_call() {
+        for word in [
+            "\"${t%]}\"",
+            "\"${t%%\\]*}\"",
+            "\"${t/]/}\"",
+            "\"${c:+$c;}$d\"",
+            "\"${a[0]%]}\"",
+        ] {
+            let src = format!("f() {{\n  t={word}\n  g x\n}}\ng() {{ :; }}\n");
+            assert_eq!(
+                sites("a.sh", &src),
+                ["g 3:3 in fn f", ": 5:7 in fn g"],
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
     fn bash_a_negated_group_does_not_end_the_function_it_is_in() {
         let src = "main() {\n  if ! { check a && check b; }; then\n    warn\n  fi\n  after\n}\n";
         assert_eq!(
