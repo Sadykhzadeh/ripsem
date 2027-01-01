@@ -572,7 +572,8 @@ mod tests {
         assert!(last_failure(&config.root).is_none());
 
         let (tx, reports) = channel();
-        let (_events, incoming) = channel();
+        // No event will come, so the watch ends after the first index.
+        let (_, incoming) = channel();
         let watched = config.clone();
         std::thread::spawn(move || {
             let _ = follow(
@@ -585,9 +586,7 @@ mod tests {
                 |_| {},
             );
         });
-        let (failed, line) = reports
-            .recv_timeout(Duration::from_secs(20))
-            .expect("a report of the failure");
+        let (failed, line) = reports.recv().expect("a report of the failure");
         assert!(failed, "reported as a failure: {line}");
         assert!(line.contains("is not a directory"), "{line}");
 
@@ -633,8 +632,9 @@ mod tests {
                 |_| {},
             );
         });
-        let wait = Duration::from_secs(20);
-        let first = reports.recv_timeout(wait).expect("a report of the failure");
+        // Waits as long as the watch takes: a loaded machine can hold an index
+        // of two files up for longer than any bound worth setting.
+        let first = reports.recv().expect("a report of the failure");
         assert!(first.contains("failed"), "{first}");
 
         std::fs::remove_dir(dir.path().join(".ripsem/index.bin")).unwrap();
@@ -644,7 +644,10 @@ mod tests {
                 Event::new(EventKind::Create(CreateKind::File)).add_path(dir.path().join("b.rs"))
             ))
             .unwrap();
-        let next = reports.recv_timeout(wait).expect("a report of the reindex");
+        // The watch ends once it has seen the last event, so a reindex it never
+        // reports fails the line below instead of leaving it waiting.
+        drop(events);
+        let next = reports.recv().expect("a report of the reindex");
         assert!(next.starts_with("reindexed"), "{next}");
         assert!(dir.path().join(".ripsem/index.bin").is_file());
     }
