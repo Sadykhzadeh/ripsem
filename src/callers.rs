@@ -23,13 +23,43 @@ pub struct Query {
     pub qualifier: Vec<String>,
 }
 
+/// The kinds the answers print before a declaration's name.
+const KIND_LABELS: &[&str] = &[
+    "class",
+    "concept",
+    "const",
+    "enum",
+    "event",
+    "fn",
+    "impl",
+    "interface",
+    "macro",
+    "mod",
+    "object",
+    "property",
+    "record",
+    "static",
+    "struct",
+    "trait",
+    "type",
+    "union",
+    "val",
+    "var",
+];
+
 impl Query {
     /// Splits `Index::load`, `module.load` or `load` into its segments. Each
     /// segment must be a name, so `Index::` or `::load` is refused. The empty
     /// parentheses of `load()`, as prose names a function, are left out.
     pub fn parse(raw: &str) -> Result<Query> {
         let name = without_parentheses(raw.trim());
-        let mut segments: Vec<&str> = name
+        // `fn Session::refresh`, as the answers print a declaration: a call has
+        // no kind, so the name after it is the one matched.
+        let bare = match name.split_once(' ') {
+            Some((kind, rest)) if KIND_LABELS.contains(&kind) => rest.trim_start(),
+            _ => name,
+        };
+        let mut segments: Vec<&str> = bare
             .split("::")
             .flat_map(|part| part.split('.'))
             .map(str::trim)

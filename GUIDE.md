@@ -345,7 +345,7 @@ declaration either is usually misspelt. `-q` exits 1 in both cases and `--json`
 prints `[]`.
 
 The match is by name, not by type: `open` on two types gives the calls of
-both. A qualifier narrows it. `Index::load` and `module.load` keep the calls
+both. The kind the answers print before a name, as in `fn Session::refresh`, may be left on it. A qualifier narrows it. `Index::load` and `module.load` keep the calls
 whose path or receiver ends in `Index` or `module`, so `crate::index::Index::load`
 matches. A call through the type it sits in is read as a call of that type, so
 `Self::load()` in Rust, `cls.load()` and `self.load()` in Python, `this.load()` in JavaScript, TypeScript, Java, C#, Kotlin and Scala, `s.load()` in a Go method with receiver `s`, and `self::load()` or `static::load()` in PHP

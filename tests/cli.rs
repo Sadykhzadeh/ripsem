@@ -2196,6 +2196,40 @@ fn symbol_and_similar_take_a_declaration_as_the_answers_print_it() {
     );
 }
 
+/// `callers` and `callees` take the same label, as `symbol` does.
+#[cfg(feature = "treesitter")]
+#[test]
+fn callers_and_callees_take_a_declaration_as_the_answers_print_it() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session;\n\nimpl Session {\n    fn refresh() { check(); }\n}\n\nfn check() { Session::refresh(); }\n",
+    );
+    ripsem(&dir.path, &["init"]);
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    for (command, line) in [
+        ("callers", "src/auth.rs:7:23  fn check\n"),
+        (
+            "callees",
+            "src/auth.rs:4:20  check  ->  src/auth.rs:7  fn check\n",
+        ),
+    ] {
+        let out = ripsem(&dir.path, &[command, "fn Session::refresh"]);
+        assert!(
+            stdout(&out).starts_with(line),
+            "{command}: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find_callers","arguments":{"name":"fn Session::refresh"}}}"#;
+    let responses = mcp_once_indexed(&dir.path, &[call]);
+    assert!(tool_text(&responses[0]).starts_with("src/auth.rs:7:23  fn check"));
+}
+
 /// `r#type` is how Rust writes the name `type`, so either finds it, alone or
 /// as a part of a qualified name.
 #[cfg(feature = "treesitter")]
