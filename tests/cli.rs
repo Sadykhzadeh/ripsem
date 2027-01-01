@@ -2263,6 +2263,14 @@ fn a_scope_the_walk_never_enters_says_what_keeps_it_out() {
             "{}",
             stderr(&out)
         );
+        // One that points nowhere is there too, not a misspelt path.
+        std::os::unix::fs::symlink("gone", dir.path.join("dangling")).unwrap();
+        let out = ripsem(&dir.path, &["search", "a", "--in", "dangling"]);
+        assert!(
+            stderr(&out).contains("'dangling': it is a symbolic link or lies under one"),
+            "{}",
+            stderr(&out)
+        );
     }
 }
 

@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `symbol`, `similar`, `callees` and their MCP tools find `fn Session.refresh`, a kind before a dotted name, as they find `Session.refresh` and `fn Session::refresh`.
-- `--in` (and the MCP `path`) held to a directory that an ignore file leaves out, or to a symbolic link, says that this is why nothing is indexed under it. It said only that nothing was.
+- `--in` (and the MCP `path`) held to a directory that an ignore file leaves out, or to a symbolic link, even one that points nowhere, says that this is why nothing is indexed under it. It said only that nothing was.
 - `callers`, `callees` and the MCP `find_callers` and `find_callees` take a declaration as the answers print it, `fn Session::refresh`, as `symbol` and `similar` do. They refused it as not a function name.
 - A search, `similar`, `symbol` or `callers` held to a scope, such as `-g 'tests/**'`, checks that some file passes it once per file, not once per chunk of code up to the first one that does. Over 20,000 files in 100,000 chunks, held to a directory that sorts last, `search` took 107 ms and now takes 89, and the MCP `search` tool took 38 ms and now takes 20.
 - `callers` and `callees` read a Rust struct built inside `vec!`, `assert_eq!` or `assert_ne!` with its fields written out, such as `Row` in `vec![Row { id: 1 }]`. Outside a macro it was already a call. A pattern or a declaration in a block written there, such as a `match` arm, is not.

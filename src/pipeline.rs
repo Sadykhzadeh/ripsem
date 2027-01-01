@@ -934,7 +934,8 @@ fn check_scope(
         .map_or(&[][..], Scope::prefixes)
         .iter()
         .chain(prefixes)
-        .filter(|prefix| !indexed(prefix) && !root.join(prefix).exists())
+        // A link that points nowhere is on disk too, and is told below.
+        .filter(|prefix| !indexed(prefix) && root.join(prefix).symlink_metadata().is_err())
         .cloned()
         .collect();
     if !mistyped.is_empty() {
