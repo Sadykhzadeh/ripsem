@@ -2178,6 +2178,10 @@ fn symbol_and_similar_take_a_declaration_as_the_answers_print_it() {
             "src/auth.rs:4-4  fn Session::refresh\n",
         ),
         ("fn refresh", "src/auth.rs:4-4  fn Session::refresh\n"),
+        (
+            "fn Session.refresh",
+            "src/auth.rs:4-4  fn Session::refresh\n",
+        ),
         ("struct Session", "src/auth.rs:1-1  struct Session\n"),
         ("fn r#type", "src/auth.rs:7-7  fn r#type\n"),
         ("struct refresh", ""),
