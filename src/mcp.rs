@@ -622,7 +622,8 @@ fn symbol_schema() -> Value {
             "kind": { "type": "string" },
             "symbol": { "type": "string" },
             "start_line": { "type": "integer", "minimum": 1 },
-            "end_line": { "type": "integer", "minimum": 1 }
+            "end_line": { "type": "integer", "minimum": 1 },
+            "code": { "type": ["string", "null"], "description": "The declaration's lines, when `code` asked for them." }
         },
         "required": ["path", "kind", "symbol", "start_line", "end_line"]
     });
@@ -638,7 +639,7 @@ fn symbol_schema() -> Value {
             },
             "required": ["declarations"]
         },
-        "description": format!("Find where a function, type or other declaration with this name is defined in this repository, with the file and line range of each one. Use it when you know a name and want its definition rather than the places that use it: `refresh` finds `fn Session::refresh`, and `Session::refresh` finds only that one. `path`, `lang`, `glob` and `since` narrow the answer as they do for `search`; of a name with more than {MAX_LIMIT} declarations, the first {MAX_LIMIT} are listed with how many are left out. For a question with no name in hand, use `search`."),
+        "description": format!("Find where a function, type or other declaration with this name is defined in this repository, with the file and line range of each one. Use it when you know a name and want its definition rather than the places that use it: `refresh` finds `fn Session::refresh`, and `Session::refresh` finds only that one. `path`, `lang`, `glob` and `since` narrow the answer as they do for `search`; of a name with more than {MAX_LIMIT} declarations, the first {MAX_LIMIT} are listed with how many are left out. Set `code` to read the definitions in the same call instead of opening the files. For a question with no name in hand, use `search`."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -646,7 +647,8 @@ fn symbol_schema() -> Value {
                 "path": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Optional subdirectory (relative to the repo) to limit the declarations to, e.g. 'src/embed'; a list keeps those under any of them." },
                 "lang": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only files of these languages or extensions, e.g. 'rust' or ['py', 'ts']; a '!' before a name leaves it out, e.g. '!json'. A file is matched by its name, so a script with no extension is not taken by 'bash'." },
                 "glob": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Only paths matching these globs; a leading ! excludes, e.g. ['*.rs', '!*_test.rs']." },
-                "since": { "type": "string", "description": "Only files that differ from this git revision, as the working tree has them: committed, staged and unstaged changes and untracked files. Use 'main' to review a branch. Needs a git repository." }
+                "since": { "type": "string", "description": "Only files that differ from this git revision, as the working tree has them: committed, staged and unstaged changes and untracked files. Use 'main' to review a branch. Needs a git repository." },
+                "code": { "type": "boolean", "default": false, "description": format!("Also return the code of each declaration listed, up to {CODE_BYTES} bytes in all; where it is cut, the answer says which lines are left to read. Default false.") }
             },
             "required": ["name"],
             "additionalProperties": false
@@ -1853,6 +1855,10 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
             // would fill the context of the agent that asked.
             let left_out = found.len().saturating_sub(MAX_LIMIT);
             found.truncate(MAX_LIMIT);
+            let code = match call.code {
+                true => bounded_code(&config.root, &found),
+                false => Vec::new(),
+            };
             let unread = call.scope.as_ref().and_then(Scope::without_grammar);
             let mut text = if let (true, Some(why)) = (found.is_empty(), unread) {
                 format!(
@@ -1869,14 +1875,23 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
             } else {
                 found
                     .iter()
-                    .map(|(path, d)| {
-                        format!(
+                    .enumerate()
+                    .map(|(i, (path, d))| {
+                        let mut entry = format!(
                             "{}:{}-{}  {}",
                             crate::cli::printable(path),
                             d.start_line,
                             d.end_line,
                             crate::cli::printable(&d.symbol.label())
-                        )
+                        );
+                        if let Some(Some(code)) = code.get(i) {
+                            for line in code.lines() {
+                                entry.push('\n');
+                                entry.push_str(&crate::cli::printable(line));
+                            }
+                            entry.push('\n');
+                        }
+                        entry
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -1887,16 +1902,55 @@ fn symbol(config: &Config, session: Option<&pipeline::Searcher>, id: Value, args
                     crate::cli::plural(left_out, "more declaration")
                 ));
             }
-            let rows: Vec<Value> = found
+            let mut rows: Vec<Value> = found
                 .iter()
                 .map(|(path, d)| crate::cli::definition_row(path, d))
                 .collect();
+            for (row, code) in rows.iter_mut().zip(code) {
+                row["code"] = json!(code);
+            }
             let mut result = declarations_result(id, text, rows);
             result["result"]["structuredContent"]["left_out"] = json!(left_out);
             result
         }
         Err(e) => tool_error(id, &e),
     }
+}
+
+/// How much code one `symbol` answer holds, over all its declarations: a class
+/// can run to thousands of lines, and they would fill the context of the agent
+/// that asked.
+const CODE_BYTES: usize = 24_000;
+
+/// The code of each declaration, whole lines of it while [`CODE_BYTES`] lasts.
+/// What is cut ends in a line saying which lines are left to read.
+fn bounded_code(
+    root: &Path,
+    found: &[(String, crate::symbol::Declaration)],
+) -> Vec<Option<String>> {
+    let mut left = CODE_BYTES;
+    crate::cli::declared_code(root, found)
+        .into_iter()
+        .zip(found)
+        .map(|(code, (path, d))| {
+            let code = code?;
+            let mut shown = String::new();
+            for (i, line) in code.split('\n').enumerate() {
+                if line.len() + 1 > left {
+                    let next = d.start_line + i;
+                    shown.push_str(&format!("... cut here; read {path}:{next}-{}", d.end_line));
+                    // Nothing shorter further on fills the gap this line left.
+                    left = 0;
+                    return Some(shown);
+                }
+                left -= line.len() + 1;
+                shown.push_str(line);
+                shown.push('\n');
+            }
+            shown.pop();
+            Some(shown)
+        })
+        .collect()
 }
 
 /// The answer of a tool that lists declarations: the text the model reads and
@@ -1917,9 +1971,10 @@ fn declarations_result(id: Value, text: String, rows: Vec<Value>) -> Value {
 struct SymbolCall {
     name: String,
     scope: Option<Scope>,
+    code: bool,
 }
 
-const SYMBOL_ARGUMENTS: [&str; 5] = ["name", "path", "lang", "glob", "since"];
+const SYMBOL_ARGUMENTS: [&str; 6] = ["name", "path", "lang", "glob", "since", "code"];
 
 fn parse_symbol(args: &Value, root: &Path) -> Result<SymbolCall> {
     let args = args
@@ -1929,7 +1984,9 @@ fn parse_symbol(args: &Value, root: &Path) -> Result<SymbolCall> {
         .keys()
         .find(|k| !SYMBOL_ARGUMENTS.contains(&k.as_str()))
     {
-        bail!("unknown argument '{name}'; the arguments are name, path, lang, glob and since");
+        bail!(
+            "unknown argument '{name}'; the arguments are name, path, lang, glob, since and code"
+        );
     }
     let given = |name: &str| args.get(name).filter(|v| !v.is_null());
     let name = match given("name") {
@@ -1953,7 +2010,12 @@ fn parse_symbol(args: &Value, root: &Path) -> Result<SymbolCall> {
         &strings("glob", given("glob"))?,
         since,
     )?;
-    Ok(SymbolCall { name, scope })
+    let code = match given("code") {
+        None => false,
+        Some(Value::Bool(code)) => *code,
+        Some(other) => bail!("'code' must be true or false, not {other}"),
+    };
+    Ok(SymbolCall { name, scope, code })
 }
 
 /// The file named by the arguments of `outline`, as an index path.

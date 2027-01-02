@@ -114,6 +114,7 @@ It adds an MCP server and a short note that tells the agent when to use it.
 | --- | --- |
 | Where is the code that does this? | `ripsem search "check the password"` |
 | Where is this defined? | `ripsem symbol refresh` |
+| What does its code say? | `ripsem symbol refresh --code` |
 | Who calls it? | `ripsem callers refresh` |
 | What does it call? | `ripsem callees refresh` |
 | What else looks like this code? | `ripsem similar src/auth.rs:40-72` |

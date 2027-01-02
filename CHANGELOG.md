@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `symbol --code` prints the code of each declaration under its place, and with `--json` gives it as `code`. The MCP `symbol` tool does the same with `code: true`, up to 24,000 bytes in an answer, so an agent reads a definition in one call instead of finding it and then reading the file.
 - `symbol`, `similar`, `callees` and their MCP tools find `fn Session.refresh`, a kind before a dotted name, as they find `Session.refresh` and `fn Session::refresh`.
 - `--in` (and the MCP `path`) held to a directory that an ignore file leaves out, or to a symbolic link, even one that points nowhere, says that this is why nothing is indexed under it. It said only that nothing was.
 - `--since` run from a git hook names the files that changed. A hook is given `GIT_DIR` and `GIT_INDEX_FILE`, under which a project below the top of its repository, or in a linked worktree, had every file taken for changed, or the lookup failed with `git ls-files failed`.

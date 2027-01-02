@@ -186,6 +186,7 @@ pub enum Command {
     /// unless a changed file has to be embedded again.
     #[command(after_long_help = "Examples:
   ripsem symbol refresh
+  ripsem symbol Session::refresh --code
   ripsem symbol refresh --in src --lang rust
   ripsem symbol Session::refresh --json | jq -r '.[].path'")]
     Symbol {
@@ -504,6 +505,12 @@ pub struct SymbolOpts {
     /// Cannot be combined with `--json`, `--vimgrep` or `-q`.
     #[arg(short = 'l', long, conflicts_with_all = ["json", "quiet", "vimgrep"])]
     files_with_matches: bool,
+    /// Print the code of each declaration under it, all of its lines as the
+    /// file has them now, so that the definition is read without opening the
+    /// file. With `--json` each row has it as `code`. Cannot be combined with
+    /// `-q`, `--vimgrep` or `-l`.
+    #[arg(long, conflicts_with_all = ["quiet", "vimgrep", "files_with_matches"])]
+    code: bool,
     /// With `-l`, end each path with a NUL byte instead of a line break, for
     /// `xargs -0`, as `search -0` does. Requires `-l`, so it cannot be
     /// combined with `--json`, `--vimgrep` or `-q` either.
@@ -1778,11 +1785,18 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
     if opts.quiet {
         std::process::exit(i32::from(found.is_empty()));
     }
+    let code = match opts.code {
+        true => declared_code(&config.root, &found),
+        false => Vec::new(),
+    };
     if opts.json {
-        let rows: Vec<Value> = found
+        let mut rows: Vec<Value> = found
             .iter()
             .map(|(path, d)| definition_row(path, d))
             .collect();
+        for (row, code) in rows.iter_mut().zip(code) {
+            row["code"] = json!(code);
+        }
         out!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(());
     }
@@ -1824,7 +1838,7 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
         }
         return Ok(());
     }
-    for (path, d) in &found {
+    for (i, (path, d)) in found.iter().enumerate() {
         out!(
             "{}:{}-{}  {}",
             printable(path),
@@ -1832,8 +1846,45 @@ fn cmd_symbol(root: &Path, name: &str, opts: &SymbolOpts) -> Result<()> {
             d.end_line,
             printable(&d.symbol.label())
         );
+        if let Some(code) = code.get(i) {
+            for line in code.as_deref().unwrap_or_default().lines() {
+                out!("    {}", printable(line));
+            }
+            out!();
+        }
     }
     Ok(())
+}
+
+/// The lines of each declaration as its file has them, None for a file that
+/// can no longer be read or has become too short to hold them.
+pub(crate) fn declared_code(
+    root: &Path,
+    found: &[(String, crate::symbol::Declaration)],
+) -> Vec<Option<String>> {
+    // The declarations of one file are next to each other, so it is read once.
+    found
+        .chunk_by(|a, b| a.0 == b.0)
+        .flat_map(|of_one_file| {
+            // The index is data on disk, and a repository can ship one: a
+            // path that leaves the root is not read.
+            let path = Path::new(&of_one_file[0].0);
+            let inside = path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            let bytes = match inside {
+                true => std::fs::read(root.join(path)).unwrap_or_default(),
+                false => Vec::new(),
+            };
+            let text = walk::decode_text(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            let code = of_one_file.iter().map(|(_, d)| {
+                let span = d.start_line.checked_sub(1)?..d.end_line;
+                lines.get(span).map(|lines| lines.join("\n"))
+            });
+            code.collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// What an answer that finds no declaration of a name adds when the name is
@@ -3388,6 +3439,28 @@ mod tests {
         );
         assert_eq!(printable("a\u{2066}b\u{2069}"), "a\\u{2066}b\\u{2069}");
         assert!(matches!(printable("tab\tand \u{e9}"), Cow::Borrowed(_)));
+    }
+
+    /// The index is data on disk and a repository can ship one, so a path in
+    /// it that leaves the root is not read.
+    #[test]
+    fn declared_code_reads_nothing_outside_the_root() {
+        let dir = crate::testutil::TempDir::new();
+        dir.write("outside.rs", "fn secret() {}\n");
+        dir.write("root/inside.rs", "fn shown() {}\n");
+        let declaration = crate::symbol::Declaration {
+            symbol: crate::symbol::Symbol::heading("x".into()),
+            start_line: 1,
+            end_line: 1,
+        };
+        let found = [
+            ("../outside.rs".to_string(), declaration.clone()),
+            ("inside.rs".to_string(), declaration),
+        ];
+        assert_eq!(
+            declared_code(&dir.path().join("root"), &found),
+            [None, Some("fn shown() {}".to_string())]
+        );
     }
 
     #[test]

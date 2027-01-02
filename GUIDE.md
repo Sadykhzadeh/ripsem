@@ -315,6 +315,9 @@ name as the text. `-l` lists each file that declares the name once, and with
 `-t`/`--lang`, `-g`/`--glob` and `--since` keep only the declarations in files
 that `search` would keep with the same filters, so `ripsem symbol refresh --in
 src --lang rust` names the Rust definitions under `src`.
+`--code` prints each declaration's lines under it, indented by four spaces, so
+`ripsem symbol Session::refresh --code` reads a definition without opening the
+file. It cannot be combined with `-q`, `-l` or `--vimgrep`.
 
 `ripsem callers <NAME> [PATH...]` lists where a function or method is called:
 each call as `path:line:column`, the function it sits in, and its line. The
@@ -521,6 +524,10 @@ An array of the declarations with the name, in path and line order:
 | `symbol` | string | The declaration's qualified name, such as `Session::refresh`. |
 | `start_line` | number | The line the declaration starts on, past any annotation, attribute or decorator above it, 1-based. |
 | `end_line` | number | The last line of the declaration, 1-based and inclusive. |
+
+With `--code` each object also has `code`, a string: the lines from `start_line`
+to `end_line` as the file has them, or `null` for a file that can no longer be
+read.
 
 ### `callers`
 
@@ -745,7 +752,10 @@ The `symbol` tool is `ripsem symbol` for MCP clients: a `name`, whole or its
 last part, returns the file and line range of each declaration with that name,
 as text and as `declarations` in the structured content, where each row also has
 its `path`. It takes `path` (one directory or a list), `lang`, `glob` and `since` as `search` does, to
-narrow the answer.
+narrow the answer. With `code` set to `true` the answer holds the lines of each
+declaration too, in the text and as `code` in each row, so that reading a
+definition takes one call. It holds up to 24,000 bytes of code over all the
+declarations listed; where it is cut, a last line says which lines to read.
 
 The `index_status` tool, which takes no arguments, returns what `ripsem status --json` prints (as structured content too, for revision 2025-06-18 and later)
 plus `updating`, whether the server is indexing right now, so an agent that

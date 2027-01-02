@@ -7026,3 +7026,73 @@ fn a_file_or_a_language_without_a_grammar_is_said_to_have_none() {
         assert!(!read.contains("only their text"), "{read}");
     }
 }
+
+/// `symbol --code` prints the lines of each declaration under it, and the MCP
+/// `symbol` tool does with `code`, so its definition is read in one call.
+#[cfg(feature = "treesitter")]
+#[test]
+fn symbol_shows_the_code_of_a_declaration_when_asked() {
+    let dir = TempDir::new();
+    dir.write(
+        "src/auth.rs",
+        "struct Session;\n\nimpl Session {\n    fn refresh(&mut self) {\n        renew();\n    }\n}\n\nfn other() {}\n",
+    );
+    let body: String = (0..2000).map(|i| format!("    step({i});\n")).collect();
+    dir.write("src/long.rs", &format!("fn long() {{\n{body}}}\n"));
+    assert!(ripsem(&dir.path, &["init"]).status.success());
+    ripsem(&dir.path, &["model", "backend", "hash"]);
+    assert!(ripsem(&dir.path, &["index"]).status.success());
+
+    let shown = ripsem(&dir.path, &["symbol", "refresh", "--code"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert_eq!(
+        stdout(&shown),
+        "src/auth.rs:4-6  fn Session::refresh\n        fn refresh(&mut self) {\n            renew();\n        }\n\n"
+    );
+    let plain = ripsem(&dir.path, &["symbol", "refresh"]);
+    assert_eq!(stdout(&plain), "src/auth.rs:4-6  fn Session::refresh\n");
+    let json = ripsem(&dir.path, &["symbol", "refresh", "--code", "--json"]);
+    let rows: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(
+        rows[0]["code"],
+        "    fn refresh(&mut self) {\n        renew();\n    }"
+    );
+    for other in ["-q", "-l", "--vimgrep"] {
+        let refused = ripsem(&dir.path, &["symbol", "refresh", "--code", other]);
+        assert_eq!(refused.status.code(), Some(2), "{other}");
+    }
+    let whole = ripsem(&dir.path, &["symbol", "long", "--code"]);
+    assert!(stdout(&whole).contains("step(1999);"));
+
+    let call = |id: u32, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"symbol","arguments":{arguments}}}}}"#
+        )
+    };
+    let messages = [
+        call(1, r#"{"name":"refresh","code":true}"#),
+        call(2, r#"{"name":"long","code":true}"#),
+        call(3, r#"{"name":"refresh"}"#),
+        call(4, r#"{"name":"refresh","code":"yes"}"#),
+    ];
+    let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
+    let responses = mcp_once_indexed(&dir.path, &messages);
+    let text = |i: usize| {
+        responses[i]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(text(0).contains("renew();"), "{}", text(0));
+    assert_eq!(
+        responses[0]["result"]["structuredContent"]["declarations"][0]["code"],
+        "    fn refresh(&mut self) {\n        renew();\n    }"
+    );
+    // A long declaration does not fill the context of the agent that asked,
+    // and says where the rest of it is.
+    assert!(text(1).len() < 30_000, "{}", text(1).len());
+    assert!(text(1).contains("step(0);"));
+    assert!(!text(1).contains("step(1999);"));
+    assert!(text(1).contains("read src/long.rs:"), "{}", text(1));
+    assert!(!text(2).contains("renew();"));
+    assert_eq!(responses[3]["result"]["isError"], true);
+}
