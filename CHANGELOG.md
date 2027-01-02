@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2027-01-02)
+
+- **Every index is cut again, once.** The chunking revision goes from 167 to 172, so the first `ripsem index` after the upgrade reads every file again.
 
 - `symbol --code` prints the code of each declaration under its place, and with `--json` gives it as `code`. The MCP `symbol` tool does the same with `code: true`, up to 24,000 bytes in an answer, so an agent reads a definition in one call instead of finding it and then reading the file.
 - `symbol`, `similar`, `callees` and their MCP tools find `fn Session.refresh`, a kind before a dotted name, as they find `Session.refresh` and `fn Session::refresh`.
@@ -15,7 +17,6 @@
 - `callers` and `callees` read the receiver of a Python method call starred into the first item of a list, or returned or yielded after other values, such as `self` in `[*self.rows()]`. The call was read without it, so `callers Table.rows` missed it.
 - `callers` and `callees` read a TypeScript call with a `!` that follows an operator, such as `this.drop` in `!on || this.drop!(w)`. They did not see it.
 - A C or C++ prototype followed by macros the language reserves by their `__`, such as `int f(int) __THROW __nonnull ((1));` or `int f(void) __must_check;`, or with one between the type and the name, `int __must_check f(void);`, is declared, as are two upper-case macros on the line of a prototype. `outline`, `symbol` and `callers` did not see them. An existing index is cut again on the next `index`.
-- `callers` and `callees` read a Rust struct built inside `vec!`, `assert_eq!` or `assert_ne!` with its fields written out, such as `Row` in `vec![Row { id: 1 }]`. Outside a macro it was already a call.
 - `callers` and `callees` read a Python call unpacked into `print` or `exec` after other arguments, such as `split` in `print(a, *line.split())`. They did not see it.
 - The MCP `outline` and `find_similar` tools say that the project's root, given as `.`, is a directory, and `outline` that an empty `path` is empty, as the commands do. They said `names no file`.
 - `callees` and `find_callees` look once, not at every call, for a declaration held twice among those of a name, which cost a tree with many calls of a common name most of its time. Over 20,000 files that each declare `new` once and `render` twice, a function with 300 calls of them took 1.5 s and now takes 0.45; over 1,000 such files it took 63 ms and now takes 33.
